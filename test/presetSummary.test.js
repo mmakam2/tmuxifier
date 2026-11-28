@@ -2,7 +2,7 @@ import { test, expect } from 'vitest';
 import { presetSummary } from '../src/web/presetSummary.ts';
 
 const base = {
-  id: 'p1', name: 'debian_vlan3_autostatic', hostId: 'h1', node: null,
+  id: 'p1', kind: 'lxc', name: 'debian_vlan3_autostatic', hostId: 'h1', node: null,
   template: 'local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst',
   storage: 'local-lvm', diskGiB: 8, cores: 2, memoryMiB: 2048, swapMiB: 512,
   unprivileged: true, features: {},
@@ -24,6 +24,16 @@ test('no vlan + dhcp drops the vlan part and says DHCP', () => {
 test('static ip mode and fractional GiB memory', () => {
   const p = { ...base, memoryMiB: 1536, net: { ...base.net, ipMode: 'static' } };
   expect(presetSummary(p)).toBe('debian-12-standard_12.7-1_amd64 · 2c / 1.5 GiB · disk 8 GiB · vlan 3 · static IP');
+});
+
+test('a VM preset names its template', () => {
+  expect(presetSummary({ kind: 'qemu', templateName: 'ubuntu-2604-cloud', cores: 2, memoryMiB: 2048, diskGiB: 20, net: { vlan: 3, ipMode: 'auto-static' } }))
+    .toBe('VM · clone of ubuntu-2604-cloud · 2c / 2 GiB · disk 20 GiB · vlan 3 · IP auto (NetBox)');
+});
+
+test('a VM preset with no vlan and dhcp drops the vlan part', () => {
+  expect(presetSummary({ kind: 'qemu', templateName: 'ubuntu-2604-cloud', cores: 4, memoryMiB: 1536, diskGiB: 32, net: { vlan: null, ipMode: 'dhcp' } }))
+    .toBe('VM · clone of ubuntu-2604-cloud · 4c / 1.5 GiB · disk 32 GiB · DHCP');
 });
 
 test('strips .tar.bz2 template extension', () => {

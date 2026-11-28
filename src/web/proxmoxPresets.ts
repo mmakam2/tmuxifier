@@ -1,4 +1,4 @@
-import { pve, type PveHost, type PveMount, type PvePreset } from './proxmox';
+import { pve, type PveHost, type PveLxcPreset, type PveMount, type PvePreset } from './proxmox';
 import { el, err, field, group, input, openModal } from './dom';
 import { registerModal } from './modalRegistry';
 import { nbx } from './netbox';
@@ -119,7 +119,9 @@ export async function renderPresetsTab(content: HTMLElement, deps: PresetsDeps):
       return;
     }
 
-    const editing = selected;
+    // This form is the container form; the VM form arrives with the next task, and a VM
+    // preset is not editable here until then.
+    const editing = selected?.kind === 'lxc' ? selected : null;
     const name = input(editing?.name ?? '', { placeholder: 'debian-dev' });
     const host = el('select', {}) as HTMLSelectElement;
     replaceSelectOptions(host, hosts.map((item) => ({ value: item.id, label: item.name })), editing?.hostId ?? null);
@@ -205,7 +207,7 @@ export async function renderPresetsTab(content: HTMLElement, deps: PresetsDeps):
       },
     }, ['+ Add disk']);
 
-    async function loadTemplates(saved: PvePreset | null) {
+    async function loadTemplates(saved: PveLxcPreset | null) {
       const storageName = templateStore.value;
       if (!node.value || !storageName) {
         replaceSelectOptions(template, [], saved?.template ?? null);
@@ -221,7 +223,7 @@ export async function renderPresetsTab(content: HTMLElement, deps: PresetsDeps):
       );
     }
 
-    async function loadNodeScoped(saved: PvePreset | null) {
+    async function loadNodeScoped(saved: PveLxcPreset | null) {
       if (!node.value) {
         rootdirStorages = [];
         replaceSelectOptions(storage, [], saved?.storage ?? null);
@@ -249,7 +251,7 @@ export async function renderPresetsTab(content: HTMLElement, deps: PresetsDeps):
       await loadTemplates(saved);
     }
 
-    async function loadNodes(saved: PvePreset | null) {
+    async function loadNodes(saved: PveLxcPreset | null) {
       node.replaceChildren(el('option', {}, ['Loading...']));
       const nodes = await pve.nodes(host.value).catch(() => []);
       replaceSelectOptions(

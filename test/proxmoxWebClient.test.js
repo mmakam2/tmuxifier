@@ -67,6 +67,21 @@ test('lifecycle and guest fetch methods use exact routes and bodies', async () =
   expect(JSON.parse(calls[2].opts.body)).toEqual({ boxId: 'B1', action: 'deprovision', confirmName: 'dev-01' });
 });
 
+test('VM template fetchers use exact routes', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    calls.push({ url, opts });
+    return { ok: true, status: 200, statusText: 'OK', json: async () => [] };
+  };
+  await pve.vmTemplates('H1');
+  await pve.vmTemplateFacts('H1', 9000);
+  expect(calls.map((call) => call.url)).toEqual([
+    '/api/proxmox/hosts/H1/vm-templates',
+    '/api/proxmox/hosts/H1/vm-templates/9000',
+  ]);
+  expect(calls.every((call) => call.opts === undefined)).toBe(true);
+});
+
 test('pve.guestNet GETs the box net route and createLifecycleJob carries vlan', async () => {
   const net = { hostname: 'dev-01', bridge: 'vmbr0', vlan: 20, ip: '192.168.20.5/24', gateway: '192.168.20.1' };
   const calls = stubFetch({ ok: true, status: 200, statusText: 'OK', json: async () => net });
