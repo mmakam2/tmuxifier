@@ -388,6 +388,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   DEC private modes (mouse, DECCKM, alt screen, bracketed paste — in last-set order) and
   `REPLAY_CLEAR` (SGR reset + clear) — don't rely on the size nudge to clean the screen or
   re-announce modes: over ssh it usually collapses to no resize at all.
+  `hasOutputForBox(boxId)` says whether any live PTY of a box has printed: ssh is silent while it
+  connects, so a PTY with no output is no evidence of a login prompt (the status checker's question).
 - `phoneZoom.js` — a split pane on a phone: while a sized viewer shows a session, the pane in
   front of its current window is zoomed (a split pane gets only its share of a phone-sized
   window), and the zoom is undone when the viewer's client exits. Pure `planZoom` + the stateful
@@ -654,6 +656,12 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   returns sessions, windows, panes and `paneMarks` or `null`; it never touches the backoff. The marker
   directory is listed (`command ls -1 | while read`), never globbed: under a zsh login shell an
   unmatched glob aborts the whole probe line (pinned under sh, bash and zsh in `test/status.test.js`).
+  A box with a live PTY and no master is never probed and reads needs-login, **unless** that PTY
+  has printed nothing (`sessionHasOutput`) and the box's last real probe failed: then that verdict
+  (`lastFailure`) stands, so a pane retrying a dead host does not alternate red and violet.
+  `resetBackoff(box)` forgets the verdict too (the box was changed); `/term` passes
+  `{ keepVerdict: true }`, because opening a pane teaches nothing and runs on every reconnect
+  attempt. Pinned through the real route in `test/server.ws.integration.test.js`.
 - `agentKind.js` — `agentKindOf(paneCmd)`: which agent a pane runs, by its foreground command
   (`claude`|`opencode`|`codex`|`pi`|`agy`|`null`). The one definition the parser, the history, the
   mail hub and the worker rules share; its patterns are kept identical to the OpenCode plugin's
@@ -1076,7 +1084,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;
   `createStickyCtrl` folds raw ASCII only, never `toUpperCase()`), `composer.ts` (✏️ composer:
   `sendTextOf` collapses newlines, clears only when the send was accepted; mic dictates into it via
-  `inject=off`).
+  `inject=off`). `repaintStage` toggles `.layout.stage-empty`: on standby the phone bar shows the
+  nameplate (`.phone-title`) in place of the pane switcher and the key bar is hidden. The drawer
+  does not offer ↻ (kills the session) or ✕ (removes the box) on a phone; Edit is a 40px target.
 - **Agent switcher** — `agentSwitcher.ts` (DOM half: overlay, capture-phase document key listeners; the
   overlay never takes focus; its root is a backdrop — a click outside the panel cancels) over pure
   halves `agentSwitcherList.ts` (rows, MRU, highlight), `agentSwitcherChord.ts` (idle/open/drain
@@ -1161,7 +1171,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   localStorage mirror), `clawd.ts` (working-chip indicator variants; motion is pure CSS
   `.clawd-v-*`; `off` still returns an element). Adding a theme = `themes/<id>.css` (all rules
   `[data-theme]`-scoped) + a `themes.ts` entry + its import in `theme.ts`; pinned by
-  `test/styleTokens.test.js` and `test/themes.test.js`.
+  `test/styleTokens.test.js` and `test/themes.test.js`. Every theme's `--muted` and `--dim` must
+  read 4.5:1 on `--panel` and `--panel-2` (`test/themeContrast.test.js`); subordinate text steps
+  down to `--dim`, never to a fraction of a token by `opacity`. PUA icon glyphs pin the Meslo
+  stack literally (`.box-meta .nf`, `.event-icon`).
 - **Fleet** — `fleetSelection.ts`, `fleetHistory.ts`, `fleetEditor.ts` (CodeMirror), `fleetPoll.ts`
   (generation-guarded), `fleetJobs.ts` (drawer view-model), `fleetScripts.ts`/`fleetScriptRail.ts`
   (a run carries `scriptName` only while the buffer equals the saved body).

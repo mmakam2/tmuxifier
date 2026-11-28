@@ -366,7 +366,12 @@ bar's **Run on N** button. Controls that act *inside* the drawer deliberately le
 the search field, the group headers, and the **Fleet Command** toggle, whose whole job is to
 reveal the fleet bar and the per-box checkboxes within the drawer itself. Modals and the
 Fleet/Events panels stack above the drawer, since on a phone the drawer is the only route to
-them.
+them. With nothing docked the top bar shows the nameplate in place of the dropdown, which has
+nothing to list until a pane is on the stage.
+
+A box row in the drawer keeps one key, ✎ **Edit**. The two that destroy something, ↻
+**Reconnect** (it kills the box's tmux session) and ✕ **Remove**, are desktop-only: side by
+side at thumb size they were too easy to hit by accident. Use a wider window for those.
 
 **One pane at a time.** The stage renders a single full-screen terminal: the focused pane if
 it's docked, otherwise the first one. The others aren't closed — they sit in the same
@@ -378,7 +383,7 @@ zones and the ◫ **Dock** button are all hidden, so a phone can move between pa
 create a split; tapping a box that isn't docked replaces the focused pane, the same thing a
 plain sidebar click does on the desktop.
 
-**The touch key bar.** On a touch device a key bar sits along the bottom of the screen carrying
+**The touch key bar.** On a touch device, while a pane is on the stage, a key bar sits along the bottom of the screen carrying
 what a soft keyboard either lacks or types unreliably: `esc`, ^C (a dedicated Ctrl+C — the
 interrupt, sitting beside `esc` because those two are how you interrupt Claude Code), ⇥ (Tab),
 and ⇤ (Shift+Tab), with ✏️ (the composer, below), ⏎ (Enter) and the **mic** pinned at the
