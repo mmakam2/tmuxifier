@@ -677,7 +677,7 @@ function vmClient({ templateNode = 'pve-a', resources, templateConfig = TEMPLATE
   const calls = [];
   const reads = [];
   const polls = [];
-  const defaults = { cloneQemu: 'UPID:clone', setQemuConfig: null, resizeQemuDisk: 'UPID:resize', startGuest: 'UPID:start', qemuAgentInterfaces: null };
+  const defaults = { cloneQemu: 'UPID:clone', setQemuConfig: null, resizeQemuDisk: 'UPID:resize', startGuest: 'UPID:start', qemuAgentInterfaces: null, destroyGuest: 'UPID:destroy' };
   const recorded = Object.fromEntries(Object.keys(defaults).map((name) => [name, async (...args) => {
     calls.push([name, ...args]);
     const answer = Object.hasOwn(answers, name) ? answers[name] : defaults[name];
@@ -873,7 +873,8 @@ test('a failing configure releases the NetBox reservation and names the VM in th
   expect(done.log).toContain('# VM vmid 131 may exist on node pve-a');
   expect(done.log).toContain('released NetBox ip 99');
   // Tmuxifier never destroys what it could not finish building.
-  expect(client.destroyGuest).toBeUndefined();
+  expect(typeof client.destroyGuest).toBe('function');
+  expect(calls.filter((c) => c[0] === 'destroyGuest')).toEqual([]);
   expect(calls.map((c) => c[0])).toEqual(['cloneQemu', 'setQemuConfig']);
 });
 
@@ -906,6 +907,100 @@ test('a VM job found in configure after a restart is interrupted and its reserva
   const j = mgr.getProvision('j1');
   expect(j.status).toBe('interrupted');
   expect(j.netboxIpId).toBeNull();
+});
+
+// A restart in a phase that may have left a VM behind names it, as a failure does.
+test.each(['create', 'configure', 'start', 'discover', 'link'])('a VM job interrupted in %s names the VM it may have left', (phase) => {
+  const rows = [{ id: 'j1', kind: 'qemu', status: 'running', phase, boxId: null, vmid: 131, node: 'pve-b', templateNode: 'pve-a', log: '', createdAt: 'now' }];
+  const { mgr } = vmHarness({ load: () => rows });
+  const j = mgr.getProvision('j1');
+  expect(j.status).toBe('interrupted');
+  expect(j.log).toBe('# VM vmid 131 may exist on node pve-b\n');
+});
+
+test('a VM job interrupted before create, a finished one, and a container job name no VM', () => {
+  const rows = [
+    { id: 'a', kind: 'qemu', status: 'running', phase: 'allocate-ip', vmid: 131, node: 'pve-a', log: '', createdAt: 'now' },
+    { id: 'b', kind: 'qemu', status: 'error', phase: 'configure', vmid: 132, node: 'pve-a', log: '', createdAt: 'now' },
+    { id: 'c', kind: 'lxc', status: 'running', phase: 'create', vmid: 133, node: 'pve-a', log: '', createdAt: 'now' },
+    { id: 'd', status: 'running', phase: 'start', vmid: 134, node: 'pve-a', log: '', createdAt: 'now' },
+    { id: 'e', kind: 'qemu', status: 'running', phase: 'configure', vmid: null, node: 'pve-a', log: '', createdAt: 'now' },
+  ];
+  const { mgr } = vmHarness({ load: () => rows });
+  for (const id of ['a', 'b', 'c', 'd', 'e']) expect(mgr.getProvision(id).log).toBe('');
+});
+
+test('the address check runs after the box is linked and its setup started', async () => {
+  const events = [];
+  const boxStore = fakeBoxStore();
+  const { mgr } = vmHarness({
+    boxStore: { ...boxStore, addBox: async (b, o) => { events.push('link'); return boxStore.addBox(b, o); } },
+    startSetup: () => events.push('setup'),
+    client: { cloneConfig: AGENT_CLONE, answers: { qemuAgentInterfaces: () => { events.push('agent'); return agentAnswer('192.168.1.60'); } } },
+  });
+  const created = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01', setupOptions: SETUP });
+  await mgr._settled(created.id);
+  const job = mgr.getProvision(created.id);
+  expect(events).toEqual(['link', 'setup', 'agent']);
+  expect(job).toMatchObject({ status: 'done', boxId: 'box-1' });
+  expect(job.log).toContain(`${WARNING}\n`);
+  expect(boxStore.added[0].host).toBe('192.168.1.50');
+});
+
+// A discovered address that already belongs to another box: the link is going to
+// fail at addBox, and that box's host key must not be forgotten on the way.
+function conflictingBoxStore(takenHost) {
+  const added = [];
+  const asked = [];
+  return {
+    added, asked,
+    uniquenessConflict: async (candidate) => { asked.push(candidate); return candidate.host === takenHost ? `box host ${takenHost} already exists` : null; },
+    addBox: async (spec) => {
+      if (spec.host === takenHost) throw new Error(`box host ${takenHost} already exists`);
+      const box = { id: `box-${added.length + 1}`, ...spec }; added.push(box); return box;
+    },
+  };
+}
+
+test('a container whose leased address belongs to another box forgets no host key and fails at the link', async () => {
+  const forgot = [];
+  const boxStore = conflictingBoxStore('192.168.1.77');
+  const mgr = createProvisionManager(base({
+    proxmoxStore: makeStore(PRESET_DHCP), boxStore, makeClient: () => okClient(),
+    knownHosts: { forget: async (host, port) => { forgot.push([host, port]); return []; } },
+  }));
+  const job = await mgr.createProvision({ presetId: 'p1', hostname: 'dev-12' });
+  await mgr._settled(job.id);
+  expect(boxStore.asked).toEqual([{ label: 'dev-12', host: null }, { label: 'dev-12', host: '192.168.1.77' }]);
+  expect(forgot).toEqual([]);
+  expect(mgr.getProvision(job.id)).toMatchObject({ status: 'error', error: 'box host 192.168.1.77 already exists', boxId: null });
+});
+
+test('a VM whose agent-reported address belongs to another box forgets no host key and fails at the link', async () => {
+  const forgot = [];
+  const boxStore = conflictingBoxStore('192.168.1.77');
+  const { mgr } = vmHarness({
+    preset: PRESET_VM_DHCP, boxStore,
+    knownHosts: { forget: async (host, port) => { forgot.push([host, port]); return []; } },
+    client: { answers: { qemuAgentInterfaces: AGENT_FIXTURE } },
+  });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-13' });
+  await mgr._settled(job.id);
+  expect(forgot).toEqual([]);
+  expect(mgr.getProvision(job.id)).toMatchObject({ status: 'error', error: 'box host 192.168.1.77 already exists', boxId: null });
+});
+
+test('a free discovered address is still forgotten before the link', async () => {
+  const forgot = [];
+  const boxStore = conflictingBoxStore('192.168.1.200');
+  const mgr = createProvisionManager(base({
+    proxmoxStore: makeStore(PRESET_DHCP), boxStore, makeClient: () => okClient(),
+    knownHosts: { forget: async (host, port) => { forgot.push([host, port]); return []; } },
+  }));
+  const job = await mgr.createProvision({ presetId: 'p1', hostname: 'dev-14' });
+  await mgr._settled(job.id);
+  expect(forgot).toEqual([['192.168.1.77', 22]]);
+  expect(mgr.getProvision(job.id)).toMatchObject({ status: 'done', boxId: 'box-1' });
 });
 
 test('a container preset still never clones', async () => {

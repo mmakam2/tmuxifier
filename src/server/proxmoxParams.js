@@ -170,7 +170,9 @@ function bootOrder(config) {
   return legacy === null ? [] : [legacy];
 }
 
-// The first real disk in the boot order is THE boot disk. If it cannot be read
+// The first real disk in the boot order is THE boot disk. Entries that are not
+// disk keys, keys with no string value, the cloud-init drive and CD-ROMs are
+// skipped; the first entry left decides. If its storage or size cannot be read
 // the answer is null, never a later disk: the job resizes whatever this names.
 export function qemuBootDisk(config) {
   for (const key of bootOrder(config)) {

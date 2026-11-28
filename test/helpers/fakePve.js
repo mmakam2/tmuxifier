@@ -16,14 +16,22 @@ import { execFileSync } from 'node:child_process';
 // every clone made), /cluster/nextid, a qemu guest's config (GET and PUT), clone,
 // resize, start, the guest agent's interfaces, and a task's status (always finished OK)
 // and log. A template is `{ vmid, name, node, config }`; a clone copies its config with
-// a fresh MAC and the cloud-init and disk volumes renamed to the new vmid, and its agent
-// reports the address its ipconfig0 was given. Anything else is a 501 naming the path,
-// so a route the product starts calling fails loudly instead of reading as empty.
+// a fresh MAC, the cloud-init and disk volumes renamed to the new vmid and no `template`
+// line, and its agent reports the address its ipconfig0 was given. Anything else is a
+// 501 naming the path, so a route the product starts calling fails loudly instead of
+// reading as empty.
 //
 // `requests` records method, path (no query) and the raw form body of every call. Never
 // the headers: the Authorization header carries the API token.
 //
 // Needs openssl to mint the certificate; a missing one fails loudly rather than skipping.
+/**
+ * @param {{
+ *   version?: string,
+ *   nodes?: string[],
+ *   templates?: Array<{ vmid: number, name: string, node: string, config: Record<string, string | number> }>,
+ * }} [options]
+ */
 export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templates = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-pve-'));
   const cert = path.join(dir, 'cert.pem');
@@ -72,6 +80,8 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
       }
       config[k] = value;
     }
+    // A clone is not a template: PVE writes no `template` line into its config.
+    delete config.template;
     config.name = name;
     return config;
   }

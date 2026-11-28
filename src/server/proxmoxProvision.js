@@ -9,8 +9,9 @@
 // before a job exists (a 400 at the route): the label/host collision, NetBox for
 // auto-static, and for a VM the template's identity (its vmid AND saved name, never
 // followed to another guest) and fitness, read from the cluster now. The collision and
-// template refusals end "— nothing was provisioned". A job that fails later releases its NetBox reservation and destroys nothing it
-// could not finish building; for a VM the log names the vmid and node that may exist.
+// template refusals end "— nothing was provisioned". A job that fails later, or is
+// found interrupted by a restart, releases its NetBox reservation and destroys nothing
+// it could not finish building; for a VM the log names the vmid and node that may exist.
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import {
@@ -36,6 +37,9 @@ export const VM_READY_TIMEOUT_MS = 180000;
 const NODE_RE = /^[A-Za-z0-9_.-]+$/;
 
 const NOTHING = ' — nothing was provisioned';
+
+// The phases of a VM job from which a half-built VM may exist on PVE.
+const VM_LEFT_PHASES = new Set(['create', 'configure', 'start', 'discover', 'link']);
 
 // A PVE call that answers a task id runs in the background and must be polled;
 // one that answers anything else (a synchronous config write answers null) is done.
@@ -69,6 +73,8 @@ export function createProvisionManager({
     if (!j || typeof j !== 'object' || typeof j.id !== 'string') continue;
     const wasActive = !TERMINAL.has(j.status);
     if (wasActive) { j.status = 'interrupted'; j.finishedAt = j.finishedAt || now(); }
+    // A restart is a failure nobody saw: a VM it may have left is named as one is.
+    if (wasActive && j.kind === 'qemu' && j.vmid && VM_LEFT_PHASES.has(j.phase)) noteVmMayExist(j);
     jobs.set(j.id, j);
     // An auto-static job interrupted mid-flight holds a NetBox reservation that
     // nothing else can reclaim: no box was linked, so deprovision will never see
@@ -98,7 +104,9 @@ export function createProvisionManager({
     // A job persisted before VM support has no kind: every one of those is a container's.
     return { id: j.id, kind: j.kind ?? 'lxc', presetName: j.presetName, hostname: j.hostname, vmid: j.vmid, status: j.status, phase: j.phase, createdAt: j.createdAt, finishedAt: j.finishedAt, boxId: j.boxId, needsHost: j.needsHost };
   }
-  function appendLog(j, text) { if (text) j.log = (j.log + text).slice(-maxLogBytes); }
+  function appendLog(j, text) { if (text) j.log = ((j.log || '') + text).slice(-maxLogBytes); }
+  // The one line that names a VM a failed or interrupted job may have left behind.
+  function noteVmMayExist(j) { appendLog(j, `# VM vmid ${j.vmid} may exist on node ${j.node}\n`); }
 
   // Releasing a reservation is best-effort in both callers (a failed run and a
   // job interrupted by a restart), and never allowed to throw: NetBox being
@@ -313,12 +321,6 @@ export function createProvisionManager({
           ? await agentAddress(client, j.node, j.vmid, mac, leaseTimeoutMs)
           : await discoverIp(client, j.node, j.vmid);
       }
-      // A static or auto-static VM: did it take the address it was given? Only
-      // a started VM whose own config enables the agent can say.
-      if (j.kind === 'qemu' && boxHost && preset.net.ipMode !== 'dhcp' && preset.startAfterCreate && qemuAgentEnabled(cloneConfig)) {
-        await checkVmAddress(j, client, mac, boxHost);
-      }
-
       if (boxHost) {
         j.phase = 'link'; persist();
         // Tmuxifier just created this guest at boxHost — any known_hosts entry
@@ -329,8 +331,12 @@ export function createProvisionManager({
         // from the PVE lxcInterfaces API and isn't otherwise validated until
         // addBox's assertBoxSafe runs below — a compromised/misbehaving PVE
         // endpoint must not be able to pick an arbitrary known_hosts entry
-        // to remove.
-        if (knownHosts && isIP(boxHost)) { try { await knownHosts.forget(boxHost, 22); } catch {} }
+        // to remove. Nor may an address that already belongs to another box
+        // (a discovered one can): that box's key would be forgotten for a link
+        // addBox is about to refuse. addBox stays the authority on the conflict.
+        if (knownHosts && isIP(boxHost) && !(await boxStore.uniquenessConflict({ label: j.hostname, host: boxHost }))) {
+          try { await knownHosts.forget(boxHost, 22); } catch {}
+        }
         const bd = preset.boxDefaults || {};
         const box = await boxStore.addBox({
           label: j.hostname, host: boxHost, user: bd.user || 'root',
@@ -347,6 +353,13 @@ export function createProvisionManager({
           const ready = j.kind === 'qemu' ? { waitForSsh: true, readyTimeoutMs: VM_READY_TIMEOUT_MS } : { waitForSsh: true };
           try { startSetup(box, j.setupOptions, ready); } catch {}
         }
+        // A static or auto-static VM: did it take the address it was given? Only
+        // a started VM whose own config enables the agent can say. Asked once the
+        // box is linked and its setup started, so the agent's answer (up to
+        // agentCheckMs) holds up neither.
+        if (j.kind === 'qemu' && preset.net.ipMode !== 'dhcp' && preset.startAfterCreate && qemuAgentEnabled(cloneConfig)) {
+          await checkVmAddress(j, client, mac, boxHost);
+        }
       } else {
         j.needsHost = true;
       }
@@ -356,7 +369,7 @@ export function createProvisionManager({
       // (Documented trade-off: a create-then-start failure releases the address
       // even though a half-built container may exist.) Tmuxifier destroys
       // nothing it could not finish building; for a VM the log names it.
-      if (vm.cloneAsked) appendLog(j, `# VM vmid ${j.vmid} may exist on node ${j.node}\n`);
+      if (vm.cloneAsked) noteVmMayExist(j);
       await releaseNetboxIp(j);
       j.status = 'error';
       j.error = e.message;

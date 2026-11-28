@@ -1696,7 +1696,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return { ok: true };
   });
 
-  // --- Proxmox LXC provisioning ---
+  // --- Proxmox provisioning (containers and VMs) ---
   async function callHost(reply, id, fn) {
     let host;
     try {
@@ -1754,8 +1754,8 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return callHost(reply, req.params.id, async (c) => {
       const template = vmTemplatesOf(await c.clusterResources()).find((t) => t.vmid === vmid);
       if (!template) return reply.code(404).send({ error: 'no such template VM' });
-      const config = await c.guestConfig('qemu', template.node, vmid);
-      const disk = qemuBootDisk(config);
+      const guestConfig = await c.guestConfig('qemu', template.node, vmid);
+      const disk = qemuBootDisk(guestConfig);
       let bootDisk = null;
       if (disk) {
         const rows = await c.storages(template.node);
@@ -1764,9 +1764,9 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       }
       return {
         ...template,
-        cpu: qemuCpuType(config),
-        cloudInit: qemuHasCloudInit(config),
-        agent: qemuAgentEnabled(config),
+        cpu: qemuCpuType(guestConfig),
+        cloudInit: qemuHasCloudInit(guestConfig),
+        agent: qemuAgentEnabled(guestConfig),
         bootDisk,
       };
     });
