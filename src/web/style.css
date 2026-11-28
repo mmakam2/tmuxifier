@@ -2507,6 +2507,18 @@ button.empty-kbd:hover { color: var(--text); }
     background: var(--panel-2); color: var(--text); font-family: var(--face); font-size: 14px;
   }
   .phone-switch:disabled { opacity: 0.6; }
+  /* Standby (nothing docked): the switcher has nothing to list, and an empty
+     disabled select reads as a control that failed to load. The bar carries
+     the nameplate instead, in the login engraving's lowercase and tracking at
+     the Field step. Plain text in every theme: a theme's wordmark effects
+     belong to `.brand-name`, in the drawer one tap away. */
+  .phone-title {
+    display: none; flex: 1; min-width: 0;
+    color: var(--text); font-family: var(--face); font-size: 14px; font-weight: 700; letter-spacing: 0.22em;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .layout.stage-empty .phone-title { display: block; }
+  .layout.stage-empty .phone-switch { display: none; }
   /* While the soft keyboard is open (phoneMode.ts toggles kb-open off the same
      visualViewport height gate that writes --vvh), the top bar's row goes to
      the terminal — rows are scarcest exactly then, and ☰/pane-switch are not
@@ -2554,6 +2566,13 @@ button.empty-kbd:hover { color: var(--text); }
   /* An agent row is a tap target too: shorter than a box row (it is the
      child), still a comfortable thumb. */
   .box-agent { min-height: 32px; }
+  /* A phone is for checking in. ↻ kills the box's tmux session and ✕ removes
+     the box; at 20x18px and 3px apart they were one slipped thumb from the
+     Edit key between them, so the two keys that destroy something are not
+     offered here (the desktop rail keeps them). What stays in the row (Edit,
+     and the forget-host-key key when a box needs it) is a real touch target. */
+  .box .refresh, .box .rm, .local-shell .local-refresh { display: none; }
+  .box-actions > button, .local-shell .local-edit { min-width: 40px; min-height: 40px; }
   .spark { padding: 4px 0; }
   .spark-svg { width: 84px; height: 20px; }
   /* iOS zooms the page when a focused input's font is under 16px; xterm's
@@ -2602,6 +2621,8 @@ button.empty-kbd:hover { color: var(--text); }
      row overflowed, which is exactly when the mic needed pinning. The cap strip
      beside it takes the slack instead. */
   .touch-keys .touch-mic-slot { flex: 0 0 auto; display: flex; align-items: center; }
+  /* No pane, no terminal: seven keys with nowhere to send a byte. */
+  .layout.stage-empty .touch-keys { display: none; }
   /* Same reset the pane header applies: docked in a bar, the voice button loses
      its floating-over-canvas geometry. Without it the button keeps
      `position: absolute; top: 6px; right: 12px` and — with no positioned

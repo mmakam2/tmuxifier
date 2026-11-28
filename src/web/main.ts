@@ -1672,6 +1672,9 @@ function repaintStage() {
   }
   // Park every tab first so replaceChildren() can't orphan a live terminal.
   for (const t of tabs.values()) stageParking().appendChild(t.el);
+  // Phone chrome that only means something with a pane on stage (the pane
+  // switcher, the terminal key bar) keys off this; desktop has no rule for it.
+  app.querySelector('.layout')?.classList.toggle('stage-empty', stageRoot == null);
   if (stageRoot == null) {
     grid.replaceChildren();
     grid.style.gridTemplateColumns = '';
@@ -1832,6 +1835,7 @@ async function renderDashboard() {
       <div class="drawer-scrim" id="drawer-scrim" aria-hidden="true"></div>
       <header class="phone-bar">
         <button id="phone-menu" class="phone-menu" type="button" title="Boxes" aria-label="Open box list">☰</button>
+        <span class="phone-title" aria-hidden="true">tmuxifier</span>
         <select id="phone-switch" class="phone-switch" aria-label="Switch pane" disabled></select>
       </header>
       <main id="stage" class="stage"><div class="stage-grid"></div><div class="stage-parking"></div></main>

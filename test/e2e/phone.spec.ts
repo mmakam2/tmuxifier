@@ -455,3 +455,55 @@ test('drawer: agent rows under a box; a tap jumps to the pane and closes the dra
     resetAgentPanes(layout, session);
   }
 });
+
+// Standby on a phone used to open on an empty, disabled <select> (the pane
+// switcher with nothing to switch) above a row of terminal keys with no
+// terminal to send them to. Neither means anything until a pane is docked.
+test('standby shows the nameplate: no empty pane switcher and no key bar until a pane is docked', async ({ page }) => {
+  await login(page);
+  await expect(page.locator('.box')).toHaveCount(3);
+  await expect(page.locator('.stage-pane')).toHaveCount(0);
+  await expect(page.locator('.layout')).toHaveClass(/stage-empty/);
+  await expect(page.locator('#phone-switch')).toBeHidden();
+  await expect(page.locator('#touch-keys')).toBeHidden();
+  await expect(page.locator('.phone-title')).toBeVisible();
+  await expect(page.locator('.phone-title')).toHaveText('tmuxifier');
+
+  await openLocalhost(page);
+  await expect(page.locator('.layout')).not.toHaveClass(/stage-empty/);
+  await expect(page.locator('#phone-switch')).toBeVisible();
+  await expect(page.locator('#touch-keys')).toBeVisible();
+  await expect(page.locator('.phone-title')).toBeHidden();
+});
+
+// ↻ kills the box's tmux session and ✕ removes the box. At 20x18px, 3px apart,
+// they were one slipped thumb from the Edit key between them. A phone is for
+// checking in: the two keys that destroy something are not offered there, and
+// what stays is a real touch target.
+test('the drawer offers no session-killing or box-removing key, and Edit is thumb-sized', async ({ page }) => {
+  await login(page);
+  await expect(page.locator('.box')).toHaveCount(3);
+  await openDrawer(page);
+  await expect(page.locator('.box .name', { hasText: 'localhost' })).toBeVisible();
+  // They exist (desktop needs them) and are not displayed.
+  await expect(page.locator('.box .refresh')).toHaveCount(3);
+  await expect(page.locator('.box .rm')).toHaveCount(3);
+  for (const sel of ['.box .refresh', '.box .rm', '.local-shell .local-refresh']) {
+    for (const el of await page.locator(sel).all()) await expect(el, sel).toBeHidden();
+  }
+  for (const sel of ['.box .edit', '.local-shell .local-edit']) {
+    const keys = await page.locator(sel).all();
+    expect(keys.length, sel).toBeGreaterThan(0);
+    for (const key of keys) {
+      await expect(key, sel).toBeVisible();
+      const r = (await key.boundingBox())!;
+      expect(r.width, `${sel} width`).toBeGreaterThanOrEqual(40);
+      expect(r.height, `${sel} height`).toBeGreaterThanOrEqual(40);
+    }
+  }
+  // Nothing was pushed out of the drawer to make the room.
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  const name = (await page.locator('.box .name', { hasText: 'localhost' }).boundingBox())!;
+  expect(name.width).toBeGreaterThan(60);
+});
