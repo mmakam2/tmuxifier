@@ -75,3 +75,65 @@ test('the logo raster is imported only by theme.ts', () => {
   walk(WEB);
   expect(offenders, `import the logo through theme.ts instead: ${offenders.join(', ')}`).toEqual([]);
 });
+
+// A dropdown keeps focus after a pick, so the global offset ring sat on it for as
+// long as the operator stayed in the form and made it read as larger than the
+// text inputs beside it. Inputs opt out of the ring and light their own border;
+// a select does the same through ONE rule next to the global one. It has to win
+// `border-color` against every select rule below it, and CSS gives no error when
+// it loses, so the test also compares specificity, not just that the rule exists.
+const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
+const rulesOf = (text) => {
+  const rules = [];
+  for (const chunk of stripComments(text).split('}')) {
+    const open = chunk.lastIndexOf('{');
+    if (open < 0) continue;
+    const head = chunk.slice(0, open);
+    const selector = head.slice(head.lastIndexOf('{') + 1).trim();
+    if (!selector || selector.startsWith('@')) continue;
+    // A comma inside :where(...) belongs to one selector.
+    for (const part of selector.split(/,(?![^()]*\))/)) rules.push({ selector: part.trim(), body: chunk.slice(open + 1) });
+  }
+  return rules;
+};
+// [class-level, type-level]: classes, attributes and pseudo-classes, then type
+// selectors. :where() counts for nothing, which is why the global ring is weak.
+const specificity = (selector) => {
+  const bare = selector.replace(/:where\([^)]*\)/g, '');
+  const classLevel = bare.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):(?!:)[\w-]+/g) ?? [];
+  const rest = bare.replace(/\.[\w-]+|\[[^\]]*\]|(?<!:):(?!:)[\w-]+(\([^)]*\))?/g, ' ');
+  return [classLevel.length, (rest.match(/[a-z][\w-]*/gi) ?? []).length];
+};
+const beats = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+
+test('style.css: a focused select lights its border like an input, with no offset ring', () => {
+  const rules = rulesOf(css);
+  const focus = rules.filter((r) => !r.selector.includes(':where(') && /(^|[\s>+~])select\b[^\s]*:focus-visible/.test(r.selector));
+  expect(focus.length, 'one select:focus-visible rule').toBe(1);
+  const [{ selector, body }] = focus;
+  expect(body).toMatch(/outline:\s*none/);
+  expect(body).toMatch(/border-color:\s*color-mix\(in srgb, var\(--accent\) 45%, transparent\)/);
+  expect(body).toMatch(/box-shadow:\s*0 0 0 2px color-mix\(in srgb, var\(--accent\) 12%, transparent\)/);
+  expect(body, 'a select stays a raised key: no recess').not.toMatch(/--recess/);
+  expect(body, 'it must win by specificity, not by !important').not.toMatch(/!important/);
+  // It must beat every rule that sets a select's own border, or the border it
+  // lights would silently lose to `border: 1px solid var(--border)`.
+  const own = rules.filter((r) => /(^|[\s>+~])select$/.test(r.selector) && /(^|[\s;])border\s*:/.test(r.body));
+  expect(own.length, 'the select border rules the check compares against').toBeGreaterThan(0);
+  for (const r of own) {
+    expect(beats(specificity(selector), specificity(r.selector)), `"${selector}" must outrank "${r.selector}"`).toBe(true);
+  }
+});
+
+test('theme files: nothing gives a select an outline or a focus treatment of its own', () => {
+  const dir = path.join(WEB, 'themes');
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.css')) : [];
+  expect(files.length).toBeGreaterThan(0);
+  for (const f of files) {
+    for (const r of rulesOf(fs.readFileSync(path.join(dir, f), 'utf8'))) {
+      if (!/(^|[\s>+~])select\b/.test(r.selector)) continue;
+      expect(/outline\s*:/.test(r.body), `${f}: outline on a select ("${r.selector}")`).toBe(false);
+      expect(/:focus/.test(r.selector), `${f}: focus rule on a select ("${r.selector}")`).toBe(false);
+    }
+  }
+});

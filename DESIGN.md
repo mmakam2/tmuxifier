@@ -338,7 +338,8 @@ never from painted borders alone.
 inset bar on the part's left edge (`inset 2px 0 0 var(--accent)`); the row itself lifts one
 chassis step. Focus (keyboard) is the shared accent ring (`outline: 2px solid
 color-mix(in srgb, var(--accent) 60%, transparent)` offset 2px — amber here, the theme's
-accent elsewhere).
+accent elsewhere). Dropdowns are the exception: they focus like inputs, the bezel lit and the
+soft glow around it, no offset ring, and keep their raised-key fill.
 
 ## Components
 
@@ -354,7 +355,9 @@ accent elsewhere).
   figures, optional amber sparkline (off by default, Settings → Appearance); hover =
   Chassis Raised; attached = Lamp-and-Beacon.
 - **Inputs**: recessed Screen Well glass, bone text, bezel border; focus lights the bezel
-  amber with a soft outer glow — the input powers on. Placeholders legend-dim.
+  amber with a soft outer glow — the input powers on. Placeholders legend-dim. Dropdowns
+  (native selects) focus the same way, lit bezel and soft glow with no offset ring, but stay
+  raised keys: Chassis Raised fill, no recess.
 - **Chips/badges**: 4px mode chips in legend type — lit (amber/orange/LED color at 12–16%
   fill + colored text) or dark (chassis + putty).
 - **Screens** (terminal, logs, provision output, script editor): Screen Well glass recessed

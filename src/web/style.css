@@ -228,6 +228,19 @@
   outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
   outline-offset: 2px;
 }
+/* A dropdown keeps focus after a pick, and the offset ring made it read as larger
+   than the fields around it. It focuses like an input instead (see
+   `.modal .field input:focus`): no ring, the border lit, the soft glow. It stays a
+   raised key, so no --recess. Load-bearing: the doubled pseudo-class under :root
+   makes this (0,3,1), one step over the strongest select rule (`.modal
+   .settings-url-row select`, `.box-modal .setup-options select`: 0,2,1), because
+   those declare `border` and several come later in the file. test/styleTokens
+   compares them. */
+:root select:focus-visible:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
 ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 /* Thin machined scrollbars everywhere. */
 * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
