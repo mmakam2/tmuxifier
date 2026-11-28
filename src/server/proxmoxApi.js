@@ -31,6 +31,28 @@ const guestKind = (kind) => {
   return kind;
 };
 
+// The qemu methods below put a vmid in a URL path and a disk key and size in a
+// form body. PVE's own bounds (vmids run 100..999999999) are re-checked here,
+// right before interpolation, rather than trusting that every caller validated
+// — the same chokepoint discipline as guestKind() above. Each guard returns the
+// value it checked so the call site can use it inline.
+const vmidSeg = (vmid) => {
+  if (!Number.isInteger(vmid) || vmid < 100 || vmid > 999999999) throw new Error(`invalid proxmox vmid: ${JSON.stringify(vmid)}`);
+  return vmid;
+};
+const QEMU_DISK_RE = /^(scsi|virtio|sata|ide)\d{1,2}$/;
+const qemuDisk = (disk) => {
+  if (typeof disk !== 'string' || !QEMU_DISK_RE.test(disk)) throw new Error(`invalid proxmox disk: ${JSON.stringify(disk)}`);
+  return disk;
+};
+// An absolute size in GiB ("20G"). PVE reads a leading "+" as a delta, which
+// this client never sends.
+const QEMU_SIZE_RE = /^\d{1,5}G$/;
+const qemuSize = (size) => {
+  if (typeof size !== 'string' || !QEMU_SIZE_RE.test(size)) throw new Error(`invalid proxmox disk size: ${JSON.stringify(size)}`);
+  return size;
+};
+
 export function createProxmoxClient({ host, request = httpsRequest, connect = tlsProbe, timeoutMs = 15000 }) {
   const base = `https://${host.endpoint}/api2/json`;
   const { host: hostName, port } = parseEndpoint(host.endpoint);
@@ -125,6 +147,19 @@ export function createProxmoxClient({ host, request = httpsRequest, connect = tl
     // hot-applies a net change to a running guest. LXC-only like createLxc:
     // re-addressing a VM would need cloud-init, which is out of scope.
     setLxcConfig: (node, vmid, params) => call('PUT', `/nodes/${enc(node)}/lxc/${enc(vmid)}/config`, params),
+    // The four qemu methods are `async` for the same reason as the kind-qualified
+    // ones above: a bad vmid/disk/size is caught synchronously by its guard, and
+    // async turns that into a rejection instead of a throw at call time.
+    // cloneQemu runs on the TEMPLATE's node (`params.target` names where the clone
+    // lands) and answers the UPID of the clone task.
+    cloneQemu: async (node, vmid, params) => call('POST', `/nodes/${enc(node)}/qemu/${vmidSeg(vmid)}/clone`, params),
+    setQemuConfig: async (node, vmid, params) => call('PUT', `/nodes/${enc(node)}/qemu/${vmidSeg(vmid)}/config`, params),
+    // Arguments evaluate left to right, so the vmid is checked before disk and size.
+    resizeQemuDisk: async (node, vmid, { disk, size } = {}) => call(
+      'PUT', `/nodes/${enc(node)}/qemu/${vmidSeg(vmid)}/resize`, { disk: qemuDisk(disk), size: qemuSize(size) },
+    ),
+    // The guest agent's view of the VM's NICs: what `lxcInterfaces` is for a container.
+    qemuAgentInterfaces: async (node, vmid) => call('GET', `/nodes/${enc(node)}/qemu/${vmidSeg(vmid)}/agent/network-get-interfaces`),
   };
 }
 export async function inspectEndpoint(endpoint, { connect = tlsProbe, timeoutMs = 8000 } = {}) {

@@ -226,3 +226,118 @@ test('setLxcConfig PUTs a form-encoded body to the lxc config path', async () =>
   expect(call.headers['Content-Type']).toBe('application/x-www-form-urlencoded');
   expect(call.body).toBe('net0=name%3Deth0%2Cbridge%3Dvmbr0%2Cip%3D192.168.30.7%2F24%2Cgw%3D192.168.30.1%2Ctag%3D30');
 });
+
+// The four qemu methods a VM is provisioned with: clone the template, configure,
+// resize, then read the guest agent. The harness mirrors the lxc tests above.
+function qemuClient(script = () => ({ status: 200, json: { data: null } })) {
+  const request = fakeRequest(script);
+  const client = createProxmoxClient({ host: HOST, request, connect: fakeConnect() });
+  return { client, calls: request.calls, last: () => request.calls[request.calls.length - 1] };
+}
+
+test('cloneQemu posts the clone to the template node and returns the UPID', async () => {
+  const { client, last } = qemuClient(() => ({ status: 200, json: { data: 'UPID:pve-a:0001' } }));
+  await expect(client.cloneQemu('pve-a', 9000, { newid: 131, name: 'dev-01', full: 1, target: 'pve-b' })).resolves.toBe('UPID:pve-a:0001');
+  expect(last().method).toBe('POST');
+  expect(last().url).toBe('https://pve.example.com:8006/api2/json/nodes/pve-a/qemu/9000/clone');
+  expect(last().headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+  const body = new URLSearchParams(last().body);
+  expect(body.get('target')).toBe('pve-b');
+  expect(body.get('newid')).toBe('131');
+  expect(body.get('name')).toBe('dev-01');
+  expect(body.get('full')).toBe('1');
+});
+
+test('setQemuConfig is a PUT with a form body', async () => {
+  const { client, last } = qemuClient();
+  await expect(client.setQemuConfig('pve-a', 131, { cores: 2, ciupgrade: 0 })).resolves.toBeNull();
+  expect(last().method).toBe('PUT');
+  expect(last().url).toBe('https://pve.example.com:8006/api2/json/nodes/pve-a/qemu/131/config');
+  expect(last().headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+  expect(new URLSearchParams(last().body).get('cores')).toBe('2');
+  expect(new URLSearchParams(last().body).get('ciupgrade')).toBe('0');
+});
+
+test('resizeQemuDisk PUTs the disk and size to the resize path', async () => {
+  const { client, last } = qemuClient();
+  await client.resizeQemuDisk('pve-a', 131, { disk: 'scsi0', size: '20G' });
+  expect(last().method).toBe('PUT');
+  expect(last().url).toBe('https://pve.example.com:8006/api2/json/nodes/pve-a/qemu/131/resize');
+  expect(last().headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+  const body = new URLSearchParams(last().body);
+  expect(body.get('disk')).toBe('scsi0');
+  expect(body.get('size')).toBe('20G');
+});
+
+test('qemuAgentInterfaces reads the agent endpoint', async () => {
+  const { client, last } = qemuClient(() => ({ status: 200, json: { data: { result: [{ name: 'eth0' }] } } }));
+  await expect(client.qemuAgentInterfaces('pve-a', 131)).resolves.toEqual({ result: [{ name: 'eth0' }] });
+  expect(last().method).toBe('GET');
+  expect(last().url).toBe('https://pve.example.com:8006/api2/json/nodes/pve-a/qemu/131/agent/network-get-interfaces');
+  expect(last().body).toBeUndefined();
+});
+
+test('qemu methods reject a vmid or disk that is not what PVE names, before any request', async () => {
+  const { client, calls } = qemuClient();
+  await expect(client.cloneQemu('pve-a', '9000/../x', {})).rejects.toThrow(/vmid/);
+  await expect(client.resizeQemuDisk('pve-a', 131, { disk: 'scsi0,x', size: '20G' })).rejects.toThrow(/disk/);
+  await expect(client.resizeQemuDisk('pve-a', 131, { disk: 'scsi0', size: '+20G' })).rejects.toThrow(/size/);
+  expect(calls).toHaveLength(0);
+});
+
+test.each([
+  ['a path-shaped string', '131/../x'],
+  ['a numeric string', '131'],
+  ['below the PVE minimum', 99],
+  ['above the PVE maximum', 1000000000],
+  ['fractional', 131.5],
+  ['NaN', NaN],
+  ['undefined', undefined],
+  ['null', null],
+])('every qemu method refuses a vmid that is %s, as a rejection rather than a throw', async (_label, vmid) => {
+  const { client, calls } = qemuClient();
+  const attempts = [
+    () => client.cloneQemu('pve-a', vmid, {}),
+    () => client.setQemuConfig('pve-a', vmid, {}),
+    () => client.resizeQemuDisk('pve-a', vmid, { disk: 'scsi0', size: '20G' }),
+    () => client.qemuAgentInterfaces('pve-a', vmid),
+  ];
+  for (const attempt of attempts) {
+    let pending;
+    expect(() => { pending = attempt(); }).not.toThrow();
+    await expect(pending).rejects.toThrow(/vmid/);
+  }
+  expect(calls).toHaveLength(0);
+});
+
+test('qemu methods accept the vmid bounds PVE names (100 and 999999999)', async () => {
+  const { client, last } = qemuClient();
+  await client.setQemuConfig('pve-a', 100, {});
+  expect(last().url).toMatch(/\/qemu\/100\/config$/);
+  await client.setQemuConfig('pve-a', 999999999, {});
+  expect(last().url).toMatch(/\/qemu\/999999999\/config$/);
+});
+
+test.each(['scsi0', 'virtio1', 'sata5', 'ide2', 'scsi30'])('resizeQemuDisk accepts the disk key %s', async (disk) => {
+  const { client, last } = qemuClient();
+  await client.resizeQemuDisk('pve-a', 131, { disk, size: '8G' });
+  expect(new URLSearchParams(last().body).get('disk')).toBe(disk);
+});
+
+test.each(['scsi', 'scsi0,x', 'scsi100', 'efidisk0', 'net0', 'SCSI0', '../scsi0', 'scsi0\n', '', undefined, null])('resizeQemuDisk refuses the disk key %j', async (disk) => {
+  const { client, calls } = qemuClient();
+  await expect(client.resizeQemuDisk('pve-a', 131, { disk, size: '20G' })).rejects.toThrow(/disk/);
+  expect(calls).toHaveLength(0);
+});
+
+test.each(['+20G', '20', '20M', '20g', '123456G', '20G\n', '-5G', '', undefined, null])('resizeQemuDisk refuses the size %j', async (size) => {
+  const { client, calls } = qemuClient();
+  await expect(client.resizeQemuDisk('pve-a', 131, { disk: 'scsi0', size })).rejects.toThrow(/size/);
+  expect(calls).toHaveLength(0);
+});
+
+test('resizeQemuDisk with no argument object rejects rather than throwing a TypeError', async () => {
+  const { client, calls } = qemuClient();
+  await expect(client.resizeQemuDisk('pve-a', 131)).rejects.toThrow(/disk/);
+  expect(calls).toHaveLength(0);
+});
