@@ -136,6 +136,53 @@ rest** (AES-256-GCM; key derived from your cookie secret) in the gitignored `dat
 when the host presents a valid certificate. If you rotate `TMUXIFIER_COOKIE_SECRET`, previously-saved
 secrets become undecryptable — re-add each Proxmox host (and re-enter keys/password) afterward.
 
+### Preparing a VM template
+
+A VM preset does not build a VM from scratch: it **clones a template VM** you prepared, then gives
+the clone its hostname, address and SSH keys through cloud-init. So the template has to be made
+from a cloud image and carry a cloud-init drive. You make it once per cluster; a template in one
+cluster cannot be cloned into another.
+
+Run this on one PVE node, as root. `<storage>` is where the template's disk lives: pick a storage
+**every node can reach** (Ceph, NFS) if you have one. Then the template can be cloned onto any
+node, and the VMs made from it live-migrate without copying their disk. On node-local storage it
+still works, but the template can only be cloned onto its own node and a live migration copies the
+disk.
+
+```sh
+# Check the image URL for the release you want.
+wget https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
+
+# Optional but recommended: bake in the guest agent (apt install libguestfs-tools first).
+# --truncate matters: clones that share a machine-id are handed the same DHCP lease.
+virt-customize -a ubuntu-26.04-server-cloudimg-amd64.img \
+  --install qemu-guest-agent --truncate /etc/machine-id
+
+qm create 9000 --name ubuntu-2604-cloud --ostype l26 --memory 2048 --cores 2 \
+  --cpu x86-64-v2-AES --scsihw virtio-scsi-single --net0 virtio,bridge=vmbr0 \
+  --agent enabled=1 --serial0 socket --vga serial0
+qm set 9000 --scsi0 <storage>:0,import-from=$PWD/ubuntu-26.04-server-cloudimg-amd64.img,discard=on
+qm set 9000 --ide2 <storage>:cloudinit --boot order=scsi0
+qm template 9000
+```
+
+What the choices are for:
+
+- **`--cpu x86-64-v2-AES`**, not `host`: a VM with CPU type `host` live-migrates only between
+  nodes with identical CPUs.
+- **`--ide2 <storage>:cloudinit`** is the cloud-init drive. Without it a clone cannot be given an
+  address or a key, and Tmuxifier refuses the template.
+- **The guest agent** lets PVE ask the running VM for its address, which is how a `dhcp` preset
+  finds it. If you skip the `virt-customize` step, also leave `--agent enabled=1` off the
+  `qm create` line (PVE would otherwise wait on an agent that never answers at every shutdown);
+  `static` and `auto-static` presets work without it.
+- **The vmid and name** (`9000`, `ubuntu-2604-cloud`) are yours to choose. A preset remembers
+  both and refuses to clone if that vmid later carries a different name or is no longer a
+  template, so rename or replace a template deliberately and then re-pick it in the preset.
+
+The memory, cores and disk size here are only the template's own; each preset sets its own, and a
+preset's disk can be larger than the template's but not smaller.
+
 ## Proxmox guest lifecycle
 
 Once a box is **linked** to a Proxmox guest — an LXC container or a QEMU VM — Tmuxifier can manage
