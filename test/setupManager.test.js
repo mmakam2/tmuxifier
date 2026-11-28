@@ -166,6 +166,75 @@ test('waitForSsh probes until ready, then runs', async () => {
   expect(m.getJob(s.id).status).toBe('done');
 });
 
+// A VM takes longer than a container to accept ssh, so the provision job gives
+// the wait a deadline instead of an attempt count. `t` is the injected clock:
+// every sleep advances it, so the deadline is reached without real time passing.
+test('readyTimeoutMs keeps probing past readyAttempts until the probe succeeds', async () => {
+  let t = 0;
+  let probes = 0;
+  const m = make({
+    readyAttempts: 2, readyDelayMs: 3000, nowMs: () => t,
+    sleep: async (ms) => { t += ms; },
+    probe: async () => ++probes >= 7,
+  });
+  const s = m.start(BOX, {}, { waitForSsh: true, readyTimeoutMs: 180000 });
+  await m._settled(s.id);
+  expect(probes).toBe(7);
+  expect(m.getJob(s.id).status).toBe('done');
+  // The wait budget is a start argument, never part of the persisted job.
+  expect(JSON.stringify(m.getJob(s.id))).not.toMatch(/readyTimeout/i);
+});
+
+test('readyTimeoutMs gives up at the deadline and still runs the script', async () => {
+  let t = 0;
+  let probes = 0;
+  const ssh = fakeSsh({ chunks: [['stdout', 'ok\n']], code: 0 });
+  const m = make({
+    sshStream: ssh, readyDelayMs: 3000, nowMs: () => t,
+    sleep: async (ms) => { t += ms; },
+    probe: async () => { probes++; return false; },
+  });
+  const s = m.start(BOX, {}, { waitForSsh: true, readyTimeoutMs: 9000 });
+  await m._settled(s.id);
+  expect(probes).toBe(4); // t = 0, 3000, 6000, 9000: a probe at the deadline still counts
+  expect(ssh.calls).toHaveLength(1); // the install run was still attempted
+  expect(m.getJob(s.id).status).toBe('done');
+});
+
+test('without readyTimeoutMs the attempts rule is unchanged', async () => {
+  let t = 0;
+  let probes = 0;
+  const ssh = fakeSsh({ chunks: [['stdout', 'ok\n']], code: 0 });
+  const m = make({
+    sshStream: ssh, readyAttempts: 2, readyDelayMs: 3000, nowMs: () => t,
+    sleep: async (ms) => { t += ms; },
+    probe: async () => { probes++; return false; },
+  });
+  const s = m.start(BOX, {}, { waitForSsh: true });
+  await m._settled(s.id);
+  expect(probes).toBe(2);
+  expect(ssh.calls).toHaveLength(1);
+  expect(m.getJob(s.id).status).toBe('done');
+});
+
+test('a cancel during a readyTimeoutMs wait stops the loop and spawns no ssh', async () => {
+  let t = 0;
+  let probes = 0;
+  const ssh = fakeSsh({ chunks: [], code: 0 });
+  let m;
+  const probe = async () => { probes++; if (probes === 2) m.cancelForBox(BOX.id); return false; };
+  m = make({
+    sshStream: ssh, readyDelayMs: 3000, nowMs: () => t,
+    sleep: async (ms) => { t += ms; }, probe,
+  });
+  const s = m.start(BOX, {}, { waitForSsh: true, readyTimeoutMs: 180000 });
+  await m._settled(s.id);
+  expect(probes).toBe(2); // far short of the 60 the deadline would allow
+  expect(m.getJob(s.id).status).toBe('error');
+  expect(m.getJob(s.id).error).toMatch(/cancel/i);
+  expect(ssh.calls).toHaveLength(0);
+});
+
 test('one active job per box: second start returns the running job', async () => {
   const m = make({ sshStream: fakeSsh({ pending: true }) });
   const a = m.start(BOX, { tools: [] });

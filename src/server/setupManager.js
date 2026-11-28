@@ -364,12 +364,19 @@ export function createSetupManager({
     }
   }
 
-  async function run(j, box, { waitForSsh }) {
+  async function run(j, box, { waitForSsh, readyTimeoutMs = null }) {
     try {
       if (waitForSsh) {
         j.phase = 'waiting-ssh'; persist();
+        // A box that boots slowly (a provisioned VM) is given a deadline on the
+        // injected clock instead of the attempt count: probe every readyDelayMs
+        // until the probe succeeds, the job is cancelled, or the clock passes
+        // start + readyTimeoutMs (a probe made exactly at the deadline still
+        // counts). Anything but a positive finite number keeps the attempts rule.
+        const deadline = Number.isFinite(readyTimeoutMs) && readyTimeoutMs > 0 ? nowMs() + readyTimeoutMs : null;
+        const more = (i) => (deadline === null ? i < readyAttempts : nowMs() <= deadline);
         let ready = false;
-        for (let i = 0; i < readyAttempts && !ready && !j.cancelled; i++) {
+        for (let i = 0; more(i) && !ready && !j.cancelled; i++) {
           try { ready = await probe(box); } catch { ready = false; }
           if (!ready && !j.cancelled) await sleep(readyDelayMs);
         }
@@ -413,7 +420,7 @@ export function createSetupManager({
     }
   }
 
-  function start(box, options, { waitForSsh = false } = {}) {
+  function start(box, options, { waitForSsh = false, readyTimeoutMs = null } = {}) {
     const existing = currentForBox(box.id);
     if (existing && existing.status === 'running') return summary(existing);
     // A stale parked job (needs-interactive) is replaced by this run: flip it
@@ -439,7 +446,7 @@ export function createSetupManager({
     };
     jobs.set(j.id, j);
     persist();
-    const p = run(j, box, { waitForSsh });
+    const p = run(j, box, { waitForSsh, readyTimeoutMs });
     settles.set(j.id, p);
     return summary(j);
   }
