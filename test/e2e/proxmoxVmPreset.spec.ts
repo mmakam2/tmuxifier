@@ -142,7 +142,9 @@ test('a VM preset saves, is tagged VM, and provisions by cloning', async ({ page
 
   await page.click('.pve-tab[data-tab="Provision"]');
   const content = page.locator('.pve-hub .pve-content');
-  await control(content, 'Preset').selectOption({ label: 'e2e-vm' });
+  // The list says which kind each preset is: the option reads the tag, a middle dot, the name.
+  await expect(control(content, 'Preset').locator('option', { hasText: 'e2e-vm' })).toHaveText('VM · e2e-vm');
+  await control(content, 'Preset').selectOption({ label: 'VM · e2e-vm' });
   // The summary line sits right under the Preset select.
   await expect(content.locator('.pve-sub').first()).toHaveText('VM · clone of ubuntu-2604-cloud · 2c / 2 GiB · disk 20 GiB · static IP');
 

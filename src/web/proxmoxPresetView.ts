@@ -72,6 +72,11 @@ export const needsHostText = (job: Pick<ProvisionSummary, 'vmid'> & { kind?: Pro
 
 export const presetKindTag = (p: Pick<PvePreset, 'kind'>): 'CT' | 'VM' => (p.kind === 'qemu' ? 'VM' : 'CT');
 
+// One row of the Provision tab's Preset select: the kind tag, as the master list and the summary
+// line show it, then the name, so a container preset and a VM preset are told apart before one
+// is picked. The separator is the summary line's own (space, U+00B7, space).
+export const presetOptionLabel = (p: Pick<PvePreset, 'kind' | 'name'>): string => `${presetKindTag(p)} · ${p.name}`;
+
 // The template a preset saved: its vmid and the name that is its identity check.
 export type SavedTemplate = { vmid: number; name: string };
 

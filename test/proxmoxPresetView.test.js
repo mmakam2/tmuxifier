@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import {
-  vmPresetNotes, presetKindTag, buildVmPresetSpec,
+  vmPresetNotes, presetKindTag, presetOptionLabel, buildVmPresetSpec,
   vmTemplateOptions, vmTemplateOf, vmFactsMismatch, vmScopeNode, storageSharedOf, templateDiskHint,
   vmSaveBlocked, needsHostText,
 } from '../src/web/proxmoxPresetView.ts';
@@ -120,6 +120,13 @@ test('needsHostText names the guest kind; a job with no kind is a container', ()
 });
 
 test('presetKindTag', () => { expect(presetKindTag({ kind: 'qemu' })).toBe('VM'); expect(presetKindTag({ kind: 'lxc' })).toBe('CT'); });
+
+test('presetOptionLabel puts the kind tag, a middle dot and the name in the Provision list', () => {
+  expect(presetOptionLabel({ kind: 'qemu', name: 'ubuntu-vm' })).toBe('VM · ubuntu-vm');
+  expect(presetOptionLabel({ kind: 'lxc', name: 'debian_static' })).toBe('CT · debian_static');
+  // A preset stored before VM support has no kind: it is a container's.
+  expect(presetOptionLabel({ name: 'old' })).toBe('CT · old');
+});
 
 test('buildVmPresetSpec sends only VM fields and keeps what the form does not show', () => {
   const spec = buildVmPresetSpec({ name: ' vm ', hostId: 'h1', node: '', templateVmid: 9000, templateName: 'ubuntu-2604-cloud', storage: '',

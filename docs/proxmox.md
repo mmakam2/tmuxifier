@@ -81,8 +81,8 @@ IP record matching the box's current IP — including records created by hand �
 linked containers don't leave stale IPAM entries behind. An optional **DNS suffix** (e.g.
 `lan.example.com`) is appended to the hostname and written to the allocated record's
 `dns_name`; the provision form also previews the next available IP for auto-static presets
-(non-binding). Then **Provision → pick a preset → enter a
-hostname** (optionally a tag, oh-my-tmux/zsh/bash, and the same Tools checklist as the
+(non-binding). Then **Provision → pick a preset** (each is listed with `CT` or `VM` in front of its
+name) **→ enter a hostname** (optionally a tag, oh-my-tmux/zsh/bash, and the same Tools checklist as the
 Add/Edit Box modal — see [Boxes & setup jobs](boxes-and-setup.md)). Watch the live task log; once
 the guest is up Tmuxifier installs tmux
 (and any selected frameworks/tools) over SSH, then an **Open terminal** button drops you into it.

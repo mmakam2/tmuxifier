@@ -15,7 +15,7 @@ import { registerModal } from './modalRegistry';
 import { createSetupJobPoller } from './setupPoller';
 import { createSetupOptionsForm, type SetupOptionsValues } from './setupOptions';
 import { presetSummary } from './presetSummary';
-import { needsHostText } from './proxmoxPresetView';
+import { needsHostText, presetOptionLabel } from './proxmoxPresetView';
 
 type SetupOptions = SetupOptionsValues;
 
@@ -81,7 +81,7 @@ export function openProxmoxHub(opts: HubOpts, initial: HubInitial = {}) {
   async function renderProvision() {
     const [presets, boxes] = await Promise.all([pve.presets().catch(() => []), api.boxes().catch(() => [] as Box[])]);
     if (!presets.length) { setContent(el('div', { class: 'pve-sub' }, ['Create a preset first.'])); return; }
-    const sel = el('select', {}, presets.map((p) => el('option', { value: p.id }, [p.name]))) as HTMLSelectElement;
+    const sel = el('select', {}, presets.map((p) => el('option', { value: p.id }, [presetOptionLabel(p)]))) as HTMLSelectElement;
     const hostname = input('', { placeholder: 'dev-01' });
     const ip = input('', { placeholder: 'override IP/CIDR (static only)' });
     const ipField = field('IP/CIDR', ip);
