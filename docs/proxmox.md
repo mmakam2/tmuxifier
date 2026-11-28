@@ -54,15 +54,15 @@ after a few seconds). Removing a host profile and re-adding it later (any name) 
 endpoint** re-homes any boxes still linked through the old profile automatically on the next status
 poll.
 
-**3. Review the access new containers get.** Same tab, under **Access for new containers**.
+**3. Review the access new guests get.** Same tab, under **Access for new guests**.
 Tmuxifier's own host key is auto-detected and shown as the **default key** (with a **Copy** button)
-— injected into every container so Tmuxifier can SSH in (set `TMUXIFIER_PVE_DEFAULT_PUBKEY` if your
+— injected into every container and VM so Tmuxifier can SSH in (set `TMUXIFIER_PVE_DEFAULT_PUBKEY` if your
 key isn't at `~/.ssh/id_*`; a red lamp means none was found). Optionally add more **public keys**
 (e.g. your laptop's) with **+ Add key**, and/or an **optional root password** with **Set password**.
 Added keys and the password are encrypted at rest and never shown again — a key reads **sealed**, the
 password reads **Set** — and the private half of any key stays in your own SSH setup; Tmuxifier never
 stores private keys. Only one form is open at a time: opening another closes the first. A VM gets
-the same keys and password, through cloud-init.
+the same keys through cloud-init, and the password as its login user's password.
 
 **4. Define a preset and provision.** Back in the dashboard's **Proxmox** hub (the sidebar
 button appears once at least one host is configured in Settings): **Presets → + New preset**,
@@ -116,7 +116,7 @@ make one. The form asks for:
 It has no swap, no additional disks and no container features. Everything else about the VM's
 hardware — CPU type, firmware, machine type, the guest-agent flag — comes from the template.
 
-Under the Template VM field the form shows notes about the chosen template. Two of them refuse
+Under the Template VM field the form shows notes about the chosen template. Three of them refuse
 Save:
 
 | Note | What it means |
@@ -125,8 +125,12 @@ Save:
 | *CPU type host: live migration only between identical CPUs.* | The template's CPU type is `host`. |
 | *Disk on node-local storage: a live migration copies the disk.* | The storage chosen for the clone (or the template's own, for **same as template**) is not shared. |
 | *This template can only be cloned onto pve-a.* | The template's disk is on node-local storage and a different target node is chosen. The note names the template's node. |
+| *A clone onto another node needs shared storage; the chosen storage is local to one node.* | A target node other than the template's is chosen, with a storage that is not shared. PVE refuses such a clone at once. **Save refused.** |
 | *No guest agent: a dhcp address cannot be discovered.* | The template does not enable the guest agent and the IP mode is `dhcp`. |
-| *The template's disk is 4 GiB; the preset cannot be smaller.* | The preset's disk is smaller than the template's, whose size the note names. **Save refused.** |
+| *The template's disk is 4 GiB; the preset cannot be smaller.* | The preset's disk is smaller than the template's, whose size the note names (rounded up). **Save refused.** |
+
+Save also waits until a template is chosen and its details have been read from the cluster; while
+they load, or when they could not be read, Save stays disabled.
 
 **What a VM provision does**, in order:
 
@@ -141,23 +145,26 @@ Save:
    memory, the network (the bridge and VLAN set on the clone's own NIC, which keeps its model and
    the new MAC PVE gave it), the address (`ip=dhcp`, or the static or NetBox address and
    gateway), the box's user (`root` unless the preset's box defaults say otherwise), the SSH keys
-   and root password from Settings, and the preset's DNS if it has any. First boot does not
+   and the root password from Settings (as that user's password), the preset's DNS if it has any,
+   and whether the VM starts on boot (the preset's `onboot`). First boot does not
    upgrade packages, whatever the template says: an upgrade would hold the package lock while
    setup installs. Packages are upgraded only when you tick the **System update & upgrade** tool.
 4. **Disk growth**, when the preset's disk is larger than the template's.
 5. **Start**.
 6. **Address**: a `static` or `auto-static` VM is reached at the address it was given. A `dhcp`
    VM's address is read from its guest agent, for the network card with the clone's MAC, so a
-   `dhcp` preset needs a template with the guest agent: without an answer the job ends **needs
-   host**, with the VM running and no box linked, and you add the box by hand.
+   `dhcp` preset needs a template with the guest agent: without an answer the job finishes with
+   the VM running and no box linked, and the job view says *VM 131 is up but no IP was discovered
+   — add a box manually.* Add the box by hand.
 7. **Link**: the box is added and linked to the VM.
 8. **Setup**: the same server-side setup job a container gets, except that it waits up to
    3 minutes for the new VM's SSH to accept Tmuxifier's key (a cloud-init first boot is slower
    than a container start), then runs.
 
-**The address check.** When the template has the guest agent, a `static` or `auto-static` VM is
-asked, for up to 30 seconds after it starts, which address it actually came up on. If that is not
-the one it was given, the job log gets one line:
+**The address check.** When the template has the guest agent, a started `static` or `auto-static`
+VM is asked which address it actually came up on, for up to 30 seconds, once its box is linked and
+its setup started (so the wait holds up neither); the job is done after that. If the address is
+not the one it was given, the job log gets one line:
 
 ```
 # WARNING: the VM came up on 192.168.1.29, not the assigned 192.168.1.50. Its template did not apply the cloud-init network config; see "Preparing a VM template" in the Proxmox guide.
@@ -171,9 +178,13 @@ usual cause is the early-boot networking described under the `dracut` line of th
 - **Re-address is container-only**: it is not offered for a VM, not even one Tmuxifier
   provisioned.
 - **A VM preset has no additional disks.**
-- **A failed VM job may leave a VM behind.** The job releases its NetBox reservation and its log
-  names the vmid and node (`# VM vmid 123 may exist on node pve-a`). Tmuxifier never deletes a
-  guest it could not finish building; remove it in Proxmox.
+- **A failed VM job may leave a VM behind**, and so may one a Tmuxifier restart interrupted after
+  the clone was asked for. The job releases its NetBox reservation and its log names the vmid and
+  node (`# VM vmid 123 may exist on node pve-a`). Tmuxifier never deletes a guest it could not
+  finish building; remove it in Proxmox, after checking that the VM is this job's: its name is
+  the hostname you typed.
+- **Verified on PVE 9.** VM provisioning was verified on PVE 9. It sends cloud-init's
+  `ciupgrade` option, which PVE releases before 8 are not expected to accept.
 - **A template is identified by its vmid and its name.** A vmid that now carries another name, or
   is no longer a template, is refused at Provision, never followed. The form does not repoint a
   preset either: a saved template the cluster no longer lists under its vmid and name stays

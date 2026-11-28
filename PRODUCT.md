@@ -22,8 +22,8 @@ features are out of scope.
 A web dashboard that gives every box a persistent browser terminal backed by a tmux session
 running **on the box**. Closing the tab, losing the network, or restarting Tmuxifier leaves
 work running; reconnecting reattaches the same session. Around that core: grouped box health
-monitoring, Fleet Command (one command/script across many boxes), Proxmox LXC provisioning
-with NetBox IP allocation, server-side box setup jobs, and local voice dictation.
+monitoring, Fleet Command (one command/script across many boxes), Proxmox container and VM
+provisioning with NetBox IP allocation, server-side box setup jobs, and local voice dictation.
 
 Success means the operator can walk away — from the tab, the network, or the host — and
 trust that work on the boxes continued, that reattaching always lands back in the same
@@ -52,9 +52,9 @@ statusline. Persistent terminals, provisioning, and health monitoring all serve 
 
 - Runs as a systemd service on a LAN host, self-contained in the repo folder; binds
   `127.0.0.1` by default and is exposed only behind TLS.
-- The surrounding homelab: a Proxmox VE cluster (LXC provisioning), NetBox (IPAM — IP
-  allocation and `dns_name` write-back), and the operator's existing SSH setup as the trust
-  root for every connection.
+- The surrounding homelab: a Proxmox VE cluster (container and VM provisioning), NetBox
+  (IPAM — IP allocation and `dns_name` write-back), and the operator's existing SSH setup as
+  the trust root for every connection.
 - **Primary scene: a desktop browser at a workstation.** **Secondary scene (confirmed
   2026-07-26): phone check-ins** — opening the dashboard on a phone to check box health or
   an agent's progress. Monitoring must be genuinely usable on small screens; driving
@@ -66,11 +66,11 @@ statusline. Persistent terminals, provisioning, and health monitoring all serve 
 Capabilities (shipped): persistent reattachable terminals (xterm.js + on-box tmux over SSH
 ControlMaster); grouped box list with reachability, resource metrics, sparklines, and health
 events; agent idle/done detection with browser notifications; Fleet Command with bounded
-concurrency and persisted job history; Proxmox LXC provisioning from presets with auto
-box-linking and server-side setup jobs (tools catalog, shell frameworks, AI auth seeding,
-statusline push); NetBox next-free-IP allocation and release; password, Google OAuth, and
-passkey login (passkey-only mode with `.env` break-glass); terminal file uploads with
-pane-aware path injection; local voice dictation; box list export/import.
+concurrency and persisted job history; Proxmox container and VM provisioning from presets
+with auto box-linking and server-side setup jobs (tools catalog, shell frameworks, AI auth
+seeding, statusline push); NetBox next-free-IP allocation and release; password, Google
+OAuth, and passkey login (passkey-only mode with `.env` break-glass); terminal file uploads
+with pane-aware path injection; local voice dictation; box list export/import.
 
 Durable constraints:
 
@@ -85,9 +85,9 @@ Durable constraints:
   TDD with real code, not mocks.
 
 Terminology: **box** (a managed machine), **fleet** (all boxes), **Fleet Command** (run
-across selected boxes), **provision** (create an LXC and link it as a box), **seed** (copy
-host AI CLI credentials to a box), **Host Shell** (terminal on the Tmuxifier host itself),
-**hub** (the Proxmox operations modal).
+across selected boxes), **provision** (create a container or clone a VM, and link it as a
+box), **seed** (copy host AI CLI credentials to a box), **Host Shell** (terminal on the
+Tmuxifier host itself), **hub** (the Proxmox operations modal).
 
 ## Brand Commitments
 

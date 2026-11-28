@@ -424,7 +424,7 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `buildPaneSnapshotRemote` captures the session's active pane, or one pane by its exact
   `'=<session>:<@id>.<%N>'` target, and reports the captured `#{pane_id}`.
 - `knownHosts.js` — best-effort `ssh-keygen -R`; called only on verified deprovision, a fresh
-  provisioned IP, readdress (new address + released old IP literal), or explicit
+  provisioned IP no other box has, readdress (new address + released old IP literal), or explicit
   `POST /api/boxes/:id/forget-hostkey`.
 - `boxRemoval.js` — shared cleanup for removal and verified deprovision. `onRemoved(box)` (best-effort,
   awaited) drops the box's worker settings (messaging on or off), its agent-mail policy and closes
@@ -967,13 +967,16 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   hostname/known IP colliding with an existing box **before** creating anything. The preset's
   `kind` (absent = `'lxc'`) picks the path. A VM's template is checked at request time
   (`resolveTemplate`: still a template with the saved name, a cloud-init drive, a readable `net0`
-  and boot disk, a preset disk no smaller), each refusal a 400 ending "— nothing was provisioned".
+  and boot disk; then `createProvision` refuses a preset disk smaller than it), each refusal a 400
+  ending "— nothing was provisioned".
   VM phases: `create` is the clone, `configure` the one config write plus disk growth; it lands on
   the preset's node, else the template's, never `host.defaultNode`; `dhcp` reads the guest agent
   for the clone's MAC; a started static/auto-static VM whose config enables the agent gets the
-  address check (one `WARNING` log line, never a failure); setup gets `readyTimeoutMs:
-  VM_READY_TIMEOUT_MS` (3 min). A failed VM job logs the vmid and node that may exist and
-  destroys nothing.
+  address check after the link and setup start, before `done` (one `WARNING` log line, never a
+  failure); setup gets `readyTimeoutMs: VM_READY_TIMEOUT_MS` (3 min). A discovered address's
+  host key is forgotten only when `uniquenessConflict` says no box has it (`addBox` still refuses
+  the link). A failed VM job, or one a restart interrupted in `create`…`link`, logs the vmid and
+  node that may exist (`noteVmMayExist`) and destroys nothing.
 - `proxmoxInventory.js` — linked-guest (LXC + QEMU) status authority, one
   `/cluster/resources?type=vm` per host; rows carry `template`. Follows in-cluster node migrations
   (CAS + active-job guards) and re-homes orphaned links on a re-added profile. A kind mismatch
@@ -1179,7 +1182,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   Guests, Presets, Provision, Activity; `PvePreset` is a union on `kind`, which
   `presetSummary.ts` and the form switch on), `proxmoxPresets.ts` (DOM: master list tagged CT/VM,
   Type radios for a new preset, a saved preset's kind fixed) over `proxmoxPresetView.ts` (pure: the
-  VM form's migration notes, two of which refuse Save; the Template VM rows, where a saved template
+  VM form's migration notes, three of which refuse Save, and `vmSaveBlocked`, which also holds
+  Save until a template is chosen and its facts are in; the Template VM rows, where a saved template
   the cluster no longer lists by vmid **and** name stays selected as `(saved)`; the VM spec),
   `proxmoxGuests.ts` (no lifecycle actions for `mismatch`/`unknown`/templates; readdress for
   running/stopped LXC only),

@@ -253,7 +253,7 @@ The VM form has no Template storage, Additional disks or Swap. Network is the sa
 and the same code as today.
 
 **Migration notes** under the Template field, from the template's facts and the chosen
-storage. They inform; two of them, the first and the last, also block saving:
+storage. They inform; three of them, the first, the fifth and the last, also block saving:
 
 | Condition | Line |
 |---|---|
@@ -261,6 +261,7 @@ storage. They inform; two of them, the first and the last, also block saving:
 | CPU type `host` | *CPU type host: live migration only between identical CPUs.* |
 | the clone's disk storage is not shared | *Disk on node-local storage: a live migration copies the disk.* |
 | template on node-local storage and a different target node chosen | *This template can only be cloned onto <node>.* |
+| a different target node chosen, with a storage that is not shared | *A clone onto another node needs shared storage; the chosen storage is local to one node.* (Save refused) |
 | guest agent off, IP mode `dhcp` | *No guest agent: a dhcp address cannot be discovered.* |
 | disk smaller than the template's | *The template's disk is N GiB; the preset cannot be smaller.* (Save refused) |
 

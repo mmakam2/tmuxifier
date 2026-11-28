@@ -123,7 +123,7 @@ above), **Services** (the standby dashboard's service tiles — name, URL, icon,
 liveness check, including the credentialed Pi-hole/TrueNAS/UniFi/Immich kinds), **NetBox** (an http/https selector +
 host and token — the TLS options, including fingerprint pinning for self-signed certs, appear
 only for https — plus a connection test; also powers `auto-static` IP allocation during
-provisioning), **Proxmox** (host profiles and LXC secrets), **Passkeys** (enroll, remove, and the
+provisioning), **Proxmox** (host profiles and the keys and password new guests get), **Passkeys** (enroll, remove, and the
 optional "require a passkey" sign-in policy), **Voice** (whisper.cpp install, model choice, and a
 mic test), **Notifications** (browser
 notification permission and per-event-kind toggles), and **Appearance** (the theme, the

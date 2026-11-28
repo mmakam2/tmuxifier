@@ -191,24 +191,27 @@ the rest. (The only import Tmuxifier has is the box-list JSON produced by the ex
 
 ## Proxmox API token (optional)
 
-Tmuxifier can provision **and manage the lifecycle of** Proxmox LXC containers over the PVE HTTP API.
-Create a **privilege-separated** API token (full walkthrough in
-[proxmox.md](proxmox.md#proxmox-provisioning)) and grant it enough to cover both:
+Tmuxifier can provision **and manage the lifecycle of** Proxmox containers and VMs over the PVE
+HTTP API (a VM is cloned from a template VM you prepare). Create a **privilege-separated** API token
+(full walkthrough in [proxmox.md](proxmox.md#proxmox-provisioning)) and grant it enough to cover
+both:
 
 - **Provisioning:** `Datastore.AllocateSpace` / `Datastore.Audit` (container create) plus `Sys.Audit`
-  so the node/storage/bridge pickers populate.
-- **Lifecycle:** `VM.Audit` / `Sys.Audit` for the linked-container inventory and state,
-  `VM.PowerMgmt` for Start / Shutdown / Stop / Reboot, and `VM.Allocate` for LXC deletion
-  (deprovision).
+  so the node/storage/bridge pickers populate. Provisioning a VM needs the clone, config and guest
+  agent privileges that [proxmox.md](proxmox.md#proxmox-provisioning) lists, and a template VM made
+  by its [template recipe](proxmox.md#preparing-a-vm-template).
+- **Lifecycle:** `VM.Audit` / `Sys.Audit` for the linked-guest inventory and state,
+  `VM.PowerMgmt` for Start / Shutdown / Stop / Reboot, and `VM.Allocate` for guest deletion
+  (deprovision). These are the same for a container and a VM.
 
 In a lab the built-in **`PVEVMAdmin` + `PVEAuditor`** roles cover all of the above; for production,
 define a custom role granting only those privileges on only the paths the token needs. Lifecycle
-control applies **only to verified linked LXC containers** — provisioned boxes link automatically,
+control applies **only to verified linked guests** — provisioned boxes link automatically,
 any other box is linked by hand in **Edit box → Proxmox association**, and importing boxes never
-restores that link. A linked box's state comes from a **live PVE confirmation**: a container PVE
+restores that link. A linked box's state comes from a **live PVE confirmation**: a guest PVE
 reports stopped shows a grey **Stopped** panel instead of a dead terminal, while a PVE lookup failure
 never masks an SSH outage (reachability still comes from SSH). **Deprovision** gracefully shuts the
-container down, destroys it and its attached volumes, keeps independent backup archives, then removes
+guest down, destroys it and its attached volumes, keeps independent backup archives, then removes
 the local box; lifecycle and provision jobs are recorded in the hub's **Activity** tab and in
 `data/proxmox-lifecycle-jobs.json`. The token, any SSH management keys, and the optional root password
 are encrypted at rest in `data/proxmox.json` and never sent to the browser.
