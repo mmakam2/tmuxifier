@@ -153,13 +153,18 @@ disk.
 # Check the image URL for the release you want.
 wget https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
 
-# Optional but recommended: bake in the guest agent (apt install libguestfs-tools first).
-# --truncate matters: clones that share a machine-id are handed the same DHCP lease.
+# Prepare the image (apt install libguestfs-tools first). Three things, in this order:
+#  - the guest agent (optional, see below);
+#  - no networking in the early-boot image (needed on Ubuntu 26.04, see below);
+#  - an empty machine-id, last: clones that share one are handed the same DHCP lease.
 virt-customize -a ubuntu-26.04-server-cloudimg-amd64.img \
-  --install qemu-guest-agent --truncate /etc/machine-id
+  --install qemu-guest-agent \
+  --run-command 'apt-get clean && rm -rf /var/lib/apt/lists/*' \
+  --run-command 'cp /usr/lib/dracut/dracut.conf.d/no-network/10-no-network.conf /etc/dracut.conf.d/ && dracut --force --regenerate-all --tmpdir /boot' \
+  --truncate /etc/machine-id
 
 qm create 9000 --name ubuntu-2604-cloud --ostype l26 --memory 2048 --cores 2 \
-  --cpu x86-64-v2-AES --scsihw virtio-scsi-single --net0 virtio,bridge=vmbr0 \
+  --cpu x86-64-v3 --scsihw virtio-scsi-single --net0 virtio,bridge=vmbr0 \
   --agent enabled=1 --serial0 socket --vga serial0
 qm set 9000 --scsi0 <storage>:0,import-from=$PWD/ubuntu-26.04-server-cloudimg-amd64.img,discard=on
 qm set 9000 --ide2 <storage>:cloudinit --boot order=scsi0
@@ -168,12 +173,24 @@ qm template 9000
 
 What the choices are for:
 
-- **`--cpu x86-64-v2-AES`**, not `host`: a VM with CPU type `host` live-migrates only between
-  nodes with identical CPUs.
+- **The `dracut` line** matters for static addresses. The Ubuntu 26.04 cloud image brings every
+  network card up with DHCP in its early-boot image, before cloud-init runs; cloud-init then
+  cannot apply the address Proxmox hands it, and the VM sits on a DHCP lease instead of the
+  address its preset (or NetBox) gave it. The line switches that early networking off, using a
+  config the image itself ships. `--tmpdir /boot` and the `apt-get clean` line before it are
+  there because the image's root filesystem has almost no free space to rebuild in. One
+  `Module 'dyn-netconf' depends on module 'systemd-networkd'` line in the output is expected.
+  An image that does not use dracut (Ubuntu 24.04 and earlier) has no such file; leave the
+  line out there. The symptom to recognize: a freshly provisioned VM that never answers on its
+  address although Proxmox shows it running.
+- **`--cpu x86-64-v3`**, not `host`: a VM with CPU type `host` live-migrates only between nodes
+  with identical CPUs, and even then a migration can be refused in the middle of a rolling
+  upgrade, when the nodes briefly expose different CPU flags. `x86-64-v3` runs on any CPU from
+  about 2013 on (it includes AVX2); use `x86-64-v2-AES` if a node is older than that.
 - **`--ide2 <storage>:cloudinit`** is the cloud-init drive. Without it a clone cannot be given an
   address or a key, and Tmuxifier refuses the template.
 - **The guest agent** lets PVE ask the running VM for its address, which is how a `dhcp` preset
-  finds it. If you skip the `virt-customize` step, also leave `--agent enabled=1` off the
+  finds it. If you leave `--install qemu-guest-agent` out, also leave `--agent enabled=1` off the
   `qm create` line (PVE would otherwise wait on an agent that never answers at every shutdown);
   `static` and `auto-static` presets work without it.
 - **The vmid and name** (`9000`, `ubuntu-2604-cloud`) are yours to choose. A preset remembers
