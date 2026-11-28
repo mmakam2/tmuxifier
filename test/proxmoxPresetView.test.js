@@ -2,6 +2,7 @@ import { test, expect } from 'vitest';
 import {
   vmPresetNotes, presetKindTag, buildVmPresetSpec,
   vmTemplateOptions, vmTemplateOf, vmFactsMismatch, vmScopeNode, storageSharedOf, templateDiskHint,
+  vmSaveBlocked, needsHostText,
 } from '../src/web/proxmoxPresetView.ts';
 
 const FACTS = { vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve-a', cpu: 'x86-64-v2-AES', cloudInit: true, agent: true,
@@ -55,10 +56,67 @@ test('notes come in the spec table order', () => {
 test('a target node other than the template node says so, whatever the storage', () => {
   expect(notes({ targetNode: 'pve-b' }).map((n) => n.text)).toEqual([]);
   expect(notes({ targetNode: 'pve-b', storageShared: false }).map((n) => n.text))
-    .toEqual(['Disk on node-local storage: a live migration copies the disk.']);
+    .toEqual(['Disk on node-local storage: a live migration copies the disk.', CROSS_NODE_LOCAL]);
   const local = { ...FACTS, bootDisk: { ...FACTS.bootDisk, shared: false } };
   expect(notes({ facts: local, targetNode: 'pve-a' }).map((n) => n.text))
     .toEqual(['Disk on node-local storage: a live migration copies the disk.']);
+});
+
+// PVE 9 refuses a clone onto another node whose chosen storage is node-local.
+const CROSS_NODE_LOCAL = 'A clone onto another node needs shared storage; the chosen storage is local to one node.';
+
+test('a clone onto another node with a node-local storage chosen blocks saving', () => {
+  expect(notes({ targetNode: 'pve-b', storageShared: false })).toContainEqual({ text: CROSS_NODE_LOCAL, blocks: true });
+});
+
+test('the cross-node storage note needs another node, and a chosen storage known to be local', () => {
+  const texts = (over) => notes(over).map((n) => n.text);
+  expect(texts({ targetNode: null, storageShared: false })).not.toContain(CROSS_NODE_LOCAL);    // same as template
+  expect(texts({ targetNode: 'pve-a', storageShared: false })).not.toContain(CROSS_NODE_LOCAL); // the template's own node
+  expect(texts({ targetNode: 'pve-b', storageShared: true })).not.toContain(CROSS_NODE_LOCAL);  // shared storage
+  // "same as template" storage: the "can only be cloned onto" note covers a node-local template.
+  const local = { ...FACTS, bootDisk: { ...FACTS.bootDisk, shared: false } };
+  expect(texts({ facts: local, targetNode: 'pve-b', storageShared: null })).toEqual([
+    'Disk on node-local storage: a live migration copies the disk.',
+    'This template can only be cloned onto pve-a.',
+  ]);
+});
+
+test('the cross-node storage note comes directly after the "can only be cloned onto" note', () => {
+  const local = { ...FACTS, agent: false, bootDisk: { ...FACTS.bootDisk, shared: false } };
+  expect(notes({ facts: local, targetNode: 'pve-b', storageShared: false, ipMode: 'dhcp', diskGiB: 2 }).map((n) => n.text)).toEqual([
+    'Disk on node-local storage: a live migration copies the disk.',
+    'This template can only be cloned onto pve-a.',
+    CROSS_NODE_LOCAL,
+    'No guest agent: a dhcp address cannot be discovered.',
+    "The template's disk is 3.5 GiB; the preset cannot be smaller.",
+  ]);
+});
+
+test('a template size is rounded up wherever it is shown', () => {
+  const odd = { ...FACTS, bootDisk: { ...FACTS.bootDisk, sizeGiB: 3.004 } };
+  expect(notes({ facts: odd, diskGiB: 3 })).toEqual([{ text: "The template's disk is 3.01 GiB; the preset cannot be smaller.", blocks: true }]);
+  expect(templateDiskHint(odd)).toBe('(template: 3.01 GiB)');
+  // No float noise rounds a size up past itself.
+  expect(templateDiskHint({ ...FACTS, bootDisk: { ...FACTS.bootDisk, sizeGiB: 1.1 } })).toBe('(template: 1.1 GiB)');
+  expect(templateDiskHint({ ...FACTS, bootDisk: { ...FACTS.bootDisk, sizeGiB: 0.29 } })).toBe('(template: 0.29 GiB)');
+});
+
+test('vmSaveBlocked: Save waits for a chosen template and its facts, and for no blocking note', () => {
+  const ok = { selected: true, factsPending: false, facts: FACTS, notes: [] };
+  expect(vmSaveBlocked(ok)).toBe(false);
+  expect(vmSaveBlocked({ ...ok, notes: [{ text: 'CPU type host: live migration only between identical CPUs.', blocks: false }] })).toBe(false);
+  expect(vmSaveBlocked({ ...ok, selected: false })).toBe(true);                      // no template chosen
+  expect(vmSaveBlocked({ ...ok, factsPending: true })).toBe(true);                   // facts still loading
+  expect(vmSaveBlocked({ ...ok, factsPending: true, facts: null })).toBe(true);
+  expect(vmSaveBlocked({ ...ok, facts: null })).toBe(true);                          // read failed, or the vmid names another guest
+  expect(vmSaveBlocked({ ...ok, notes: [{ text: 'x', blocks: true }] })).toBe(true); // a note refuses saving
+});
+
+test('needsHostText names the guest kind; a job with no kind is a container', () => {
+  expect(needsHostText({ kind: 'qemu', vmid: 131 })).toBe('VM 131 is up but no IP was discovered — add a box manually.');
+  expect(needsHostText({ kind: 'lxc', vmid: 132 })).toBe('Container 132 is up but no IP was discovered — add a box manually.');
+  expect(needsHostText({ vmid: 133 })).toBe('Container 133 is up but no IP was discovered — add a box manually.');
 });
 
 test('presetKindTag', () => { expect(presetKindTag({ kind: 'qemu' })).toBe('VM'); expect(presetKindTag({ kind: 'lxc' })).toBe('CT'); });

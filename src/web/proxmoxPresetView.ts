@@ -1,10 +1,12 @@
 // Pure half of the VM side of the Presets tab: which migration notes the form shows
-// under the Template field, the CT/VM tag on a master-list row, the Template VM
-// select's rows, which node's storages the form offers, and the one body a VM
-// preset form sends. proxmoxPresets.ts is the DOM half and only paints what this
-// returns (vitest has no DOM, so the logic that can be wrong lives here where it is
-// tested). The note table is the design spec's, "Migration notes".
-import type { PvePresetNet, PvePreset, PveQemuPreset, PveVmTemplate, PveVmTemplateFacts } from './proxmox';
+// under the Template field, whether the VM form may save, the CT/VM tag on a
+// master-list row, the Template VM select's rows, which node's storages the form
+// offers, and the one body a VM preset form sends; plus the line a provision job that
+// found no address ends on. proxmoxPresets.ts and proxmoxUi.ts are the DOM halves and
+// only paint what this returns (vitest has no DOM, so the logic that can be wrong
+// lives here where it is tested). The note table is the design spec's, "Migration
+// notes".
+import type { PvePresetNet, PvePreset, PveQemuPreset, PveVmTemplate, PveVmTemplateFacts, ProvisionSummary } from './proxmox';
 
 // `blocks` is a note that refuses Save, not just one that informs.
 export type PresetNote = { text: string; blocks: boolean };
@@ -20,8 +22,10 @@ export interface VmNoteInput {
   diskGiB: number;
 }
 
-// 3.5 → "3.5", 4 → "4": a size from the server, shown without float noise.
-const gib = (n: number) => String(Math.round(n * 100) / 100);
+// 3.5 → "3.5", 4 → "4", 3.004 → "3.01": a size from the server, rounded UP to two
+// decimals (a template shown as 3 GiB must not refuse a 3 GiB preset). Float noise
+// below a millionth is dropped first, so 1.1 (1.1000000000000001 × 100) stays "1.1".
+const gib = (n: number) => String(Math.ceil(Math.round(n * 1e6) / 1e4) / 100);
 
 export function vmPresetNotes(i: VmNoteInput): PresetNote[] {
   const { facts } = i;
@@ -38,10 +42,33 @@ export function vmPresetNotes(i: VmNoteInput): PresetNote[] {
   const shared = i.storageShared ?? disk?.shared ?? null;
   if (shared === false) inform('Disk on node-local storage: a live migration copies the disk.');
   if (disk && !disk.shared && i.targetNode && i.targetNode !== facts.node) inform(`This template can only be cloned onto ${facts.node}.`);
+  // PVE refuses a clone onto another node into a node-local storage at once.
+  if (i.targetNode && i.targetNode !== facts.node && i.storageShared === false) block('A clone onto another node needs shared storage; the chosen storage is local to one node.');
   if (!facts.agent && i.ipMode === 'dhcp') inform('No guest agent: a dhcp address cannot be discovered.');
   if (disk && i.diskGiB < disk.sizeGiB) block(`The template's disk is ${gib(disk.sizeGiB)} GiB; the preset cannot be smaller.`);
   return notes;
 }
+
+export interface VmSaveInput {
+  // Whether the Template VM select names a template.
+  selected: boolean;
+  // Whether that template's facts are still being read.
+  factsPending: boolean;
+  // The facts read for that selection; null until they arrive, after a failed read,
+  // and when the vmid now names another guest.
+  facts: PveVmTemplateFacts | null;
+  notes: PresetNote[];
+}
+
+// The VM form saves only a preset that can provision: a template chosen, its facts in
+// for that choice, and no note refusing it.
+export const vmSaveBlocked = (i: VmSaveInput): boolean =>
+  !i.selected || i.factsPending || !i.facts || i.notes.some((note) => note.blocks);
+
+// The line a finished provision job shows when it linked no box. A job persisted
+// before VM support has no kind: it was a container's.
+export const needsHostText = (job: Pick<ProvisionSummary, 'vmid'> & { kind?: ProvisionSummary['kind'] }): string =>
+  `${job.kind === 'qemu' ? 'VM' : 'Container'} ${job.vmid} is up but no IP was discovered — add a box manually.`;
 
 export const presetKindTag = (p: Pick<PvePreset, 'kind'>): 'CT' | 'VM' => (p.kind === 'qemu' ? 'VM' : 'CT');
 

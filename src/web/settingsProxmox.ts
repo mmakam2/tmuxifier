@@ -1,5 +1,5 @@
 // The Proxmox tab of the settings modal, in two sections: the host profiles
-// Tmuxifier talks to, and what every provisioned container is given (a default
+// Tmuxifier talks to, and what every provisioned guest is given (a default
 // SSH key, extra keys, an optional root password). Immediate-CRUD semantics, moved
 // from the Proxmox hub.
 //
@@ -177,7 +177,7 @@ function hostsSection(hosts: Loaded<PveHost[]>, slot: EditorSlot, rerender: Rere
   section.append(sectionHead('Proxmox hosts', titleId, list.length ? el('span', { class: 'pvs-count' }, [String(list.length)]) : null, editor.toggle));
   if (list.length === 0) {
     section.append(el('p', { class: 'pvs-lead' }, [
-      'Tmuxifier provisions and manages containers through the Proxmox API. Create an API token first (Datacenter → Permissions → API Tokens), then add the host here. The token is stored encrypted and is never shown again.',
+      'Tmuxifier provisions and manages containers and VMs through the Proxmox API. Create an API token first (Datacenter → Permissions → API Tokens), then add the host here. The token is stored encrypted and is never shown again.',
     ]));
   } else {
     section.append(el('ul', { class: 'pvs-list' }, list.map((h) => hostRow(h, rerender, checks))));
@@ -316,7 +316,7 @@ function addHostForm(c: { close: () => void; dismissible: boolean }, rerender: R
   return form;
 }
 
-// --- Access for new containers ----------------------------------------------
+// --- Access for new guests --------------------------------------------------
 
 function accessSection(
   data: { keys: Loaded<PveKey[]>; defaultKey: Loaded<{ publicKey: string | null }>; rootPassword: Loaded<{ set: boolean }> },
@@ -324,8 +324,8 @@ function accessSection(
 ): HTMLElement {
   const titleId = nid('title');
   return el('section', { class: 'pvs-section', 'aria-labelledby': titleId }, [
-    sectionHead('Access for new containers', titleId),
-    el('p', { class: 'pvs-lead' }, ['Applied to every container Tmuxifier provisions, so it can connect once the container is up.']),
+    sectionHead('Access for new guests', titleId),
+    el('p', { class: 'pvs-lead' }, ['Applied to every container and VM Tmuxifier provisions, so it can connect once the guest is up.']),
     defaultKeyBlock(data.defaultKey, rerender),
     extraKeysBlock(data.keys, slot, rerender),
     rootPasswordBlock(data.rootPassword, slot, rerender),
@@ -346,7 +346,7 @@ function defaultKeyBlock(dk: Loaded<{ publicKey: string | null }>, rerender: Rer
       el('div', { class: 'pvs-row-main' }, [
         el('div', { class: 'pvs-row-title' }, [el('strong', {}, ['No key found'])]),
         el('div', { class: 'pvs-row-state bad' }, [
-          'There is no public key in the Tmuxifier host’s ~/.ssh. Create one with ssh-keygen, or set TMUXIFIER_PVE_DEFAULT_PUBKEY. Without it Tmuxifier can’t connect to the containers it provisions.',
+          'There is no public key in the Tmuxifier host’s ~/.ssh. Create one with ssh-keygen, or set TMUXIFIER_PVE_DEFAULT_PUBKEY. Without it Tmuxifier can’t connect to the guests it provisions.',
         ]),
       ]),
     ]));
@@ -397,9 +397,9 @@ function extraKeysBlock(keys: Loaded<PveKey[]>, slot: EditorSlot, rerender: Rere
   const editor = makeEditor(slot, '+ Add key', false, (c) => addKeyForm(c, rerender));
   const block = el('div', { class: 'pvs-block' }, [blockHead('Additional keys', editor.toggle)]);
   if (keys.value.length === 0) {
-    block.append(el('p', { class: 'pvs-empty' }, ['None added. Extra keys are added to every container alongside the default key.']));
+    block.append(el('p', { class: 'pvs-empty' }, ['None added. Extra keys are added to every container and VM alongside the default key.']));
   } else {
-    block.append(el('p', { class: 'pvs-block-note' }, ['Added to every container alongside the default key.']));
+    block.append(el('p', { class: 'pvs-block-note' }, ['Added to every container and VM alongside the default key.']));
     block.append(el('ul', { class: 'pvs-list' }, keys.value.map((k) => {
       const remove = el('button', { type: 'button', class: 'danger', 'aria-label': `Remove key ${k.name}` }, ['Remove']);
       const line = el('div', { class: 'pvs-row-state bad' });
@@ -455,7 +455,7 @@ function rootPasswordBlock(pw: Loaded<{ set: boolean }>, slot: EditorSlot, reren
     el('span', { class: isSet ? 'dot green' : 'dot', 'aria-hidden': 'true' }),
     el('div', { class: 'pvs-row-main' }, [
       el('div', { class: 'pvs-row-title' }, [el('strong', {}, [isSet ? 'Set' : 'Not set'])]),
-      el('div', { class: 'pvs-row-sub' }, [isSet ? 'Write-only. It is never shown again.' : 'Containers are reachable by key only.']),
+      el('div', { class: 'pvs-row-sub' }, [isSet ? 'Write-only. It is never shown again.' : 'Guests are reachable by key only.']),
     ]),
   ]);
   if (isSet) {
@@ -468,7 +468,7 @@ function rootPasswordBlock(pw: Loaded<{ set: boolean }>, slot: EditorSlot, reren
   }
   return el('div', { class: 'pvs-block' }, [
     blockHead('Root password (optional)', editor.toggle),
-    el('p', { class: 'pvs-block-note' }, [`Set as the root password of every container Tmuxifier provisions. At least ${ROOT_PASSWORD_MIN} characters.`]),
+    el('p', { class: 'pvs-block-note' }, [`Set as the root password of every container Tmuxifier provisions, and as the login user’s password on every VM. At least ${ROOT_PASSWORD_MIN} characters.`]),
     row,
     editor.panel,
   ]);

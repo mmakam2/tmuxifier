@@ -55,6 +55,8 @@ test.afterEach(async ({ page }) => {
 
 test('a host added with Enter lands in the list, pinned, and its row says it is reachable', async ({ page }) => {
   await openProxmox(page);
+  // The keys and the password go to every VM as well as every container.
+  await expect(page.getByRole('heading', { name: 'Access for new guests' })).toBeVisible();
 
   // No hosts yet, so the form is already open and has nothing to cancel back to.
   const form = page.locator('form[aria-label="Add a Proxmox host"]');

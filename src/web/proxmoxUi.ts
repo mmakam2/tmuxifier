@@ -15,6 +15,7 @@ import { registerModal } from './modalRegistry';
 import { createSetupJobPoller } from './setupPoller';
 import { createSetupOptionsForm, type SetupOptionsValues } from './setupOptions';
 import { presetSummary } from './presetSummary';
+import { needsHostText } from './proxmoxPresetView';
 
 type SetupOptions = SetupOptionsValues;
 
@@ -253,7 +254,7 @@ export function openProxmoxHub(opts: HubOpts, initial: HubInitial = {}) {
         if (setup && !setupStarted) { setupStarted = true; void runSetup(job.boxId, job.vmid); return; }
         footer.replaceChildren(openTerminalBtn(job.boxId));
       } else if (job.needsHost) {
-        footer.append(el('span', { class: 'pve-sub' }, [`Container ${job.vmid} is up but no IP was discovered — add a box manually.`]));
+        footer.append(el('span', { class: 'pve-sub' }, [needsHostText(job)]));
       }
     }
     void tick();

@@ -1,8 +1,9 @@
 // The Proxmox hub's Presets tab: the master list (one row per preset, tagged CT or VM)
 // and the preset form, which creates and edits both kinds. A new preset picks its kind
 // with the Type radios; a saved preset's kind is fixed. The container form is the one
-// this tab always had; the VM form clones a template VM and shows the template's
-// migration notes under it. Both share the Network group (createNetworkGroup) and the
+// this tab always had; the VM form clones a template VM, shows the template's
+// migration notes under it, and saves only once that template's facts are in and no
+// note refuses it. Both share the Network group (createNetworkGroup) and the
 // Save/Delete keys (formActions). What decides anything from data lives in the pure
 // proxmoxPresetView.ts; this file only paints it, and every string from the server
 // lands as text, never as HTML.
@@ -15,7 +16,7 @@ import { registerModal } from './modalRegistry';
 import { nbx } from './netbox';
 import {
   buildVmPresetSpec, presetKindTag, storageSharedOf, templateDiskHint, vmFactsMismatch,
-  vmPresetNotes, vmScopeNode, vmTemplateOf, vmTemplateOptions, type SavedTemplate,
+  vmPresetNotes, vmSaveBlocked, vmScopeNode, vmTemplateOf, vmTemplateOptions, type SavedTemplate,
 } from './proxmoxPresetView';
 
 export type PresetsDeps = { openSettingsModal: (tab: 'proxmox') => void };
@@ -332,6 +333,8 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
   let saved: SavedTemplate | null = editing ? { vmid: editing.templateVmid, name: editing.templateName } : null;
   let templates: PveVmTemplate[] = [];
   let facts: PveVmTemplateFacts | null = null;
+  // True while the chosen template's facts are being read; Save waits for them.
+  let factsPending = false;
   let images: StorageGroups['images'] = [];
   const current = () => vmTemplateOf(templates, saved, template.value);
 
@@ -355,7 +358,7 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
     notesList.replaceChildren(...notes.map((note) =>
       el('li', note.blocks ? { class: 'blocks' } : {}, [note.text])));
     setLine(diskLine, templateDiskHint(facts));
-    formActions.setBlocked(notes.some((note) => note.blocks));
+    formActions.setBlocked(vmSaveBlocked({ selected: !!current(), factsPending, facts, notes }));
   }
 
   // Facts are read per template, generation-guarded: an answer for a template that is
@@ -364,9 +367,10 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
   async function loadFacts() {
     const gen = ++factsGen;
     facts = null;
+    const chosen = current();
+    factsPending = !!chosen;
     setLine(factsLine, '');
     syncNotes();
-    const chosen = current();
     if (!chosen) return;
     try {
       const read = await pve.vmTemplateFacts(host.value, chosen.vmid);
@@ -378,13 +382,15 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
       if (gen !== factsGen) return;
       setLine(factsLine, `Could not read this template: ${(error as Error).message}`);
     }
+    factsPending = false;
     syncNotes();
     // A saved template the list no longer names learns its node only from its facts.
     await syncScope();
   }
 
   // Storages and bridges come from the target node, or from the template's node when the
-  // target is "same as template". Reloaded only when that node (or the host) changes.
+  // target is "same as template". Reloaded only when that node (or the host) changes,
+  // or when the last read for it failed (a failure is not kept as an empty answer).
   let scopeKey: string | null = null;
   let scopeGen = 0;
   let restoreSaved = !!editing;
@@ -394,13 +400,15 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
     if (key === scopeKey) return;
     scopeKey = key;
     const gen = ++scopeGen;
+    let failed = false;
     const [groups, bridges]: [StorageGroups, { iface: string }[]] = scope
       ? await Promise.all([
-        pve.storage(host.value, scope).catch(() => EMPTY_STORAGE),
-        pve.bridges(host.value, scope).catch(() => []),
+        pve.storage(host.value, scope).catch(() => { failed = true; return EMPTY_STORAGE; }),
+        pve.bridges(host.value, scope).catch(() => { failed = true; return []; }),
       ])
       : [EMPTY_STORAGE, []];
     if (gen !== scopeGen) return;
+    if (failed) scopeKey = null;
     images = groups.images;
     const keep = restoreSaved ? editing : null;
     restoreSaved = false;
@@ -422,14 +430,17 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
   let hostGen = 0;
   async function loadHost(keep: PveQemuPreset | null) {
     const gen = ++hostGen;
-    if (!keep) saved = null;
+    // A preset's saved template, storage and bridge count only on its own host.
+    if (!keep) { saved = null; restoreSaved = false; }
     // Whatever is still in flight for the previous host must not paint over this one.
     factsGen += 1;
     facts = null;
+    factsPending = false;
     scopeGen += 1;
     scopeKey = null;
     node.replaceChildren(el('option', { value: '' }, ['Loading...']));
     template.replaceChildren(el('option', { value: '' }, ['Loading...']));
+    syncNotes(); // no template is chosen while the lists load: Save waits
     const [nodes, listed] = await Promise.all([
       pve.nodes(host.value).catch(() => []),
       pve.vmTemplates(host.value).then(
