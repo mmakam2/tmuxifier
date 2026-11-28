@@ -151,9 +151,9 @@ export function openProxmoxHub(opts: HubOpts, initial: HubInitial = {}) {
     } }, ['Provision']);
 
     box.append(
-      el('h3', {}, ['Provision a container']),
+      el('h3', {}, ['Provision a guest']),
       el('fieldset', { class: 'setup-section' }, [
-        el('legend', {}, ['Container']),
+        el('legend', {}, ['Guest']),
         field('Preset', sel), summary, preview,
         field('Hostname', hostname), dup, ipField,
         field('Tag', tag), tagDatalist,

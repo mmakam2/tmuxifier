@@ -1,9 +1,10 @@
 // Pure half of the VM side of the Presets tab: which migration notes the form shows
-// under the Template field, the CT/VM tag on a master-list row, and the one body a VM
+// under the Template field, the CT/VM tag on a master-list row, the Template VM
+// select's rows, which node's storages the form offers, and the one body a VM
 // preset form sends. proxmoxPresets.ts is the DOM half and only paints what this
 // returns (vitest has no DOM, so the logic that can be wrong lives here where it is
 // tested). The note table is the design spec's, "Migration notes".
-import type { PvePresetNet, PvePreset, PveQemuPreset, PveVmTemplateFacts } from './proxmox';
+import type { PvePresetNet, PvePreset, PveQemuPreset, PveVmTemplate, PveVmTemplateFacts } from './proxmox';
 
 // `blocks` is a note that refuses Save, not just one that informs.
 export type PresetNote = { text: string; blocks: boolean };
@@ -43,6 +44,57 @@ export function vmPresetNotes(i: VmNoteInput): PresetNote[] {
 }
 
 export const presetKindTag = (p: Pick<PvePreset, 'kind'>): 'CT' | 'VM' => (p.kind === 'qemu' ? 'VM' : 'CT');
+
+// The template a preset saved: its vmid and the name that is its identity check.
+export type SavedTemplate = { vmid: number; name: string };
+
+// The option value of a saved template the cluster no longer lists. A vmid alone is
+// not a template's identity (the vmid and the name are), so the saved row cannot
+// share a value with a cluster row that has its number.
+export const SAVED_TEMPLATE = 'saved';
+
+// The Template VM select's rows, `<vmid> <name> (<node>)` with the vmid as the value,
+// and the value to select. A saved template the cluster no longer lists under its
+// vmid and name stays, first and selected, as `<vmid> <name> (saved)`: opening a
+// preset must never silently repoint it, neither at whatever is first in the list
+// nor at another guest that now has its number.
+export function vmTemplateOptions(templates: PveVmTemplate[], saved: SavedTemplate | null): { options: { value: string; label: string }[]; selected: string | null } {
+  const options = templates.map((t) => ({ value: String(t.vmid), label: `${t.vmid} ${t.name} (${t.node})` }));
+  if (!saved) return { options, selected: null };
+  if (templates.some((t) => t.vmid === saved.vmid && t.name === saved.name)) return { options, selected: String(saved.vmid) };
+  options.unshift({ value: SAVED_TEMPLATE, label: `${saved.vmid} ${saved.name} (saved)` });
+  return { options, selected: SAVED_TEMPLATE };
+}
+
+// The template the select names: the saved one for its own row (its node unknown),
+// else the cluster's row for that vmid, else none.
+export function vmTemplateOf(templates: PveVmTemplate[], saved: SavedTemplate | null, value: string): { vmid: number; name: string; node: string | null } | null {
+  if (value === SAVED_TEMPLATE) return saved ? { vmid: saved.vmid, name: saved.name, node: null } : null;
+  const row = templates.find((t) => String(t.vmid) === value);
+  return row ? { vmid: row.vmid, name: row.name, node: row.node } : null;
+}
+
+// Facts read for a vmid describe whatever guest has that number now. When it is not
+// the template the form names, the facts are not used and this line says why.
+export function vmFactsMismatch(chosen: SavedTemplate, facts: PveVmTemplateFacts): string | null {
+  return facts.name === chosen.name ? null : `VM ${chosen.vmid} is now ${facts.name}, not ${chosen.name}. Pick a template.`;
+}
+
+// The node whose storages and bridges the VM form offers: the target node, or the
+// template's own node when the target is "same as template" ('').
+export const vmScopeNode = (targetNode: string, templateNode: string | null): string | null => targetNode || templateNode || null;
+
+// Whether the storage chosen for the clone's disk is shared, as vmPresetNotes takes it:
+// null for "same as template" ('') and for a storage the node does not list (nothing is
+// known about it). Cluster output: only a literal 1 (or true) is shared.
+export function storageSharedOf(rows: { storage: string; shared?: unknown }[], storage: string): boolean | null {
+  if (!storage) return null;
+  const row = rows.find((r) => r.storage === storage);
+  return row ? row.shared === 1 || row.shared === true : null;
+}
+
+// The `(template: N GiB)` beside Disk GiB; empty until the facts name a boot disk.
+export const templateDiskHint = (facts: PveVmTemplateFacts | null): string => (facts?.bootDisk ? `(template: ${gib(facts.bootDisk.sizeGiB)} GiB)` : '');
 
 export interface VmPresetForm {
   name: string; hostId: string;

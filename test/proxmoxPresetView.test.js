@@ -1,5 +1,8 @@
 import { test, expect } from 'vitest';
-import { vmPresetNotes, presetKindTag, buildVmPresetSpec } from '../src/web/proxmoxPresetView.ts';
+import {
+  vmPresetNotes, presetKindTag, buildVmPresetSpec,
+  vmTemplateOptions, vmTemplateOf, vmFactsMismatch, vmScopeNode, storageSharedOf, templateDiskHint,
+} from '../src/web/proxmoxPresetView.ts';
 
 const FACTS = { vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve-a', cpu: 'x86-64-v2-AES', cloudInit: true, agent: true,
   bootDisk: { key: 'scsi0', storage: 'ceph', sizeGiB: 3.5, shared: true } };
@@ -94,4 +97,84 @@ test('buildVmPresetSpec sends no container-only field', () => {
   const spec = buildVmPresetSpec({ name: 'vm', hostId: 'h1', node: '', templateVmid: 9000, templateName: 't', storage: '',
     diskGiB: 20, cores: 2, memoryMiB: 2048, net: { bridge: 'vmbr0', vlan: null, ipMode: 'dhcp', cidr: null, gateway: null }, editing: null });
   for (const k of ['template', 'swapMiB', 'unprivileged', 'features', 'mounts']) expect(spec).not.toHaveProperty(k);
+});
+
+const TEMPLATES = [{ vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve-a' }, { vmid: 9001, name: 'debian-13-cloud', node: 'pve-b' }];
+
+test('vmTemplateOptions labels each template with its node, value the vmid', () => {
+  expect(vmTemplateOptions(TEMPLATES, null)).toEqual({
+    options: [
+      { value: '9000', label: '9000 ubuntu-2604-cloud (pve-a)' },
+      { value: '9001', label: '9001 debian-13-cloud (pve-b)' },
+    ],
+    selected: null,
+  });
+});
+
+test('a saved template the cluster no longer lists stays first, labelled (saved), and is selected', () => {
+  expect(vmTemplateOptions(TEMPLATES, { vmid: 9100, name: 'old-cloud' })).toEqual({
+    options: [
+      { value: 'saved', label: '9100 old-cloud (saved)' },
+      { value: '9000', label: '9000 ubuntu-2604-cloud (pve-a)' },
+      { value: '9001', label: '9001 debian-13-cloud (pve-b)' },
+    ],
+    selected: 'saved',
+  });
+  expect(vmTemplateOptions([], { vmid: 9100, name: 'old-cloud' }).options).toEqual([{ value: 'saved', label: '9100 old-cloud (saved)' }]);
+});
+
+test('a saved template still listed is selected as its cluster row, not added twice', () => {
+  const { options, selected } = vmTemplateOptions(TEMPLATES, { vmid: 9000, name: 'ubuntu-2604-cloud' });
+  expect(options).toHaveLength(2);
+  expect(selected).toBe('9000');
+});
+
+test('a saved vmid now listed under another name is not the saved template: both rows, the saved one selected', () => {
+  // Never auto-correct a possible identity change: the same number may name another guest.
+  expect(vmTemplateOptions(TEMPLATES, { vmid: 9000, name: 'old-cloud' })).toEqual({
+    options: [
+      { value: 'saved', label: '9000 old-cloud (saved)' },
+      { value: '9000', label: '9000 ubuntu-2604-cloud (pve-a)' },
+      { value: '9001', label: '9001 debian-13-cloud (pve-b)' },
+    ],
+    selected: 'saved',
+  });
+});
+
+test('vmTemplateOf names the selected template: a cluster row by vmid, the saved one by its own row', () => {
+  expect(vmTemplateOf(TEMPLATES, null, '9001')).toEqual({ vmid: 9001, name: 'debian-13-cloud', node: 'pve-b' });
+  expect(vmTemplateOf(TEMPLATES, { vmid: 9000, name: 'old-cloud' }, 'saved')).toEqual({ vmid: 9000, name: 'old-cloud', node: null });
+  expect(vmTemplateOf(TEMPLATES, null, 'saved')).toBeNull();
+  expect(vmTemplateOf(TEMPLATES, null, '')).toBeNull();
+  expect(vmTemplateOf(TEMPLATES, null, '42')).toBeNull();
+});
+
+test('vmFactsMismatch: facts that name another guest are not the template', () => {
+  const chosen = { vmid: 9000, name: 'old-cloud' };
+  expect(vmFactsMismatch(chosen, FACTS)).toBe('VM 9000 is now ubuntu-2604-cloud, not old-cloud. Pick a template.');
+  expect(vmFactsMismatch({ vmid: 9000, name: 'ubuntu-2604-cloud' }, FACTS)).toBeNull();
+});
+
+test("vmScopeNode: the target node, else the template's node when the target is the template's", () => {
+  expect(vmScopeNode('pve-b', 'pve-a')).toBe('pve-b');
+  expect(vmScopeNode('', 'pve-a')).toBe('pve-a');
+  expect(vmScopeNode('', null)).toBeNull();
+});
+
+test('storageSharedOf reads the chosen storage row, null for the template storage or an unlisted one', () => {
+  const rows = [{ storage: 'ceph', shared: 1 }, { storage: 'local-lvm', shared: 0 }, { storage: 'local-zfs' }];
+  expect(storageSharedOf(rows, 'ceph')).toBe(true);
+  expect(storageSharedOf(rows, 'local-lvm')).toBe(false);
+  expect(storageSharedOf(rows, 'local-zfs')).toBe(false);
+  expect(storageSharedOf(rows, '')).toBeNull();
+  expect(storageSharedOf(rows, 'gone')).toBeNull();
+  // Cluster output: only a literal 1 (or true) reads as shared.
+  expect(storageSharedOf([{ storage: 'odd', shared: '1' }], 'odd')).toBe(false);
+});
+
+test('templateDiskHint shows the template disk once the facts are known', () => {
+  expect(templateDiskHint(FACTS)).toBe('(template: 3.5 GiB)');
+  expect(templateDiskHint({ ...FACTS, bootDisk: { ...FACTS.bootDisk, sizeGiB: 4 } })).toBe('(template: 4 GiB)');
+  expect(templateDiskHint({ ...FACTS, bootDisk: null })).toBe('');
+  expect(templateDiskHint(null)).toBe('');
 });

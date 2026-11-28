@@ -2177,7 +2177,10 @@ button.empty-kbd:hover { color: var(--text); }
 .pve-presets-layout { display: grid; grid-template-columns: minmax(150px, 190px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .pve-preset-master { min-width: 0; display: flex; flex-direction: column; gap: 8px; padding-right: 16px; border-right: 1px solid var(--border); }
 .pve-preset-master-list { display: flex; flex-direction: column; gap: 4px; }
-.pve-preset-master-row { width: 100%; min-width: 0; padding: 8px 10px; overflow: hidden; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; font-family: var(--face); font-size: 12.5px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.pve-preset-master-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 8px 10px; overflow: hidden; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; font-family: var(--face); font-size: 12.5px; text-align: left; white-space: nowrap; }
+/* The name is what an ellipsis cuts; the CT/VM tag, a dark mode chip, never is. */
+.pve-preset-master-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pve-kind-tag { flex: 0 0 auto; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: 0.08em; line-height: 1.6; }
 .pve-preset-master-row:hover { background: var(--panel-2); }
 .pve-preset-master-row.active { border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
 .pve-preset-new { width: 100%; text-align: left; }
@@ -2187,6 +2190,17 @@ button.empty-kbd:hover { color: var(--text); }
 .pve-preset-form { min-width: 0; }
 .pve-preset-form h3 { margin: 0 0 12px; font-size: 12.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; }
 .pve-preset-actions .danger { margin-right: auto; color: var(--crit); }
+/* The form's heading row: the title, and for a new preset the Type radios. */
+.pve-preset-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
+.pve-preset-form .pve-preset-head h3 { margin: 0; }
+.pve-kind-choice { display: flex; align-items: center; gap: 12px; }
+/* A VM template's migration notes, under the Template field. Engraved bullets in
+   putty; a note that refuses Save is LED red. */
+.pve-notes { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.pve-notes:empty { display: none; }
+.pve-notes li { position: relative; padding-left: 12px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.pve-notes li::before { content: '·'; position: absolute; left: 2px; color: var(--dim); }
+.pve-notes li.blocks, .pve-notes li.blocks::before { color: var(--crit); }
 .pve-head { display: flex; justify-content: space-between; align-items: center; }
 .pve-close { background: none; border: 0; color: var(--dim); cursor: pointer; font-size: 16px; }
 .pve-close:hover { color: var(--text); }
