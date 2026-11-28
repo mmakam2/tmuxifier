@@ -18,8 +18,18 @@ what it changes.
 returned a task id and succeeded. The clone's disk and its cloud-init drive both landed on the
 same shared storage, and `net0` carried a fresh MAC. The clone's cloud-init line reads
 `<storage>:vm-<id>-cloudinit,media=cdrom,size=4M`; the template's has no `size=`.
-**Changes:** nothing. (`storage` set, and a template on node-local storage, were not exercised:
-no such template exists yet.)
+**Changes:** nothing.
+
+**With `storage` set** (checked later the same day, after the whole-branch review asked):
+
+- Same node, `storage` = a node-local storage: accepted. The disk, the cloud-init drive, the EFI
+  variables and the TPM state all land on that storage.
+- `target` = another node together with `storage` = a node-local storage: refused by PVE at
+  once, nothing created: `500 can't clone to non-shared storage '<storage>'`.
+
+**Changes:** the preset form gains a note for that second combination, which refuses Save,
+because such a preset could never provision. (A template whose own disks are on node-local
+storage was not exercised: no such template exists.)
 
 ## 2. `sshkeys` encoding
 
