@@ -975,8 +975,8 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   address check after the link and setup start, before `done` (one `WARNING` log line, never a
   failure); setup gets `readyTimeoutMs: VM_READY_TIMEOUT_MS` (3 min). A discovered address's
   host key is forgotten only when `uniquenessConflict` says no box has it (`addBox` still refuses
-  the link). A failed VM job, or one a restart interrupted in `create`…`link`, logs the vmid and
-  node that may exist (`noteVmMayExist`) and destroys nothing.
+  the link). A failed VM job, or one a restart interrupted in `create`…`link` before a box was
+  linked, logs the vmid and node that may exist (`noteVmMayExist`) and destroys nothing.
 - `proxmoxInventory.js` — linked-guest (LXC + QEMU) status authority, one
   `/cluster/resources?type=vm` per host; rows carry `template`. Follows in-cluster node migrations
   (CAS + active-job guards) and re-homes orphaned links on a re-added profile. A kind mismatch

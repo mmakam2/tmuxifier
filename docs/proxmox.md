@@ -179,7 +179,7 @@ usual cause is the early-boot networking described under the `dracut` line of th
   provisioned.
 - **A VM preset has no additional disks.**
 - **A failed VM job may leave a VM behind**, and so may one a Tmuxifier restart interrupted after
-  the clone was asked for. The job releases its NetBox reservation and its log names the vmid and
+  the clone was asked for and before its box was linked. The job releases its NetBox reservation and its log names the vmid and
   node (`# VM vmid 123 may exist on node pve-a`). Tmuxifier never deletes a guest it could not
   finish building; remove it in Proxmox, after checking that the VM is this job's: its name is
   the hostname you typed.

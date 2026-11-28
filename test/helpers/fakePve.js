@@ -29,7 +29,7 @@ import { execFileSync } from 'node:child_process';
  * @param {{
  *   version?: string,
  *   nodes?: string[],
- *   templates?: Array<{ vmid: number, name: string, node: string, config: Record<string, string | number> }>,
+ *   templates?: Array<{ vmid: number, name: string, node: string, config: Record<string, string | number | undefined> }>,
  * }} [options]
  */
 export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templates = [] } = {}) {

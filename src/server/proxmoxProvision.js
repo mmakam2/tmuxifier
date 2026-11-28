@@ -73,8 +73,10 @@ export function createProvisionManager({
     if (!j || typeof j !== 'object' || typeof j.id !== 'string') continue;
     const wasActive = !TERMINAL.has(j.status);
     if (wasActive) { j.status = 'interrupted'; j.finishedAt = j.finishedAt || now(); }
-    // A restart is a failure nobody saw: a VM it may have left is named as one is.
-    if (wasActive && j.kind === 'qemu' && j.vmid && VM_LEFT_PHASES.has(j.phase)) noteVmMayExist(j);
+    // A restart is a failure nobody saw: a VM it may have left is named as one is. A VM
+    // already linked as a box (the address check runs in `link` after addBox) is not
+    // left behind, so it is never named as one to remove.
+    if (wasActive && j.kind === 'qemu' && j.vmid && !j.boxId && VM_LEFT_PHASES.has(j.phase)) noteVmMayExist(j);
     jobs.set(j.id, j);
     // An auto-static job interrupted mid-flight holds a NetBox reservation that
     // nothing else can reclaim: no box was linked, so deprovision will never see

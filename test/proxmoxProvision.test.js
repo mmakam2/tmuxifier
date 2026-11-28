@@ -918,6 +918,18 @@ test.each(['create', 'configure', 'start', 'discover', 'link'])('a VM job interr
   expect(j.log).toBe('# VM vmid 131 may exist on node pve-b\n');
 });
 
+// The address check runs in `link` after addBox: a restart there leaves a VM that is
+// already a box, which must never be named as one to remove.
+test('a VM job interrupted in link names the VM only when no box was linked', () => {
+  const rows = [
+    { id: 'linked', kind: 'qemu', status: 'running', phase: 'link', boxId: 'B1', vmid: 131, node: 'pve-a', log: '', createdAt: 'now' },
+    { id: 'unlinked', kind: 'qemu', status: 'running', phase: 'link', boxId: null, vmid: 132, node: 'pve-a', log: '', createdAt: 'now' },
+  ];
+  const { mgr } = vmHarness({ load: () => rows });
+  expect(mgr.getProvision('linked')).toMatchObject({ status: 'interrupted', log: '' });
+  expect(mgr.getProvision('unlinked').log).toBe('# VM vmid 132 may exist on node pve-a\n');
+});
+
 test('a VM job interrupted before create, a finished one, and a container job name no VM', () => {
   const rows = [
     { id: 'a', kind: 'qemu', status: 'running', phase: 'allocate-ip', vmid: 131, node: 'pve-a', log: '', createdAt: 'now' },
