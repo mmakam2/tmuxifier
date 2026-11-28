@@ -33,6 +33,11 @@ export function isCidr(s) {
 // it becomes a NetBox dns_name.
 export function isDnsLabel(s) { return DNS_LABEL.test(String(s || '')); }
 
+// The shape of a guest name PVE reports (dots allowed, unlike a DNS label), so
+// a name read from the cluster can be compared with the one a link recorded.
+const GUEST_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
+export function isGuestName(s) { return typeof s === 'string' && GUEST_NAME_RE.test(s); }
+
 export function parseEndpoint(value) {
   let s = String(value || '').trim().replace(/^[a-z]+:\/\//i, '').replace(/\/+$/, '');
   if (!s) throw new Error('endpoint is required');

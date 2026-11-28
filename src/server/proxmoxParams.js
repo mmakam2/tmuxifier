@@ -1,6 +1,8 @@
-// Pure preset -> Proxmox `POST /nodes/{node}/lxc` parameter mapping. No I/O.
+// Pure preset -> Proxmox parameter mapping (`POST /nodes/{node}/lxc`, and the
+// QEMU clone/config calls at the end of this file) plus readers for what Proxmox
+// answers. No I/O.
 
-import { isCidr, isIp } from './proxmoxValidate.js';
+import { isCidr, isIp, isGuestName } from './proxmoxValidate.js';
 
 export function buildNet0(net, ipOverride, gwOverride) {
   const parts = ['name=eth0', `bridge=${net.bridge}`];
@@ -68,7 +70,6 @@ export function net0Field(pairs, key) {
 // cluster-supplied config, so each helper returns null rather than throwing,
 // and nothing it rejects can ever match.
 const MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
-const GUEST_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
 
 export function normalizeMac(value) {
   if (typeof value !== 'string') return null;
@@ -88,7 +89,7 @@ export function macOfNet0(kind, net0) {
 }
 
 export function cleanGuestName(value) {
-  return typeof value === 'string' && GUEST_NAME_RE.test(value) ? value : null;
+  return isGuestName(value) ? value : null;
 }
 
 export function fingerprintComplete(fp) {
@@ -126,4 +127,196 @@ export function buildNet0Readdress(pairs, { vlan, ip, gateway }) {
   }
   for (const [k, v] of managed) out.push(`${k}=${v}`);
   return out.join(',');
+}
+
+// --- QEMU guests (VM provisioning): read a template's config, build the clone
+// and config calls, read the guest agent ---
+// Everything these READERS take comes from PVE or from inside the guest, so each
+// allowlists what it returns and answers null/false for the rest: nothing is
+// rewritten to fit and nothing throws. The BUILDERS take values the preset
+// validators already passed; `buildIpconfig0` re-checks its two addresses
+// because they become one comma-joined PVE property string.
+
+const QEMU_DISK_KEY_RE = /^(scsi|virtio|sata|ide)\d{1,2}$/;
+const STORAGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const DISK_SIZE_RE = /^(\d{1,12}(?:\.\d{1,6})?)([KMGT])$/;
+const CPU_TYPE_RE = /^[A-Za-z0-9_.+-]{1,64}$/;
+// Powers of two, so a size PVE writes in M or K converts exactly (3584M = 3.5).
+const GIB_PER_UNIT = { K: 1 / 1048576, M: 1 / 1024, G: 1, T: 1024 };
+
+// A config value that is a string, else null. `Object.hasOwn` keeps a key such
+// as `constructor` from reading off the prototype.
+function configString(config, key) {
+  if (!config || typeof config !== 'object' || !Object.hasOwn(config, key)) return null;
+  return typeof config[key] === 'string' ? config[key] : null;
+}
+
+// A drive value is `<volume>[,<option>=<value>…]`. A clone's cloud-init drive
+// carries `size=4M`, a template's does not, and neither is a boot disk.
+const isCloudInitDrive = (value) => value.split(',')[0].includes('cloudinit');
+const isCdrom = (value) => value.split(',').slice(1).includes('media=cdrom');
+
+// The disks that may boot, in order: the `order=` list of `boot`, else the
+// legacy `bootdisk` (`boot: cdn` carries no list).
+function bootOrder(config) {
+  const boot = configString(config, 'boot');
+  const list = boot === null ? undefined : boot.split(',').find((t) => t.startsWith('order='));
+  if (list) return list.slice('order='.length).split(';');
+  const legacy = configString(config, 'bootdisk');
+  return legacy === null ? [] : [legacy];
+}
+
+// The first real disk in the boot order is THE boot disk. If it cannot be read
+// the answer is null, never a later disk: the job resizes whatever this names.
+export function qemuBootDisk(config) {
+  for (const key of bootOrder(config)) {
+    if (!QEMU_DISK_KEY_RE.test(key)) continue; // net0, efidisk0, an empty entry
+    const value = configString(config, key);
+    if (value === null || isCloudInitDrive(value) || isCdrom(value)) continue;
+    const [volume, ...options] = value.split(',');
+    const colon = volume.indexOf(':');
+    const storage = colon > 0 ? volume.slice(0, colon) : '';
+    if (!STORAGE_ID_RE.test(storage)) return null;
+    const sizeOption = options.find((o) => o.startsWith('size='));
+    const size = sizeOption === undefined ? null : DISK_SIZE_RE.exec(sizeOption.slice('size='.length));
+    if (!size) return null;
+    const sizeGiB = Number(size[1]) * GIB_PER_UNIT[size[2]];
+    return sizeGiB > 0 ? { key, storage, sizeGiB } : null;
+  }
+  return null;
+}
+
+export function qemuHasCloudInit(config) {
+  if (!config || typeof config !== 'object') return false;
+  return Object.keys(config).some((key) => QEMU_DISK_KEY_RE.test(key)
+    && typeof config[key] === 'string' && isCloudInitDrive(config[key]));
+}
+
+// `cpu` is a property string whose default key is `cputype`: `host,flags=+aes`
+// and `cputype=host,flags=+aes` name the same model.
+export function qemuCpuType(config) {
+  const cpu = configString(config, 'cpu');
+  if (cpu === null) return null;
+  let model = cpu.split(',')[0];
+  if (model.startsWith('cputype=')) model = model.slice('cputype='.length);
+  return CPU_TYPE_RE.test(model) ? model : null;
+}
+
+// `agent` is `1`, `1,<options>` or `enabled=1[,<options>]`. A bare number is
+// read as its digits, in case the API hands one back.
+export function qemuAgentEnabled(config) {
+  const raw = config && typeof config === 'object' && Object.hasOwn(config, 'agent') ? config.agent : null;
+  const agent = typeof raw === 'number' ? String(raw) : raw;
+  if (typeof agent !== 'string') return false;
+  const tokens = agent.split(',');
+  return tokens[0] === '1' || tokens.includes('enabled=1');
+}
+
+// The clone keeps the template's NIC model and MAC position; only `bridge` and
+// `tag` follow the preset. The MAC is the clone's own (PVE mints it on clone).
+// A bridge or tag the template lacks is appended, a tag the preset has no VLAN
+// for is dropped, and a repeated key never doubles.
+export function rewriteQemuNet0(pairs, { bridge, vlan }) {
+  const wanted = new Map([['bridge', String(bridge)]]);
+  if (vlan) wanted.set('tag', String(vlan));
+  const out = [];
+  const seen = new Set();
+  for (const [k, v] of pairs) {
+    if (k !== 'bridge' && k !== 'tag') out.push(`${k}=${v}`);
+    else if (!seen.has(k) && wanted.has(k)) out.push(`${k}=${wanted.get(k)}`);
+    seen.add(k);
+  }
+  for (const [k, v] of wanted) if (!seen.has(k)) out.push(`${k}=${v}`);
+  return out.join(',');
+}
+
+// cloud-init's `ipconfig0`. `static` and `auto-static` both need a CIDR (the
+// caller passes the allocation, or the preset's, as buildNet0's overrides do);
+// the gateway is optional but must be an address when given. Anything that
+// would have to be guessed at throws, as a typed `,gw=x` must not become a key.
+export function buildIpconfig0({ ipMode, ip, gateway }) {
+  if (ipMode === 'dhcp') return 'ip=dhcp';
+  if (ipMode !== 'static' && ipMode !== 'auto-static') throw new Error(`unknown ipMode: ${JSON.stringify(ipMode)}`);
+  if (!isCidr(ip)) throw new Error(`ipconfig0 needs a CIDR address, got ${JSON.stringify(ip)}`);
+  if (gateway && !isIp(gateway)) throw new Error(`ipconfig0 gateway is not an IPv4 address: ${JSON.stringify(gateway)}`);
+  return gateway ? `ip=${ip},gw=${gateway}` : `ip=${ip}`;
+}
+
+// The IPv4 view of a clone's `ipconfig0`, read back from PVE. The first of a
+// repeated key wins; an address that is not one reads as null.
+export function parseIpconfig0(str) {
+  const out = { dhcp: false, ip: null, gateway: null };
+  if (typeof str !== 'string') return out;
+  const seen = new Set();
+  for (const token of str.split(',')) {
+    const i = token.indexOf('=');
+    if (i <= 0) continue;
+    const key = token.slice(0, i);
+    const value = token.slice(i + 1);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === 'ip') {
+      if (value === 'dhcp') out.dhcp = true;
+      else if (isCidr(value)) out.ip = value;
+    } else if (key === 'gw' && isIp(value)) {
+      out.gateway = value;
+    }
+  }
+  return out;
+}
+
+// A full clone: the clone's disk is its own, and survives the template. `target`
+// only when the preset names another node than the template's; `storage` only
+// when the preset sets one (otherwise PVE keeps each disk where it was).
+export function buildQemuCloneParams(preset, { vmid, hostname, templateNode }) {
+  const params = { newid: vmid, name: hostname, full: 1 };
+  if (preset.node && preset.node !== templateNode) params.target = preset.node;
+  if (preset.storage) params.storage = preset.storage;
+  return params;
+}
+
+// The one config write after a clone. `net0` is the CLONE's (it has the MAC PVE
+// minted). `ciupgrade: 0` always: a first boot that upgrades packages holds the
+// apt lock while setup tries to install. `sshkeys` is one value, the keys joined
+// by newlines and URL-encoded; the client form-encodes it once more (measured on
+// PVE 9, docs/superpowers/specs/2026-11-28-proxmox-vm-provisioning-facts.md).
+export function buildQemuConfigParams(preset, { net0, ip, gateway, publicKeys, password }) {
+  const net = preset.net;
+  const params = {
+    cores: preset.cores,
+    memory: preset.memoryMiB,
+    onboot: preset.onboot ? 1 : 0,
+    net0: rewriteQemuNet0(parseNet0(net0), { bridge: net.bridge, vlan: net.vlan }),
+    ipconfig0: buildIpconfig0({ ipMode: net.ipMode, ip: ip || net.cidr, gateway: gateway || net.gateway }),
+    ciuser: preset.boxDefaults?.user || 'root',
+    ciupgrade: 0,
+  };
+  if (publicKeys && publicKeys.length) params.sshkeys = encodeURIComponent(publicKeys.join('\n'));
+  if (password) params.cipassword = password;
+  if (preset.dns?.nameserver) params.nameserver = preset.dns.nameserver;
+  if (preset.dns?.searchdomain) params.searchdomain = preset.dns.searchdomain;
+  return params;
+}
+
+// An address the guest could be reached at: not unspecified, loopback or link-local.
+const usableIpv4 = (s) => isIp(s) && !/^(0|127)\./.test(s) && !s.startsWith('169.254.');
+
+// `network-get-interfaces` -> the first usable IPv4 of the NIC whose hardware
+// address is `mac`. The agent writes the MAC lower case and net0 upper case, so
+// both are normalized. This is guest-supplied: an entry of the wrong shape is
+// skipped, and an address that is not a plain dotted quad is never returned.
+export function agentIpv4ForMac(agentData, mac) {
+  const want = normalizeMac(mac);
+  const nics = agentData && typeof agentData === 'object' ? agentData.result : null;
+  if (!want || !Array.isArray(nics)) return null;
+  for (const nic of nics) {
+    if (!nic || typeof nic !== 'object' || normalizeMac(nic['hardware-address']) !== want) continue;
+    if (!Array.isArray(nic['ip-addresses'])) continue;
+    for (const entry of nic['ip-addresses']) {
+      if (!entry || typeof entry !== 'object' || entry['ip-address-type'] !== 'ipv4') continue;
+      const address = entry['ip-address'];
+      if (typeof address === 'string' && usableIpv4(address)) return address;
+    }
+  }
+  return null;
 }

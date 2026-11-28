@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import {
-  parseEndpoint, isCidr, isIp, isDnsLabel,
+  parseEndpoint, isCidr, isIp, isDnsLabel, isGuestName,
   assertHostInput, assertKeyInput, assertPresetInput, assertProvisionInput, assertRootPassword,
   assertProxmoxLinkInput,
 } from '../src/server/proxmoxValidate.js';
@@ -190,4 +190,20 @@ test('isDnsLabel accepts a hostname label and rejects underscores, dots, and bla
   expect(isDnsLabel('dev.example')).toBe(false);
   expect(isDnsLabel('')).toBe(false);
   expect(isDnsLabel(null)).toBe(false);
+});
+
+test('isGuestName accepts the PVE guest-name shape: dots allowed, 63 characters, a letter or digit first', () => {
+  expect(isGuestName('web01')).toBe(true);
+  expect(isGuestName('web-01.lab')).toBe(true);
+  expect(isGuestName('a'.repeat(63))).toBe(true);
+  expect(isGuestName('a'.repeat(64))).toBe(false);
+  expect(isGuestName('-web')).toBe(false);
+  expect(isGuestName('.web')).toBe(false);
+  expect(isGuestName('web 01')).toBe(false);
+  expect(isGuestName('web_01')).toBe(false);
+  expect(isGuestName('web01\n')).toBe(false);
+  expect(isGuestName('')).toBe(false);
+  expect(isGuestName(undefined)).toBe(false);
+  expect(isGuestName(null)).toBe(false);
+  expect(isGuestName(42)).toBe(false);
 });

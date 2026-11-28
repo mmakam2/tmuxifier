@@ -1,5 +1,9 @@
 import { test, expect } from 'vitest';
-import { buildNet0, buildCreateParams, parseNet0, net0Field, describeNet0, buildNet0Readdress, normalizeMac, macOfNet0, cleanGuestName, fingerprintComplete } from '../src/server/proxmoxParams.js';
+import {
+  buildNet0, buildCreateParams, parseNet0, net0Field, describeNet0, buildNet0Readdress, normalizeMac, macOfNet0, cleanGuestName, fingerprintComplete,
+  qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled, rewriteQemuNet0, buildIpconfig0, parseIpconfig0,
+  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac,
+} from '../src/server/proxmoxParams.js';
 
 test('buildNet0 dhcp and static (with vlan + override)', () => {
   expect(buildNet0({ bridge: 'vmbr0', ipMode: 'dhcp' })).toBe('name=eth0,bridge=vmbr0,ip=dhcp');
@@ -131,4 +135,236 @@ test('fingerprintComplete requires both halves, already canonical', () => {
   expect(fingerprintComplete({ name: 'web 01', mac: 'BC:24:11:AA:BB:CC' })).toBe(false);
   expect(fingerprintComplete(null)).toBe(false);
   expect(fingerprintComplete('web01')).toBe(false);
+});
+
+// --- QEMU guests: cloning a template and configuring the clone ---
+
+const TPL = { boot: 'order=ide2;scsi0;net0', ide2: 'ceph:vm-9000-cloudinit,media=cdrom',
+  scsi0: 'ceph:base-9000-disk-0,discard=on,size=3584M', net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1',
+  cpu: 'cputype=host,flags=+aes', agent: 'enabled=1,fstrim_cloned_disks=1' };
+
+test('qemuBootDisk skips the cloud-init drive, CD-ROMs and NICs, and converts the size', () => {
+  expect(qemuBootDisk(TPL)).toEqual({ key: 'scsi0', storage: 'ceph', sizeGiB: 3.5 });
+  expect(qemuBootDisk({ bootdisk: 'virtio0', virtio0: 'local-lvm:vm-1-disk-0,size=1T' })).toEqual({ key: 'virtio0', storage: 'local-lvm', sizeGiB: 1024 });
+  expect(qemuBootDisk({ boot: 'order=ide2', ide2: 'ISOs:iso/x.iso,media=cdrom' })).toBeNull();
+  expect(qemuBootDisk({ boot: 'order=scsi0', scsi0: 'ceph:vm-1-disk-0' })).toBeNull(); // no size
+});
+
+test('qemuBootDisk reads a clone, whose cloud-init drive carries a size, and the legacy boot forms', () => {
+  const clone = { boot: 'order=ide2;scsi0', ide2: 'ceph:vm-131-cloudinit,media=cdrom,size=4M', scsi0: 'ceph:vm-131-disk-0,size=3584M' };
+  expect(qemuBootDisk(clone)).toEqual({ key: 'scsi0', storage: 'ceph', sizeGiB: 3.5 });
+  // `boot: cdn` is the legacy form with no order= list: `bootdisk` names the disk.
+  expect(qemuBootDisk({ boot: 'cdn', bootdisk: 'sata1', sata1: 'ceph:vm-1-disk-0,size=8G' })).toEqual({ key: 'sata1', storage: 'ceph', sizeGiB: 8 });
+  // an order= list wins over a stale bootdisk
+  expect(qemuBootDisk({ boot: 'order=scsi1', bootdisk: 'scsi0', scsi0: 'a:v,size=1G', scsi1: 'b:v,size=2G' })).toEqual({ key: 'scsi1', storage: 'b', sizeGiB: 2 });
+  expect(qemuBootDisk({ scsi0: 'ceph:vm-1-disk-0,size=8G' })).toBeNull(); // nothing says which disk boots
+});
+
+test('qemuBootDisk units: K M G T and decimals; anything else is not a size', () => {
+  const at = (size) => qemuBootDisk({ boot: 'order=scsi0', scsi0: `ceph:vm-1-disk-0,size=${size}` });
+  expect(at('1048576K')?.sizeGiB).toBe(1);
+  expect(at('512M')?.sizeGiB).toBe(0.5);
+  expect(at('1.5G')?.sizeGiB).toBe(1.5);
+  expect(at('2T')?.sizeGiB).toBe(2048);
+  for (const bad of ['', '12', '12g', '12GB', '-1G', '0G', 'G', '1e3G', '1G;touch x']) expect(at(bad)).toBeNull();
+});
+
+test('qemuBootDisk fails closed: the first real boot disk is the one, and it must be readable', () => {
+  // a second disk's size is never borrowed for an unreadable first one
+  expect(qemuBootDisk({ boot: 'order=scsi0;scsi1', scsi0: 'ceph:vm-1-disk-0', scsi1: 'ceph:vm-1-disk-1,size=8G' })).toBeNull();
+  expect(qemuBootDisk({ boot: 'order=scsi0', scsi0: '/dev/sdb,size=8G' })).toBeNull(); // no storage
+  expect(qemuBootDisk({ boot: 'order=scsi0', scsi0: 'bad storage:vm-1-disk-0,size=8G' })).toBeNull();
+  expect(qemuBootDisk({ boot: 'order=scsi0', scsi0: 42 })).toBeNull();
+  expect(qemuBootDisk({ boot: 'order=efidisk0;tpmstate0;net0;;', efidisk0: 'ceph:vm-1-disk-1,size=4M' })).toBeNull(); // not data-disk keys
+  expect(qemuBootDisk({ boot: 'order=__proto__;constructor' })).toBeNull();
+  for (const c of [null, undefined, 'x', 7, [], {}]) expect(qemuBootDisk(c)).toBeNull();
+});
+
+test('template facts read from config', () => {
+  expect(qemuHasCloudInit(TPL)).toBe(true);
+  expect(qemuHasCloudInit({ scsi0: 'ceph:vm-1-disk-0,size=8G' })).toBe(false);
+  expect(qemuCpuType(TPL)).toBe('host');
+  expect(qemuCpuType({ cpu: 'x86-64-v2-AES' })).toBe('x86-64-v2-AES');
+  expect(qemuCpuType({})).toBeNull();
+  expect(qemuAgentEnabled(TPL)).toBe(true);
+  expect(qemuAgentEnabled({ agent: '0' })).toBe(false);
+});
+
+test('qemuHasCloudInit sees a clone drive (with size=) on any disk key, and only on a drive key', () => {
+  expect(qemuHasCloudInit({ ide0: 'ceph:vm-131-cloudinit,media=cdrom,size=4M' })).toBe(true);
+  expect(qemuHasCloudInit({ sata3: 'local-lvm:vm-131-cloudinit' })).toBe(true);
+  expect(qemuHasCloudInit({ description: 'cloudinit notes', name: 'cloudinit' })).toBe(false);
+  expect(qemuHasCloudInit({ ide2: 'ISOs:iso/x.iso,media=cdrom,note=cloudinit' })).toBe(false); // the volume part only
+  expect(qemuHasCloudInit({ ide2: 7 })).toBe(false);
+  for (const c of [null, undefined, 'x', 7, []]) expect(qemuHasCloudInit(c)).toBe(false);
+});
+
+test('qemuCpuType takes the leading model token and allowlists it', () => {
+  expect(qemuCpuType({ cpu: 'host,flags=+aes' })).toBe('host');
+  expect(qemuCpuType({ cpu: 'cputype=x86-64-v3' })).toBe('x86-64-v3');
+  expect(qemuCpuType({ cpu: 'flags=+aes' })).toBeNull(); // no model leads
+  expect(qemuCpuType({ cpu: 'cputype=' })).toBeNull();
+  expect(qemuCpuType({ cpu: 'host;touch x' })).toBeNull();
+  expect(qemuCpuType({ cpu: 'a'.repeat(65) })).toBeNull();
+  expect(qemuCpuType({ cpu: 'a'.repeat(64) })).toBe('a'.repeat(64));
+  expect(qemuCpuType({ cpu: 5 })).toBeNull();
+  expect(qemuCpuType(null)).toBeNull();
+});
+
+test('qemuAgentEnabled reads the three spellings PVE writes, and nothing else', () => {
+  for (const on of ['1', '1,fstrim_cloned_disks=1', 'enabled=1', 'fstrim_cloned_disks=1,enabled=1', 1]) {
+    expect(qemuAgentEnabled({ agent: on })).toBe(true);
+  }
+  for (const off of ['0', 'enabled=0', 'enabled=10', '10', '', 'fstrim_cloned_disks=1', 0, null, undefined, {}]) {
+    expect(qemuAgentEnabled({ agent: off })).toBe(false);
+  }
+  expect(qemuAgentEnabled({})).toBe(false);
+  expect(qemuAgentEnabled(null)).toBe(false);
+});
+
+test('rewriteQemuNet0 changes only bridge and tag', () => {
+  const p = (s) => parseNet0(s);
+  expect(rewriteQemuNet0(p('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1'), { bridge: 'vmbr1', vlan: 3 }))
+    .toBe('virtio=BC:24:11:AA:BB:CC,bridge=vmbr1,firewall=1,tag=3');
+  expect(rewriteQemuNet0(p('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=7,mtu=1400'), { bridge: 'vmbr0', vlan: 3 }))
+    .toBe('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=3,mtu=1400');
+  expect(rewriteQemuNet0(p('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=7'), { bridge: 'vmbr0', vlan: null }))
+    .toBe('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0');
+});
+
+test('rewriteQemuNet0 keeps the NIC model and MAC first, appends what is absent, never doubles a key', () => {
+  const p = (s) => parseNet0(s);
+  expect(rewriteQemuNet0(p('e1000=BC:24:11:AA:BB:CC'), { bridge: 'vmbr2', vlan: 5 })).toBe('e1000=BC:24:11:AA:BB:CC,bridge=vmbr2,tag=5');
+  expect(rewriteQemuNet0(p('e1000=BC:24:11:AA:BB:CC'), { bridge: 'vmbr2' })).toBe('e1000=BC:24:11:AA:BB:CC,bridge=vmbr2');
+  expect(rewriteQemuNet0(p('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=7,tag=9,bridge=vmbr5'), { bridge: 'vmbr1', vlan: 3 }))
+    .toBe('virtio=BC:24:11:AA:BB:CC,bridge=vmbr1,tag=3');
+  const pairs = p('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=7');
+  rewriteQemuNet0(pairs, { bridge: 'vmbr1', vlan: 3 });
+  expect(pairs).toEqual([['virtio', 'BC:24:11:AA:BB:CC'], ['bridge', 'vmbr0'], ['tag', '7']]); // input untouched
+});
+
+test('ipconfig0 builds and parses', () => {
+  expect(buildIpconfig0({ ipMode: 'dhcp' })).toBe('ip=dhcp');
+  expect(buildIpconfig0({ ipMode: 'auto-static', ip: '192.168.1.50/24', gateway: '192.168.1.1' })).toBe('ip=192.168.1.50/24,gw=192.168.1.1');
+  expect(() => buildIpconfig0({ ipMode: 'static', ip: '192.168.1.50,gw=x' })).toThrow();
+  expect(parseIpconfig0('ip=192.168.1.50/24,gw=192.168.1.1,ip6=auto')).toEqual({ dhcp: false, ip: '192.168.1.50/24', gateway: '192.168.1.1' });
+  expect(parseIpconfig0('ip=dhcp')).toEqual({ dhcp: true, ip: null, gateway: null });
+  expect(parseIpconfig0('garbage')).toEqual({ dhcp: false, ip: null, gateway: null });
+});
+
+test('buildIpconfig0 refuses what it would have to guess at', () => {
+  expect(buildIpconfig0({ ipMode: 'dhcp', ip: 'junk', gateway: 'junk' })).toBe('ip=dhcp'); // dhcp reads neither
+  expect(buildIpconfig0({ ipMode: 'static', ip: '192.168.1.50/24' })).toBe('ip=192.168.1.50/24');
+  expect(buildIpconfig0({ ipMode: 'static', ip: '192.168.1.50/24', gateway: '' })).toBe('ip=192.168.1.50/24');
+  expect(() => buildIpconfig0({ ipMode: 'static' })).toThrow(/CIDR/);
+  expect(() => buildIpconfig0({ ipMode: 'static', ip: '192.168.1.50' })).toThrow(/CIDR/);
+  expect(() => buildIpconfig0({ ipMode: 'auto-static', ip: '192.168.1.50/33' })).toThrow(/CIDR/);
+  expect(() => buildIpconfig0({ ipMode: 'static', ip: '192.168.1.50/24', gateway: '192.168.1.1,ip=dhcp' })).toThrow(/gateway/);
+  expect(() => buildIpconfig0({ ipMode: 'static', ip: '192.168.1.50/24', gateway: '192.168.1.0/24' })).toThrow(/gateway/);
+  expect(() => buildIpconfig0({ ipMode: 'bogus', ip: '192.168.1.50/24' })).toThrow(/ipMode/);
+  expect(() => buildIpconfig0({})).toThrow(/ipMode/);
+});
+
+test('parseIpconfig0 never throws and allowlists both addresses', () => {
+  expect(parseIpconfig0('ip=manual')).toEqual({ dhcp: false, ip: null, gateway: null });
+  expect(parseIpconfig0('ip=999.1.1.1/24,gw=192.168.1.1')).toEqual({ dhcp: false, ip: null, gateway: '192.168.1.1' });
+  expect(parseIpconfig0('ip=192.168.1.5/24,gw=192.168.1.1;x')).toEqual({ dhcp: false, ip: '192.168.1.5/24', gateway: null });
+  expect(parseIpconfig0('ip=dhcp,ip=192.168.1.5/24')).toEqual({ dhcp: true, ip: null, gateway: null }); // the first ip= wins
+  expect(parseIpconfig0('=x,ip6=auto,,')).toEqual({ dhcp: false, ip: null, gateway: null });
+  for (const v of [undefined, null, '', 7, {}, ['ip=dhcp']]) expect(parseIpconfig0(v)).toEqual({ dhcp: false, ip: null, gateway: null });
+});
+
+test('clone params: full clone, target only when it differs, storage only when set', () => {
+  const preset = { node: 'pve-b', storage: null };
+  expect(buildQemuCloneParams(preset, { vmid: 131, hostname: 'dev-01', templateNode: 'pve-a' }))
+    .toEqual({ newid: 131, name: 'dev-01', full: 1, target: 'pve-b' });
+  expect(buildQemuCloneParams({ node: null, storage: 'ceph' }, { vmid: 131, hostname: 'dev-01', templateNode: 'pve-a' }))
+    .toEqual({ newid: 131, name: 'dev-01', full: 1, storage: 'ceph' });
+});
+
+test('clone params: the template node itself is no target, and both options can combine', () => {
+  expect(buildQemuCloneParams({ node: 'pve-a', storage: '' }, { vmid: 131, hostname: 'dev-01', templateNode: 'pve-a' }))
+    .toEqual({ newid: 131, name: 'dev-01', full: 1 });
+  expect(buildQemuCloneParams({}, { vmid: 131, hostname: 'dev-01', templateNode: 'pve-a' }))
+    .toEqual({ newid: 131, name: 'dev-01', full: 1 });
+  expect(buildQemuCloneParams({ node: 'pve-b', storage: 'ceph' }, { vmid: 7, hostname: 'x', templateNode: 'pve-a' }))
+    .toEqual({ newid: 7, name: 'x', full: 1, target: 'pve-b', storage: 'ceph' });
+});
+
+const VM_PRESET = { cores: 2, memoryMiB: 2048, onboot: true, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static' },
+  dns: { nameserver: '192.168.1.1', searchdomain: null }, boxDefaults: { user: 'root' } };
+const CLONE_NET0 = 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr9';
+
+test('config params carry cloud-init and never upgrade on first boot', () => {
+  const preset = { cores: 2, memoryMiB: 2048, onboot: true, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static' },
+    dns: { nameserver: '192.168.1.1', searchdomain: null }, boxDefaults: { user: 'root' } };
+  const out = buildQemuConfigParams(preset, { net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr9', ip: '192.168.1.50/24',
+    gateway: '192.168.1.1', publicKeys: ['ssh-ed25519 AAA you@example.com'], password: null });
+  expect(out).toEqual({ cores: 2, memory: 2048, onboot: 1, net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=3',
+    ipconfig0: 'ip=192.168.1.50/24,gw=192.168.1.1', ciuser: 'root', ciupgrade: 0,
+    sshkeys: 'ssh-ed25519%20AAA%20you%40example.com', nameserver: '192.168.1.1' });
+});
+
+test('config params: optional fields appear only when set, and keys are one encoded newline-joined value', () => {
+  const out = buildQemuConfigParams({ ...VM_PRESET, onboot: false, dns: { nameserver: '192.168.1.1 192.168.1.2', searchdomain: 'lab.example.com' },
+    boxDefaults: { user: 'dev' } }, { net0: CLONE_NET0, ip: '192.168.1.50/24', gateway: '192.168.1.1',
+    publicKeys: ['ssh-ed25519 AAA a@example.com', 'ssh-rsa BBB b@example.com'], password: 's3cret pw' });
+  expect(out).toMatchObject({ onboot: 0, ciuser: 'dev', cipassword: 's3cret pw', searchdomain: 'lab.example.com',
+    nameserver: '192.168.1.1 192.168.1.2' });
+  expect(decodeURIComponent(out.sshkeys)).toBe('ssh-ed25519 AAA a@example.com\nssh-rsa BBB b@example.com');
+  expect(out.sshkeys).toBe('ssh-ed25519%20AAA%20a%40example.com%0Assh-rsa%20BBB%20b%40example.com');
+
+  const bare = buildQemuConfigParams({ ...VM_PRESET, dns: undefined, boxDefaults: undefined }, { net0: CLONE_NET0, ip: '192.168.1.50/24', publicKeys: [] });
+  expect(Object.keys(bare).sort()).toEqual(['ciupgrade', 'ciuser', 'cores', 'ipconfig0', 'memory', 'net0', 'onboot']);
+  expect(bare.ciuser).toBe('root'); // as containers: a preset with no user logs in as root
+  expect(bare.ipconfig0).toBe('ip=192.168.1.50/24');
+});
+
+test('config params: dhcp, and static falling back to the preset address as buildNet0 does', () => {
+  const dhcp = buildQemuConfigParams({ ...VM_PRESET, net: { bridge: 'vmbr0', vlan: null, ipMode: 'dhcp' } },
+    { net0: CLONE_NET0, ip: '192.168.1.50/24', gateway: '192.168.1.1' });
+  expect(dhcp.ipconfig0).toBe('ip=dhcp');
+  expect(dhcp.net0).toBe('virtio=BC:24:11:AA:BB:CC,bridge=vmbr0');
+
+  const stat = { ...VM_PRESET, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'static', cidr: '192.168.1.60/24', gateway: '192.168.1.1' } };
+  expect(buildQemuConfigParams(stat, { net0: CLONE_NET0 }).ipconfig0).toBe('ip=192.168.1.60/24,gw=192.168.1.1');
+  expect(buildQemuConfigParams(stat, { net0: CLONE_NET0, ip: '192.168.1.61/24', gateway: '192.168.1.2' }).ipconfig0)
+    .toBe('ip=192.168.1.61/24,gw=192.168.1.2');
+});
+
+test('config params refuse what they cannot place: no address for a static VM, an unreadable net0', () => {
+  expect(() => buildQemuConfigParams(VM_PRESET, { net0: CLONE_NET0 })).toThrow(/CIDR/); // auto-static with no allocation
+  expect(() => buildQemuConfigParams(VM_PRESET, { net0: '', ip: '192.168.1.50/24' })).toThrow(/net0/);
+  expect(() => buildQemuConfigParams(VM_PRESET, { net0: 'garbage', ip: '192.168.1.50/24' })).toThrow(/net0/);
+});
+
+test('agentIpv4ForMac takes the first usable IPv4 of the matching NIC', () => {
+  const data = { result: [
+    { name: 'lo', 'hardware-address': '00:00:00:00:00:00', 'ip-addresses': [{ 'ip-address': '127.0.0.1', 'ip-address-type': 'ipv4' }] },
+    { name: 'ens19', 'hardware-address': 'bc:24:11:00:00:01', 'ip-addresses': [{ 'ip-address': '192.168.9.9', 'ip-address-type': 'ipv4' }] },
+    { name: 'ens18', 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [
+      { 'ip-address': 'fe80::1', 'ip-address-type': 'ipv6' }, { 'ip-address': '169.254.3.4', 'ip-address-type': 'ipv4' },
+      { 'ip-address': '192.168.1.77', 'ip-address-type': 'ipv4' }] }] };
+  expect(agentIpv4ForMac(data, 'BC:24:11:AA:BB:CC')).toBe('192.168.1.77');
+  expect(agentIpv4ForMac(data, 'BC:24:11:FF:FF:FF')).toBeNull();
+  expect(agentIpv4ForMac({ result: [{ 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [{ 'ip-address': '1.2.3.4; rm', 'ip-address-type': 'ipv4' }] }] }, 'BC:24:11:AA:BB:CC')).toBeNull();
+  expect(agentIpv4ForMac(null, 'BC:24:11:AA:BB:CC')).toBeNull();
+});
+
+test('agentIpv4ForMac compares MACs normalized, skips every usable-looking dud, and ignores wrong shapes', () => {
+  const nic = (mac, ...addrs) => ({ 'hardware-address': mac, 'ip-addresses': addrs.map(([a, t]) => ({ 'ip-address': a, 'ip-address-type': t })) });
+  // upper-case and lower-case agree; a second NIC with the same MAC is searched too
+  expect(agentIpv4ForMac({ result: [nic('BC:24:11:AA:BB:CC', ['127.0.0.2', 'ipv4']), nic('bc:24:11:aa:bb:cc', ['10.0.0.8', 'ipv4'])] }, 'bc:24:11:aa:bb:cc')).toBe('10.0.0.8');
+  // only loopback, link-local, unspecified and IPv6 are on the NIC: nothing usable
+  expect(agentIpv4ForMac({ result: [nic('bc:24:11:aa:bb:cc', ['127.0.0.1', 'ipv4'], ['169.254.1.1', 'ipv4'], ['0.0.0.0', 'ipv4'], ['192.168.1.5', 'ipv6'])] }, 'BC:24:11:AA:BB:CC')).toBeNull();
+  // a type that says ipv6 is not an IPv4 whatever the string looks like; an ipv4 that is not dotted-quad is dropped
+  expect(agentIpv4ForMac({ result: [nic('bc:24:11:aa:bb:cc', ['192.168.1.5', 'ipv6'], ['::1', 'ipv4'], ['192.168.1.6', 'ipv4'])] }, 'BC:24:11:AA:BB:CC')).toBe('192.168.1.6');
+  // a mac that is not one matches nothing, not even a NIC with no hardware address
+  expect(agentIpv4ForMac({ result: [{ 'ip-addresses': [{ 'ip-address': '10.0.0.8', 'ip-address-type': 'ipv4' }] }] }, 'not-a-mac')).toBeNull();
+  expect(agentIpv4ForMac({ result: [{ 'ip-addresses': [{ 'ip-address': '10.0.0.8', 'ip-address-type': 'ipv4' }] }] }, undefined)).toBeNull();
+  // junk at any depth is skipped
+  const junk = { result: [null, 7, 'x', [], { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': 'x' },
+    { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [null, 5, { 'ip-address': 9, 'ip-address-type': 'ipv4' }, { 'ip-address': '10.0.0.9', 'ip-address-type': 'ipv4' }] }] };
+  expect(agentIpv4ForMac(junk, 'BC:24:11:AA:BB:CC')).toBe('10.0.0.9');
+  for (const d of [undefined, 'x', 7, [], {}, { result: null }, { result: 'x' }, { result: {} }]) expect(agentIpv4ForMac(d, 'BC:24:11:AA:BB:CC')).toBeNull();
 });
