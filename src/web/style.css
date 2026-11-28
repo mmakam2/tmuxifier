@@ -140,7 +140,7 @@
   --screen: #0a0b0d;      /* recessed display glass */
   --text: #e6e2da;        /* bone — primary legends */
   --muted: #b9b4a6;       /* putty — secondary legends */
-  --dim: #8a8577;         /* engraved/tertiary legends */
+  --dim: #908b7d;         /* engraved/tertiary legends; 4.85:1 on a raised row (--panel-2) */
   /* Functional light */
   --accent: #ffb000;      /* alive: readouts, engaged modes, focus (Instrument: amber) */
   --accent-deep: #e09600; /* edges of lit elements */
@@ -572,6 +572,10 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
   background: color-mix(in srgb, var(--accent) 6%, transparent);
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 60%, transparent);
 }
+/* On that accent wash the chevron and the count take the header's own colour:
+   --dim over a tinted row is the one place it drops under AA. */
+.box-group.active-child > .group-header .group-chevron,
+.box-group.active-child > .group-header .group-count { color: inherit; }
 .group-chevron { color: var(--dim); font-size: 12.5px; line-height: 1; text-align: center; }
 .group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-count { min-width: 22px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; letter-spacing: 0; }
@@ -1131,7 +1135,10 @@ button.empty-kbd:hover { color: var(--text); }
   margin-top: 8px;
 }
 .dash-board-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.dash-board-col.empty { opacity: 0.45; }
+/* A column with no cards keeps only its head, engraved dim instead of lit in
+   its state colour (below). The class is `no-cards`, never `empty`: `.empty`
+   is the fresh-install hero's rule (full height, 24px padding, centred), and a
+   column wearing it floated its head in the middle of the board. */
 .dash-board-head {
   font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
   color: var(--dim); padding-bottom: 4px; border-bottom: 1px solid var(--border);
@@ -1139,7 +1146,7 @@ button.empty-kbd:hover { color: var(--text); }
 .dash-board-col[data-state='blocked'] .dash-board-head { color: var(--crit); }
 .dash-board-col[data-state='done'] .dash-board-head { color: var(--commit); }
 .dash-board-col[data-state='working'] .dash-board-head { color: var(--accent); }
-.dash-board-col.empty .dash-board-head { color: var(--dim); }
+.dash-board-col.no-cards .dash-board-head { color: var(--dim); }
 .dash-board-cards { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .dash-card {
   display: grid;
@@ -1202,13 +1209,15 @@ button.empty-kbd:hover { color: var(--text); }
 .dash-infra-groups { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
 .dash-infra-extra { display: flex; flex-direction: column; gap: 12px; }
 .dash-infra-extra:empty { display: none; }
-/* Category engravings inside the section (PROXMOX / IPAM): same legend type,
-   subordinated by opacity rather than a new type step. */
+/* Category engravings inside the section (PROXMOX / IPAM): the legend's size,
+   case and colour at regular weight. They used to be subordinated by
+   `opacity: 0.7`, which took 10px text to 2.2-3.1:1 in every theme. */
 /* Flex so an optional product logo sits on the label's baseline row. The icon
-   is smaller than a tile's and inherits the legend's dimming, keeping it a
-   badge on the label rather than competing with the tiles below. */
-.dash-sublegend { opacity: 0.7; display: flex; align-items: center; gap: 6px; }
-.dash-sublegend .dash-icon { width: 13px; height: 13px; }
+   is smaller than a tile's and dimmed (an image, so opacity costs no text
+   contrast), keeping it a badge on the label rather than competing with the
+   tiles below. */
+.dash-sublegend { font-weight: 400; display: flex; align-items: center; gap: 6px; }
+.dash-sublegend .dash-icon { width: 13px; height: 13px; opacity: 0.7; }
 .dash-infra-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .dash-mod {
   display: flex;
@@ -1323,7 +1332,7 @@ button.empty-kbd:hover { color: var(--text); }
 .stage-pane.focused .pane-header { box-shadow: inset 2px 0 0 var(--accent); color: var(--muted); }
 /* The focused display's target is the bench's live readout: the one amber
    value always on screen while a terminal is up (Amber Means Alive). */
-.stage-pane.focused .pane-header .pane-target { color: var(--accent); opacity: 1; text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 25%, transparent); }
+.stage-pane.focused .pane-header .pane-target { color: var(--accent); text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 25%, transparent); }
 .pane-header-id { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 .pane-header-id { cursor: grab; }
 .pane-header-id:active { cursor: grabbing; }
@@ -1332,7 +1341,7 @@ button.empty-kbd:hover { color: var(--text); }
    the lifecycle keys were words — the keys only made a latent bug visible. */
 .pane-header .pane-title { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 .pane-header .pane-target {
-  text-transform: none; letter-spacing: 0.02em; font-weight: 400; opacity: 0.75;
+  text-transform: none; letter-spacing: 0.02em; font-weight: 400;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .pane-header-actions { display: flex; align-items: center; gap: 6px; }
@@ -1354,10 +1363,12 @@ button.empty-kbd:hover { color: var(--text); }
   font-family: var(--face); font-size: 11px; padding: 1px 7px;
   text-transform: none; letter-spacing: normal;
   border: 1px solid var(--border); border-radius: 4px;
-  background: var(--panel-2); color: var(--muted);
-  cursor: pointer; opacity: 0.6;
+  /* At rest the key recedes by its legend (--dim), not by opacity: 0.6 of the
+     whole key took the glyph to 2.7-3.8:1. */
+  background: var(--panel-2); color: var(--dim);
+  cursor: pointer;
 }
-.pane-header .pane-act:hover, .pane-header .pane-act:focus-visible { opacity: 1; color: var(--text); }
+.pane-header .pane-act:hover, .pane-header .pane-act:focus-visible { color: var(--text); }
 /* Session picker: replaces the native <select>, which could not host a per-row
    kill. The trigger keeps the old control's exact metrics so the header row
    does not reflow. */
@@ -1382,10 +1393,10 @@ button.empty-kbd:hover { color: var(--text); }
   text-transform: none; letter-spacing: normal;
   border: 1px solid var(--border); border-radius: 4px;
   background: var(--panel-2); color: var(--muted);
-  cursor: pointer; opacity: 0.75;
+  cursor: pointer;
 }
 .pane-header .session-picker-trigger:hover,
-.pane-header .session-picker-trigger:focus-visible { opacity: 1; color: var(--text); }
+.pane-header .session-picker-trigger:focus-visible { color: var(--text); }
 .session-picker-pop {
   position: absolute; top: calc(100% + 4px); left: 0; z-index: 40;
   min-width: 200px; max-width: 340px; max-height: 60vh; overflow-y: auto;
@@ -1580,17 +1591,16 @@ button.empty-kbd:hover { color: var(--text); }
   font-family: var(--face); font-size: 10px; font-weight: 700; line-height: 1;
   letter-spacing: 0.08em; text-transform: none;
   border: 1px solid transparent; border-radius: 4px;
-  background: none; color: var(--dim); opacity: 0.75; cursor: pointer;
+  background: none; color: var(--dim); cursor: pointer;
 }
 /* Both faces ship in every cap (paneLifecycle.ts); this is the wide one. */
 .pane-header .pane-life-icon { display: none; }
 .pane-header .pane-life:hover, .pane-header .pane-life:focus-visible {
-  opacity: 1; color: var(--text); background: var(--panel-2); border-color: var(--border);
+  color: var(--text); background: var(--panel-2); border-color: var(--border);
 }
 .pane-header .pane-life.danger:hover, .pane-header .pane-life.danger:focus-visible { color: var(--crit); }
 /* Armed: the key states its own consequence and waits for a second click. */
 .pane-header .pane-life.armed {
-  opacity: 1;
   color: var(--crit); border-color: color-mix(in srgb, var(--crit) 55%, transparent); background: color-mix(in srgb, var(--crit) 12%, transparent);
 }
 /* Armed Reconnect. Same visual language as an armed lifecycle key, but the cap
@@ -1599,7 +1609,6 @@ button.empty-kbd:hover { color: var(--text); }
    that grew would shove its neighbours sideways mid-interaction. The glyph
    carries the state change instead — ↻ becomes ⚠. */
 .box .refresh.armed, .pane-header .pane-act.pane-refresh.armed {
-  opacity: 1;
   color: var(--crit); background: color-mix(in srgb, var(--crit) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--crit) 55%, transparent); border-radius: 4px;
 }
@@ -2133,7 +2142,11 @@ button.empty-kbd:hover { color: var(--text); }
 .event-row:hover { background: var(--panel-2); }
 /* Icons are Nerd Font glyphs from the one face; they take the row's LED color
    (state semantics, not decoration — the emoji they replaced self-colored). */
-.event-icon { flex: 0 0 auto; font-size: 11px; color: var(--dim); }
+/* The face is pinned literally, never var(--face): these are PUA codepoints
+   that exist only in the bundled Meslo faces, and under a sans chrome face
+   (Vercel, the default) every row opened on a missing-glyph box. Same rule as
+   `.box-meta .nf`. */
+.event-icon { flex: 0 0 auto; font-family: 'MesloLGMDZ Nerd Font', 'MesloLGSDZ Nerd Font', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--dim); }
 .event-row.crit .event-icon { color: var(--crit); }
 .event-row.warn .event-icon { color: var(--warn); }
 .event-row.auth .event-icon { color: var(--auth); }

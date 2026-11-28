@@ -38,7 +38,9 @@
                              code blocks are pure black behind a hairline */
   --text: #ededed;        /* literal (xterm reads this) */
   --muted: #a1a1a1;
-  --dim: #6e6e6e;
+  --dim: #8f8f8f;         /* 6.1:1 on the panel, 5.8:1 on a raised row. The first
+                             value, #6e6e6e, read 3.7-3.9:1 under every metric,
+                             age and idle chip (test/themeContrast.test.js) */
   /* --- Functional light: blue alive, white commit -------------------------- */
   --accent: #0070f3;      /* literal (xterm cursor reads this) */
   --accent-deep: #0761d1;

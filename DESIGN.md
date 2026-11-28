@@ -10,7 +10,7 @@ colors:
   screen-well: "#0a0b0d"
   bone: "#e6e2da"
   putty: "#b9b4a6"
-  legend-dim: "#8a8577"
+  legend-dim: "#908b7d"
   amber: "#ffb000"
   amber-deep: "#e09600"
   safety-orange: "#ff6a1a"
@@ -209,7 +209,10 @@ Matte chassis neutrals under warm functional light.
   text inputs. Content and typing happen *in the glass*, one step darker than the chassis.
 - **Bone** (#e6e2da): primary legends and text — warm off-white, never #fff.
 - **Putty** (#b9b4a6): secondary legends, resting key labels.
-- **Legend Dim** (#8a8577): tertiary/disabled legends, hints, engraved section labels.
+- **Legend Dim** (#908b7d): tertiary/disabled legends, hints, engraved section labels.
+  The dimmest ink that still reads 4.5:1 on a raised part (Chassis Raised), so it is the
+  floor: subordinate text steps down to this token, never to a fraction of it by opacity
+  (`test/themeContrast.test.js` holds every theme's `--muted` and `--dim` to that bar).
 
 ### Functional light
 

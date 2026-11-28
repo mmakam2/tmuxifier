@@ -444,7 +444,7 @@ export function createDashboard(hooks: DashboardHooks): { el: HTMLElement; updat
     for (const st of AGENT_PRECEDENCE) {
       const col = boardCols.get(st)!;
       const list: AgentCard[] = cols[st];
-      col.root.classList.toggle('empty', list.length === 0);
+      col.root.classList.toggle('no-cards', list.length === 0);
       if (list.length) any = true;
       for (const card of list) {
         const key = `${card.boxId}\u0000${card.pane}`;
