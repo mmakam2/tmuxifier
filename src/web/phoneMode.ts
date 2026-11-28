@@ -16,7 +16,7 @@ const SIDEBAR_COLLAPSED_KEY = 'tmuxifier.sidebarCollapsed';
 // read as a dead button. `#fleet-run` — the fleet bar's own "Run on N" button,
 // one step later in the same flow — DOES close: it opens the fleet confirm
 // modal, which mounts into `#app` as a sibling of `.layout`, outside the aside.
-// (The ⤢ `.fleet-expand` beside the command input, which opens the script
+// (The Script editor key `.fleet-expand` beside it, which opens the script
 // editor, is not in this list either; that modal mounts the same way and its
 // backdrop sits at z-index 60 — clear of the drawer's 40 — so the drawer just
 // stays open behind it.)

@@ -249,7 +249,7 @@ connections. Password-only boxes with no live connection come back as a per-box 
 non-interactive path can't answer a password prompt) — open that box's terminal once to establish
 the connection, then re-run.
 
-The **⤢** button beside the command box opens a full bash-script editor: newlines are honored, so
+The **Script editor** key under the command box opens a full bash-script editor: newlines are honored, so
 you can write a real script rather than a one-liner (⌘/Ctrl+Enter runs it).
 
 Scripts you expect to run again can be **saved**. Give the script a name — and an optional note —

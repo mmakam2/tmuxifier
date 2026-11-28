@@ -1870,15 +1870,19 @@ button.empty-kbd:hover { color: var(--text); }
    layout — but the UA's paragraph margins around it are dead space these two
    modals can't spare, sitting between the target band and the actions row. */
 .fleet-confirm > .err, .fleet-script-modal > .err { margin: 0; }
-/* One-liner input + "expand to script editor" button share a row. */
-.fleet-input-row { display: flex; gap: 6px; align-items: stretch; }
-.fleet-input-row .fleet-input { flex: 1; min-width: 0; }
+/* Under the command box: the SCRIPT EDITOR function key, then the commit key,
+   which takes what is left of the row. The editor key is a word key in legend
+   type (it was a ⤢ glyph nobody could read), sized by its legend. */
+.fleet-bar-keys { display: flex; gap: 6px; align-items: stretch; }
+.fleet-bar-keys .fleet-run { flex: 1 1 0; width: auto; min-width: 0; }
 .fleet-expand {
-  flex: 0 0 auto; width: 36px; padding: 0; border-radius: 6px;
+  flex: 0 0 auto; padding: 0 10px; border-radius: 6px;
   border: 1px solid var(--key-border); border-bottom-color: var(--bg);
   background: var(--key-face); box-shadow: var(--key-edge);
   color: var(--muted);
-  cursor: pointer; font-size: 16px; line-height: 1;
+  cursor: pointer; white-space: nowrap;
+  font-family: var(--face); font-size: 10px; font-weight: 700; line-height: 15px;
+  text-transform: uppercase; letter-spacing: 0.13em;
 }
 .fleet-expand:hover { color: var(--text); }
 .fleet-expand:active { transform: translateY(1px); box-shadow: var(--key-edge-down); }

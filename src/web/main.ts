@@ -3870,16 +3870,13 @@ function renderFleetBar() {
 
   // Expand the one-liner into a full bash-script editor (modal). Newlines flow
   // through to the remote shell verbatim, so a script runs just like a command.
+  // A word key, not a glyph: its visible text is its accessible name, and the
+  // title only adds what the two words leave out.
   const expand = document.createElement('button');
   expand.type = 'button';
   expand.className = 'fleet-expand';
-  expand.title = 'Edit as a bash script';
-  expand.setAttribute('aria-label', 'Edit as a bash script');
-  expand.textContent = '⤢';
-
-  const inputRow = document.createElement('div');
-  inputRow.className = 'fleet-input-row';
-  inputRow.append(input, expand);
+  expand.title = 'Write, save or run a bash script on the selected boxes';
+  expand.textContent = 'Script editor';
 
   const run = document.createElement('button');
   run.type = 'button';
@@ -3897,7 +3894,13 @@ function renderFleetBar() {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
   expand.addEventListener('click', () => openFleetScriptEditor(input.value, selectedTargetLabels()));
 
-  bar.append(datalist, inputRow, run);
+  // The command box keeps the bar's full width; the two things to do with it
+  // (open it in the editor, run it) share the row below.
+  const keys = document.createElement('div');
+  keys.className = 'fleet-bar-keys';
+  keys.append(expand, run);
+
+  bar.append(datalist, input, keys);
   syncFleetUI();
 }
 
