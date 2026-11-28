@@ -113,8 +113,9 @@ test('Ctrl+Enter inside the script editor triggers Run instead of inserting a ne
   // Open the CodeMirror script editor. It takes focus on open, and the
   // document-level fallback defers to the editor's own keymap while it is
   // focused — so this exercises the editor keymap itself, where defaultKeymap's
-  // Mod-Enter (insertBlankLine) used to shadow the run binding.
-  await page.locator('.fleet-expand').click();
+  // Mod-Enter (insertBlankLine) used to shadow the run binding. The key is found
+  // by the words on it: that label is the only thing that says what it opens.
+  await page.getByRole('button', { name: 'Script editor', exact: true }).click();
   await expect(page.locator('.fleet-script-modal .cm-content')).toBeVisible();
   await page.keyboard.type('echo CM_RUN_MARKER');
   await page.keyboard.press('Control+Enter');
