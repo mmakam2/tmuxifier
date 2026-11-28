@@ -2732,8 +2732,10 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       }
 
       // Opening a box is explicit engagement — clear any probe backoff so the
-      // dot re-checks promptly instead of waiting out the 5m floor.
-      if (statusChecker?.resetBackoff) statusChecker.resetBackoff(boxId);
+      // dot re-checks promptly instead of waiting out the 5m floor. The last
+      // verdict stays: opening a pane has taught us nothing about the box, and
+      // a pane that keeps retrying a dead one reaches this line every attempt.
+      if (statusChecker?.resetBackoff) statusChecker.resetBackoff(boxId, { keepVerdict: true });
 
       const off = sessions.attach(entry, (d) => {
         try { if (socket.readyState === 1) socket.send(d); } catch { /* socket closing */ }

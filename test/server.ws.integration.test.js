@@ -1041,3 +1041,72 @@ test('a release close leaves the PTY alone while a second socket on the same vie
   expect(listClients()).toBe('x');
   b.close();
 }, 30000);
+
+// The real status checker, the real session manager, the real /term route and
+// a real ssh client, because the pieces had each passed alone: opening /term
+// clears the box's probe backoff ("explicit engagement"), and that used to take
+// the last verdict with it. Every reconnect attempt of a pane over a box that
+// was down then read as needs-login for the ten seconds ssh spent connecting:
+// the lamp alternated red and violet, one health event and one notification
+// per flip, for as long as the pane stayed open.
+test('opening a terminal on a box that does not answer keeps it unreachable, never needs-login', async () => {
+  const net = await import('node:net');
+  const { createStatusChecker } = await import('../src/server/status.js');
+  const { sshRun } = await import('../src/server/sshRun.js');
+  const { env, sshConfigFile, cleanup } = await setupLocalBox();
+  // Accepts the TCP connection and never sends an SSH banner: a host that is
+  // there on the wire and silent, with no dependence on this machine's routing.
+  const held = new Set();
+  const mute = net.createServer((sock) => { held.add(sock); sock.on('error', () => {}); });
+  await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+  const real = await fs.readFile(sshConfigFile, 'utf8');
+  const opts = real.split('\n').filter((l) => l.trim() && !l.startsWith('Host '))
+    .map((l) => (l.trim().startsWith('Port') ? `  Port ${mute.address().port}` : l));
+  await fs.appendFile(sshConfigFile, `\nHost box-silent\n${opts.join('\n')}\n`);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-ws-down-'));
+  const config = {
+    bindAddress: '127.0.0.1', port: 0, hostKeyPolicy: 'accept-new', graceSeconds: 5,
+    passwordHash: await hashPassword('pw'), cookieSecret: 'sek', dataDir: dir,
+    sshConfigPath: path.join(dir, 'nope'),
+  };
+  const store = createStore({ dataDir: dir, sshConfigPath: config.sshConfigPath });
+  const saved = await store.addBox({ host: 'box-silent', sessionName: 'web' });
+  const sessions = createSessionManager({ graceSeconds: 5, spawnEnv: env, sshConfigFile });
+  const statusChecker = createStatusChecker({
+    run: (argv) => sshRun(argv, { env }),
+    sshConfigFile,
+    hasLiveSession: (box) => sessions.hasLiveSessionForBox(box.id),
+    masterAlive: async () => false, // nothing ever authenticates against this host
+    sessionHasOutput: (box) => sessions.hasOutputForBox(box.id),
+  });
+  const app = buildServer({ config, store, sessions, statusChecker });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const { port } = app.server.address();
+  teardown = async () => {
+    sessions.closeGroup(saved.id);
+    await app.close();
+    for (const sock of held) sock.destroy();
+    await new Promise((r) => mute.close(r));
+    await cleanup();
+    await fs.rm(dir, { recursive: true, force: true });
+  };
+
+  const down = await statusChecker.checkBox(saved); // a real probe: fails on its own ConnectTimeout
+  expect(down.reachable).toBe(false);
+  expect(down.needsAuth).toBeUndefined();
+  expect(down.error).toMatch(/timed out|banner/i);
+
+  const login = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
+  const c = login.cookies.find((x) => x.name === COOKIE_NAME);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/term?box=${saved.id}&cols=80&rows=24`, { headers: { cookie: `${c.name}=${c.value}` } });
+  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+  await until(() => sessions.hasLiveSessionForBox(saved.id), 3000);
+  await delay(1000); // the pane's ssh is connecting, and silent
+  expect(sessions.hasOutputForBox(saved.id)).toBe(false);
+
+  const during = await statusChecker.checkBox(saved);
+  expect(during.needsAuth).toBeUndefined();
+  expect(during).toEqual(down);
+  ws.close();
+}, 40000);

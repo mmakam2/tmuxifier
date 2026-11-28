@@ -567,6 +567,46 @@ test('checkBox: a silent live session keeps the paused shape of a box in its lon
   expect(during.needsAuth).toBeUndefined();
 });
 
+// The shape the real route has: /term clears the backoff as it opens the PTY
+// (so the dot re-checks promptly), which is the moment the silent-session
+// branch runs. The first version of this fix read the verdict from the backoff
+// entry and passed every test above while the live app kept flapping.
+test('checkBox: the verdict survives the backoff reset a terminal open performs', async () => {
+  const t = downThenLive({ spoke: () => false });
+  const down = await t.sc.checkBox({ host: 'h' });
+  t.sc.resetBackoff({ host: 'h' }, { keepVerdict: true }); // what /term does
+  t.open();
+  expect(await t.sc.checkBox({ host: 'h' })).toEqual(down);
+  expect(t.calls()).toBe(1);
+  t.close();
+  await t.sc.checkBox({ host: 'h' });                 // and the reset still did its job:
+  expect(t.calls()).toBe(2);                          // probed at once, no window to wait out
+});
+
+test('checkBox: a plain backoff reset forgets the verdict (the box itself was changed)', async () => {
+  const t = downThenLive({ spoke: () => false });
+  await t.sc.checkBox({ host: 'h' });
+  t.sc.resetBackoff({ host: 'h' });                   // re-address, forget-hostkey, kill, guest start
+  t.open();
+  expect(await t.sc.checkBox({ host: 'h' })).toEqual({ reachable: false, needsAuth: true });
+});
+
+test('checkBox: a probe that reaches the box over its live master retires the old failure', async () => {
+  let mode = 'down';
+  let live = false;
+  let master = false;
+  const run = async () => (mode === 'down'
+    ? { code: 255, stdout: '', stderr: 'ssh: connect to host h port 22: Connection timed out' }
+    : { code: 0, stdout: 'web:1:1:1718000000\n', stderr: '' });
+  const sc = createStatusChecker({ run, hasLiveSession: () => live, masterAlive: async () => master, sessionHasOutput: () => false });
+  await sc.checkBox({ host: 'h' });                   // down
+  sc.resetBackoff({ host: 'h' }, { keepVerdict: true });
+  live = true; master = true; mode = 'up';            // the box came back and the pane got in
+  expect((await sc.checkBox({ host: 'h' })).reachable).toBe(true);
+  master = false;                                     // later the connection drops; the pane retries
+  expect(await sc.checkBox({ host: 'h' })).toEqual({ reachable: false, needsAuth: true }); // not a stale "timed out"
+});
+
 test('checkBox: a silent live session over a box with no failed probe behind it still reads needs-login', async () => {
   let calls = 0;
   const run = async () => { calls += 1; return { code: 0, stdout: 'web:1:0:1', stderr: '' }; };

@@ -459,6 +459,11 @@ export function createStatusChecker({
   const CAP_SEC = 300;
   const capCount = Math.ceil(CAP_SEC / STEP_SEC);
   const backoff = new Map(); // key -> { fails, nextProbeAt, paused, last }
+  // key -> the failed verdict of the box's last real probe, until a probe
+  // reaches it. Kept apart from `backoff` because the two are reset for
+  // different reasons: backoff is a probing schedule, and "re-check promptly"
+  // (resetBackoff from /term) must not also forget what the last check found.
+  const lastFailure = new Map();
   const inflight = new Map(); // key -> Promise<status> for a probe already running
   const sessInflight = new Map(); // key -> Promise for an in-flight listSessions() fetch
   const cpuPrev = new Map(); // key -> { usageUsec, atMs } last cgroup CPU sample
@@ -540,16 +545,23 @@ export function createStatusChecker({
           // stands, in the shape the backoff window returns it. A box with no
           // failed probe behind it keeps the old answer: its master is simply
           // not up yet.
-          const s = backoff.get(key);
-          if (s && sessionHasOutput && !sessionHasOutput(box)) {
-            return s.paused ? { ...s.last, paused: true, nextProbeAt: s.nextProbeAt } : { ...s.last };
+          //
+          // The verdict is read from `lastFailure`, not from the backoff entry:
+          // opening /term clears the backoff (so the dot re-checks promptly),
+          // which is exactly the moment this branch runs.
+          const last = lastFailure.get(key);
+          if (last && sessionHasOutput && !sessionHasOutput(box)) {
+            const s = backoff.get(key);
+            return s && s.paused ? { ...last, paused: true, nextProbeAt: s.nextProbeAt } : { ...last };
           }
           return { reachable: false, needsAuth: true };
         }
         // Master is up: a probe multiplexes over it as a separate channel without
         // disturbing the terminal (same as listSessions), so the box you're working
         // in still gets live metrics. Bypasses backoff — an in-use box is reachable.
-        return probe(box);
+        const result = await probe(box);
+        if (result.reachable) lastFailure.delete(key); // it answered: the old failure is history
+        return result;
       }
       const s = backoff.get(key);
       const t = now();
@@ -569,6 +581,7 @@ export function createStatusChecker({
           const result = await probe(box);
           if (result.reachable) {
             backoff.delete(key); // recovered: back to the normal poll cadence
+            lastFailure.delete(key);
             return result;
           }
           // Failure. A needs-login box can never succeed under BatchMode and fast
@@ -578,6 +591,7 @@ export function createStatusChecker({
           const paused = intervalSec >= CAP_SEC;
           const nextProbeAt = t + intervalSec * 1000;
           backoff.set(key, { fails, nextProbeAt, paused, last: result });
+          lastFailure.set(key, result);
           return paused ? { ...result, paused: true, nextProbeAt } : result;
         })().finally(() => inflight.delete(key));
         inflight.set(key, pending);
@@ -607,7 +621,7 @@ export function createStatusChecker({
             // A user-triggered probe that reaches the box proves it is back up:
             // clear the poll backoff so the dot recovers on the next tick
             // instead of waiting out the (up to 5m) pause.
-            if (result && result.reachable) backoff.delete(key);
+            if (result && result.reachable) { backoff.delete(key); lastFailure.delete(key); }
             return result;
           })
           .finally(() => sessInflight.delete(key));
@@ -644,14 +658,24 @@ export function createStatusChecker({
         return null;
       }
     },
-    resetBackoff(box) {
-      backoff.delete(typeof box === 'string' ? box : keyFor(box));
+    // Probe again at the next check instead of waiting out the window. By
+    // default the last failed verdict goes too: the callers that changed
+    // something about the box (new address, forgotten host key, killed
+    // session, a guest just started) have made it stale. `keepVerdict` is for
+    // the one caller that changed nothing, a terminal being opened: until the
+    // next probe or the session itself says otherwise, the box is still what
+    // the last probe found.
+    resetBackoff(box, { keepVerdict = false } = {}) {
+      const key = typeof box === 'string' ? box : keyFor(box);
+      backoff.delete(key);
+      if (!keepVerdict) lastFailure.delete(key);
     },
     // Box removed: drop its per-box state so the maps don't grow forever
     // (ids are UUIDs, so a removed box's entries could never be reused).
     forgetBox(box) {
       const key = typeof box === 'string' ? box : keyFor(box);
       backoff.delete(key);
+      lastFailure.delete(key);
       cpuPrev.delete(key);
     },
   };
