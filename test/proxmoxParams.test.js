@@ -199,6 +199,22 @@ test('qemuHasCloudInit sees a clone drive (with size=) on any disk key, and only
   for (const c of [null, undefined, 'x', 7, []]) expect(qemuHasCloudInit(c)).toBe(false);
 });
 
+test('a cloud-init drive is PVE\'s own volume name, not any name that mentions cloudinit', () => {
+  for (const drive of ['ceph:vm-9000-cloudinit,media=cdrom', 'ceph:vm-131-cloudinit,media=cdrom,size=4M',
+    'local-lvm:vm-9000-cloudinit', 'local:9000/vm-9000-cloudinit.qcow2,media=cdrom']) {
+    expect(qemuHasCloudInit({ ide2: drive }), drive).toBe(true);
+  }
+  for (const drive of ['ISOs:iso/my-cloudinit-tools.iso,media=cdrom', 'ceph:vm-9000-disk-cloudinit-backup,size=8G',
+    'ceph:vm-9000-cloudinit-old', 'ceph:vm-9000-cloudinit.iso', 'ceph:base-9000-cloudinit', 'ceph:cloudinit', 'vm-9000-cloudinit']) {
+    expect(qemuHasCloudInit({ ide2: drive }), drive).toBe(false);
+  }
+  // a disk that only mentions cloudinit is a real disk, and the boot disk
+  expect(qemuBootDisk({ boot: 'order=scsi0', scsi0: 'ceph:vm-9-cloudinit-data,size=8G' })).toEqual({ key: 'scsi0', storage: 'ceph', sizeGiB: 8 });
+  // while the real drive is still skipped, in either spelling of its volume
+  expect(qemuBootDisk({ boot: 'order=ide2;scsi0', ide2: 'local:9000/vm-9000-cloudinit.qcow2,size=4M', scsi0: 'ceph:vm-9-disk-0,size=8G' }))
+    .toEqual({ key: 'scsi0', storage: 'ceph', sizeGiB: 8 });
+});
+
 test('qemuCpuType takes the leading model token and allowlists it', () => {
   expect(qemuCpuType({ cpu: 'host,flags=+aes' })).toBe('host');
   expect(qemuCpuType({ cpu: 'cputype=x86-64-v3' })).toBe('x86-64-v3');

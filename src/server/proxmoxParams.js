@@ -152,8 +152,12 @@ function configString(config, key) {
 }
 
 // A drive value is `<volume>[,<option>=<value>…]`. A clone's cloud-init drive
-// carries `size=4M`, a template's does not, and neither is a boot disk.
-const isCloudInitDrive = (value) => value.split(',')[0].includes('cloudinit');
+// carries `size=4M`, a template's does not, and neither is a boot disk. The
+// drive is PVE's own volume name (`<storage>:vm-<id>-cloudinit`, or a file
+// `<id>/vm-<id>-cloudinit.<format>`): a disk or ISO that merely mentions
+// cloudinit is neither, and must not pass a template as having one.
+const CLOUDINIT_VOLUME_RE = /[:/]vm-\d+-cloudinit(\.(qcow2|raw|vmdk))?$/;
+const isCloudInitDrive = (value) => CLOUDINIT_VOLUME_RE.test(value.split(',')[0]);
 const isCdrom = (value) => value.split(',').slice(1).includes('media=cdrom');
 
 // The disks that may boot, in order: the `order=` list of `boot`, else the
