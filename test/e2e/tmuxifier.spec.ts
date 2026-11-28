@@ -75,6 +75,14 @@ test('sidebar can collapse and remembers state after reload', async ({ page }) =
 
   await expect.poll(sidebarWidth).toBeLessThanOrEqual(64);
   await expect(page.locator('.brand img')).toBeVisible();
+  // The rail keeps every brand-row key, Log out included, stacked inside its width.
+  const rail = (await sidebar.boundingBox())!;
+  for (const id of ['#sidebar-toggle', '#settings', '#logout']) {
+    await expect(page.locator(id)).toBeVisible();
+    const key = (await page.locator(id).boundingBox())!;
+    expect(key.x, id).toBeGreaterThanOrEqual(rail.x);
+    expect(key.x + key.width, id).toBeLessThanOrEqual(rail.x + rail.width);
+  }
 
   await page.reload();
   await expect(page.locator('.layout')).toHaveClass(/sidebar-collapsed/, { timeout: 10000 });

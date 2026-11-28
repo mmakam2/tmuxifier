@@ -171,6 +171,49 @@ async function waitSweeps(page: Page, id: string, n: number) {
 
 const textOf = (page: Page, selector: string) => page.locator(selector).first().evaluate((n) => n.textContent);
 
+// The Messages key is the least used control of the sidebar, so it is an icon key in the brand
+// row beside Settings, not a fleet key: as the keypad's fifth key it took the whole bottom row.
+test('the Messages key is an icon key in the brand row, and the keypad is left to the fleet keys', async ({ page }) => {
+  await login(page);
+  const key = page.locator('.brand-actions > #messages');
+  await expect(key).toBeVisible();
+  await expect(key).toHaveAttribute('aria-label', 'Messages');
+  await expect(page.locator('.fleet-actions #messages')).toHaveCount(0);
+
+  // Same hit pad as its neighbour, so the brand row stays one row of equal keys.
+  const box = (await key.boundingBox())!;
+  const gear = (await page.locator('#settings').boundingBox())!;
+  expect({ w: box.width, h: box.height }).toEqual({ w: gear.width, h: gear.height });
+  expect(box.y).toBe(gear.y);
+
+  // The fixture has no Proxmox host, so three fleet keys remain and Events is the wide bottom
+  // key again: no empty socket where the Messages key used to sit.
+  await expect(page.locator('#proxmox')).toBeHidden();
+  const pad = (await page.locator('.fleet-actions').boundingBox())!;
+  const events = (await page.locator('#events').boundingBox())!;
+  expect(Math.round(events.width)).toBe(Math.round(pad.width));
+
+  // It opens the drawer and lights while the drawer is open.
+  const lit = () => key.evaluate((n) => getComputedStyle(n).color);
+  const resting = await lit();
+  await key.click();
+  await expect(page.locator('#messages-panel')).toHaveClass(/\bopen\b/);
+  await expect(key).toHaveClass(/\bactive\b/);
+  await page.mouse.move(0, 0); // off the key: hover has its own colour
+  await expect.poll(lit).not.toBe(resting);
+  await page.locator('#messages-panel .fleet-panel-close').click();
+  await expect(key).not.toHaveClass(/\bactive\b/);
+
+  // The keypad is hidden on the collapsed rail; the brand row is not, so the key still works there.
+  await page.locator('#sidebar-toggle').click();
+  await expect(page.locator('.fleet-actions')).toBeHidden();
+  await expect(key).toBeVisible();
+  await key.click();
+  await expect(page.locator('#messages-panel')).toHaveClass(/\bopen\b/);
+  await page.locator('#messages-panel .fleet-panel-close').click();
+  await page.locator('#sidebar-toggle').click();
+});
+
 test('the Edit Box section saves a policy with its counterpart and shows the pair as complete', async ({ page }) => {
   await login(page);
   // Regression pin: the agentMail flag is read after every sign-in path, so right after the form

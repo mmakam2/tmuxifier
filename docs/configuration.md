@@ -115,7 +115,8 @@ cover: Proxmox host profiles & presets, service tiles, fleet scripts & job histo
 settings, passkeys, and voice configuration all live only in `data/` on the Tmuxifier host.
 It carries no SSH secrets; boxes still rely on your keys/agent/`~/.ssh/config` at connect time.
 The sidebar itself and each tag group can be collapsed (‹ next to the brand, click a group
-header); both states persist across reloads.
+header); both states persist across reloads. The collapsed sidebar keeps the icons from its top
+row: expand, Messages (when agent messaging is on), Settings and Log out.
 
 A ⚙ **settings** modal (top of the sidebar) has eight tabs: **Boxes** (box-list export/import,
 above), **Services** (the standby dashboard's service tiles — name, URL, icon, group, and the

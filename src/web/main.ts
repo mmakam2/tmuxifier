@@ -1807,12 +1807,13 @@ async function renderDashboard() {
           <button id="home" class="brand-home" type="button" title="Standby dashboard" aria-label="Standby dashboard"><img src="${themedLogo()}" alt="" /><span class="brand-name">tmuxifier</span></button>
           <div class="brand-actions">
             <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${sidebarCollapsed ? 'false' : 'true'}">${sidebarCollapsed ? '›' : '‹'}</button>
+            ${agentMailEnabled ? '<button id="messages" type="button" title="Agent messages between boxes" aria-label="Messages">&#x2709;&#xFE0E;</button>' : ''}
             <button id="settings" type="button" title="Settings" aria-label="Settings">⚙</button>
             <button id="logout" title="Log out" aria-label="Log out">⎋</button>
           </div>
         </div>
         <div class="actions"><button id="add">+ Add box</button></div>
-        <div class="fleet-actions"><button id="fleet-toggle" type="button" class="fleet-toggle">Fleet Command</button><button id="fleet-jobs" type="button" class="fleet-jobs-btn" title="Fleet job history">Fleet Jobs</button><button id="proxmox" type="button" class="proxmox-btn" title="Provision Proxmox LXC containers" hidden>Proxmox</button><button id="events" type="button" class="events-btn" title="Box health events (down/up/needs login/thresholds)">Events<span id="events-badge" class="events-badge" hidden></span></button>${agentMailEnabled ? '<button id="messages" type="button" class="events-btn" title="Agent messages between boxes">Messages</button>' : ''}</div>
+        <div class="fleet-actions"><button id="fleet-toggle" type="button" class="fleet-toggle">Fleet Command</button><button id="fleet-jobs" type="button" class="fleet-jobs-btn" title="Fleet job history">Fleet Jobs</button><button id="proxmox" type="button" class="proxmox-btn" title="Provision Proxmox LXC containers" hidden>Proxmox</button><button id="events" type="button" class="events-btn" title="Box health events (down/up/needs login/thresholds)">Events<span id="events-badge" class="events-badge" hidden></span></button></div>
         <div id="fleet-bar" class="fleet-bar" hidden></div>
         <div class="search-wrap">
           <input id="search" class="search" type="text" placeholder="Search…" aria-label="Search boxes" autocomplete="off" />
@@ -1944,7 +1945,8 @@ async function renderDashboard() {
     else openEventsPanel();
   });
   // Rendered only while agent messaging is on (agentMailEnabled, read on every
-  // sign-in path before this render).
+  // sign-in path before this render). An icon key in the brand row, beside
+  // Settings: the least used control here, and the one the collapsed rail keeps.
   app.querySelector('#messages')?.addEventListener('click', () => {
     if (messagesOpen()) closeMessagesPanel();
     else openMessagesPanel();

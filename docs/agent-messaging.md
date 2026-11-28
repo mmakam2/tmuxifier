@@ -524,7 +524,8 @@ with the **×** in the session picker of a pane that is showing another session.
 
 ### The Messages drawer
 
-The sidebar's **Messages** button, beside **Events**, opens the drawer. It has two tabs, and it
+The **Messages** button, the envelope beside the Settings gear at the top of the sidebar, opens
+the drawer; it stays there when the sidebar is collapsed. The drawer has two tabs, and it
 refreshes every 5 seconds while it is open.
 
 **Threads** lists every thread, newest activity first. Each row shows who started it and who it

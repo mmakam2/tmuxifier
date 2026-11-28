@@ -416,13 +416,17 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .brand-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .brand button { background: none; border: none; color: var(--dim); cursor: pointer; font-size: 16px; width: 24px; height: 24px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; }
 .brand button:hover { background: var(--panel-2); color: var(--text); }
+/* The Messages key draws its envelope from the bundled face (which carries
+   U+2709), never from whatever the system offers for it, an emoji on some;
+   while its drawer is open it wears an engaged key's amber legend. */
+.brand #messages { font-family: var(--face); }
+.brand #messages.active { color: var(--accent); }
 .sidebar-toggle { font-size: 16px; }
 .layout.sidebar-collapsed .sidebar { padding: 12px 8px; align-items: center; }
 .layout.sidebar-collapsed .brand { width: 100%; justify-content: center; flex-direction: column; }
 .layout.sidebar-collapsed .brand > span { justify-content: center; }
 .layout.sidebar-collapsed .brand-name { display: none; }
 .layout.sidebar-collapsed .brand-actions { flex-direction: column; }
-.layout.sidebar-collapsed #logout,
 .layout.sidebar-collapsed .actions,
 .layout.sidebar-collapsed .fleet-actions,
 .layout.sidebar-collapsed .fleet-bar,
@@ -1753,11 +1757,9 @@ button.empty-kbd:hover { color: var(--text); }
    committed (committing is the orange RUN below). */
 .fleet-actions { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 1fr; gap: 6px; }
 /* With the Proxmox key hidden (no PVE host profile) three keys remain: Events
-   becomes the wide bottom key so no empty socket shows in the keypad. The
-   Messages key (agent messaging on) fills that socket instead, and with
-   Proxmox shown it is the fifth key, so it takes the wide bottom row. */
-.fleet-actions:has(> #proxmox[hidden]):not(:has(> #messages)) > #events { grid-column: 1 / -1; }
-.fleet-actions:not(:has(> #proxmox[hidden])) > #messages { grid-column: 1 / -1; }
+   becomes the wide bottom key so no empty socket shows in the keypad. (The
+   Messages key is not one of these: it is an icon key in the brand row.) */
+.fleet-actions:has(> #proxmox[hidden]) > #events { grid-column: 1 / -1; }
 .fleet-actions button {
   position: relative;
   overflow: hidden;

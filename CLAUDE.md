@@ -1099,6 +1099,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   until the policy has loaded, and only when it changed). The Messages drawer lives in `main.ts`
   (Threads / Refused, a thread view, 5 s generation-guarded poll that repaints only on change,
   Stop arm-then-fire), its markup in `index.html`, `#messages` in phone mode's `CLOSES_DRAWER`.
+  Its key is an icon key in the brand row (`.brand-actions`, kept on the collapsed rail), not a
+  fleet key.
   Message bodies come from AI agents on other machines: `textContent` only. Tests:
   `test/agentMailView.test.js`, `test/e2e/agentMail.spec.ts`.
 - **Agent workers** — `agentWorkers.ts` (fetch layer), `agentWorkersView.ts` (pure: the server's
