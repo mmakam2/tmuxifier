@@ -117,6 +117,32 @@ filesystem does not have: clear the apt lists first and build with `--tmpdir /bo
   mismatch (ask the guest agent what address the VM took, and say so in the job log when it is
   not the one assigned) is a question for the operator; it is not in the design.
 
+## A template with UEFI, Secure Boot and a TPM
+
+The operator asked for a virtual TPM in the template (disk encryption itself is a later design).
+The template was changed to `bios: ovmf`, `machine: q35`, an `efidisk0` with pre-enrolled keys and
+a `tpmstate0` (v2.0), by cloning it, changing the clone and converting that to the template.
+
+**Observed** on a first boot of a clone of it: `/sys/firmware/efi` exists, Secure Boot is
+enabled, `/dev/tpm0` is a TPM 2.0, the static address applied, root SSH answered about 20
+seconds after start, and the setup install succeeded. The clone's config has
+
+```
+efidisk0:  <storage>:vm-<id>-disk-0,efitype=4m,ms-cert=2023k,pre-enrolled-keys=1,size=1M
+scsi0:     <storage>:vm-<id>-disk-1,discard=on,size=3584M
+tpmstate0: <storage>:vm-<id>-disk-2,size=4M,version=v2.0
+boot:      order=scsi0
+```
+
+**Changes:** none in code, and two things the code must keep true:
+
+- The boot disk is found by its **key** through `boot: order=…` (`scsi0`), never by volume
+  name: on a UEFI VM `…-disk-0` is the EFI variables, not the system disk.
+- `efidisk0` and `tpmstate0` are not disks to `qemuBootDisk` (their keys are outside its
+  `scsi|virtio|sata|ide` rule), so neither can be picked for a resize.
+
+Clone, resize and destroy (with purge) carried both volumes along with no extra call.
+
 ## Also observed
 
 - `GET /cluster/nextid` returns a string; the client's `qemu` methods refuse a non-integer vmid,

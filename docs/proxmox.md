@@ -168,6 +168,11 @@ qm create 9000 --name ubuntu-2604-cloud --ostype l26 --memory 2048 --cores 2 \
   --agent enabled=1 --serial0 socket --vga serial0
 qm set 9000 --scsi0 <storage>:0,import-from=$PWD/ubuntu-26.04-server-cloudimg-amd64.img,discard=on
 qm set 9000 --ide2 <storage>:cloudinit --boot order=scsi0
+
+# Optional: UEFI firmware with Secure Boot, and a virtual TPM.
+qm set 9000 --bios ovmf --machine q35 --efidisk0 <storage>:1,efitype=4m,pre-enrolled-keys=1
+qm set 9000 --tpmstate0 <storage>:1,version=v2.0
+
 qm template 9000
 ```
 
@@ -193,6 +198,15 @@ What the choices are for:
   finds it. If you leave `--install qemu-guest-agent` out, also leave `--agent enabled=1` off the
   `qm create` line (PVE would otherwise wait on an agent that never answers at every shutdown);
   `static` and `auto-static` presets work without it.
+- **UEFI and the TPM** are for later use, typically disk encryption inside the VM whose key the
+  TPM releases only to the boot chain it measured. Every clone gets its own EFI variables and
+  its own fresh TPM on first start, and both travel with the VM when it migrates. Firmware is
+  awkward to change on a VM that already exists, so decide here. The Ubuntu cloud image boots
+  under either firmware.
+- **To change a template later** without downloading the image again, clone it, change the
+  clone and make that the template: `qm clone 9000 9001 --name <name> --full 1`, the `qm set`
+  lines you want, `qm template 9001`, `qm destroy 9000`. The template never boots, so the image
+  stays as you prepared it. Then re-pick the template in each preset that used it.
 - **The vmid and name** (`9000`, `ubuntu-2604-cloud`) are yours to choose. A preset remembers
   both and refuses to clone if that vmid later carries a different name or is no longer a
   template, so rename or replace a template deliberately and then re-pick it in the preset.
