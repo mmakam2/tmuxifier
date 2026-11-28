@@ -358,5 +358,18 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
     return liveInGroup(boxId).length > 0;
   }
 
-  return { open, openLocal, provision, ensureSizedViewer, attach, onExit, write, resize, detach, close, closeIfUnwatched, closeKey, closeGroup, hasLiveSession, hasLiveSessionForBox, _count: () => entries.size };
+  // "Has any live PTY of this box printed anything?" ssh is silent while it
+  // connects (measured against a real client in sessions.integration.test.js:
+  // a peer that never sends its banner draws no output for the whole
+  // ConnectTimeout), and what it prints first with no master behind it is the
+  // password or passphrase prompt. So a live PTY with no output is still
+  // connecting and says nothing about a login, which is what the status
+  // checker needs to know before it calls a box "needs login". Keys typed into
+  // a connecting PTY are echoed by the tty and count as output; that only
+  // falls back to the old answer.
+  function hasOutputForBox(boxId) {
+    return liveInGroup(boxId).some((entry) => entry.buffer.length > 0);
+  }
+
+  return { open, openLocal, provision, ensureSizedViewer, attach, onExit, write, resize, detach, close, closeIfUnwatched, closeKey, closeGroup, hasLiveSession, hasLiveSessionForBox, hasOutputForBox, _count: () => entries.size };
 }

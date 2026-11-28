@@ -240,6 +240,9 @@ const statusChecker = createStatusChecker({
   // Covers the interactive setup finish too, which runs under the provision key.
   hasLiveSession: (box) => sessions.hasLiveSessionForBox(box.id),
   masterAlive: (box) => boxActions.isMasterAlive(box),
+  // A PTY that has printed nothing is still connecting: no evidence of a login
+  // prompt, so a box whose last probe failed keeps that verdict meanwhile.
+  sessionHasOutput: (box) => sessions.hasOutputForBox(box.id),
 });
 // A box's tmux sessions as the last status read saw them ({ name, paneCmd, ... }[]), or null when
 // there is no entry or the box was not reachable: never an older listing. The worker starter

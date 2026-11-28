@@ -450,7 +450,7 @@ function cleanStatusError(err) {
 
 export function createStatusChecker({
   run, hostKeyPolicy = 'accept-new', sshConfigFile, controlDir, controlPersist, reapStaleMaster,
-  hasLiveSession, masterAlive, now = () => Date.now(),
+  hasLiveSession, masterAlive, sessionHasOutput, now = () => Date.now(),
 }) {
   const remote = PROBE_REMOTE;
   // Failure backoff shape: each consecutive failure adds STEP_SEC to the probe
@@ -529,7 +529,23 @@ export function createStatusChecker({
         // No live master: mid-login or needs-auth. Don't probe — a BatchMode probe
         // racing the login is what garbles the password prompt — just report
         // needs-login (purple), never a fake green.
-        if (!alive) return { reachable: false, needsAuth: true };
+        if (!alive) {
+          // Unless that session has printed nothing yet. ssh is silent while it
+          // connects, so a silent PTY is not a login prompt, and over a box
+          // whose last probe FAILED it is most likely the pane retrying a host
+          // that is still down. Calling that "needs login" made such a box
+          // alternate red and violet for as long as the pane was open (ten
+          // seconds of violet per reconnect attempt), one health event and one
+          // notification per flip. Nothing new is known, so the last verdict
+          // stands, in the shape the backoff window returns it. A box with no
+          // failed probe behind it keeps the old answer: its master is simply
+          // not up yet.
+          const s = backoff.get(key);
+          if (s && sessionHasOutput && !sessionHasOutput(box)) {
+            return s.paused ? { ...s.last, paused: true, nextProbeAt: s.nextProbeAt } : { ...s.last };
+          }
+          return { reachable: false, needsAuth: true };
+        }
         // Master is up: a probe multiplexes over it as a separate channel without
         // disturbing the terminal (same as listSessions), so the box you're working
         // in still gets live metrics. Bypasses backoff — an in-use box is reachable.

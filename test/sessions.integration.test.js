@@ -225,3 +225,44 @@ test('a reattach after mouse mode scrolled out of the replay buffer still restor
   expect(replay.indexOf('\x1b[?1000l', lastSet)).toBe(-1); // nothing turns it back off
   mgr.close(e);
 }, 40000);
+
+// What hasOutputForBox rests on, against a real ssh client: it prints nothing
+// while it is still connecting, and it does print once sshd asks for a password.
+test('a PTY whose ssh is still connecting has printed nothing; one at a password prompt has', async () => {
+  const net = await import('node:net');
+  const fs = await import('node:fs/promises');
+  const { env, sshConfigFile, cleanup, tmp } = await setupLocalBox();
+  // A listener that accepts and never sends an SSH banner: connected at TCP
+  // level, silent for the whole ConnectTimeout, with no dependence on routing.
+  const held = new Set();
+  const mute = net.createServer((sock) => { held.add(sock); sock.on('error', () => {}); });
+  await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+  active = async () => {
+    for (const sock of held) sock.destroy();
+    await new Promise((r) => mute.close(r));
+    await cleanup();
+  };
+  const real = await fs.readFile(sshConfigFile, 'utf8');
+  const opts = real.split('\n').filter((l) => l.trim() && !l.startsWith('Host '));
+  // Same sshd, a key it does not know: it falls through to a password prompt.
+  const strangerKey = `${tmp}/stranger`;
+  execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', strangerKey, '-q']);
+  const prompt = opts.map((l) => (l.trim().startsWith('IdentityFile') ? `  IdentityFile ${strangerKey}` : l));
+  const silent = opts.map((l) => (l.trim().startsWith('Port') ? `  Port ${mute.address().port}` : l));
+  await fs.appendFile(sshConfigFile, `\nHost box-prompt\n${prompt.join('\n')}\n\nHost box-silent\n${silent.join('\n')}\n`);
+
+  const mgr = createSessionManager({ sshConfigFile, spawnEnv: env, graceSeconds: 1 });
+  const size = { cols: 80, rows: 24 };
+  const quiet = mgr.open({ key: 'k-silent', box: { id: 'silent', host: 'box-silent' }, session: 'web', size });
+  const asked = mgr.open({ key: 'k-prompt', box: { id: 'prompt', host: 'box-prompt' }, session: 'web', size });
+  let text = '';
+  mgr.attach(asked, (d) => { text += d; });
+  await waitFor(() => /password:/i.test(text));
+  expect(mgr.hasLiveSessionForBox('prompt')).toBe(true);
+  expect(mgr.hasOutputForBox('prompt')).toBe(true);
+  await delay(1500);                                       // well inside the 10 s ConnectTimeout
+  expect(mgr.hasLiveSessionForBox('silent')).toBe(true);
+  expect(mgr.hasOutputForBox('silent')).toBe(false);
+  mgr.close(quiet);
+  mgr.close(asked);
+}, 30000);

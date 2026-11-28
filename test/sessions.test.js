@@ -199,6 +199,33 @@ test('hasLiveSessionForBox sees an ordinary terminal session too', () => {
   expect(mgr.hasLiveSessionForBox('b1')).toBe(true);
 });
 
+// The status checker's evidence that a login prompt is on screen: ssh prints
+// nothing while it is still connecting, so a PTY with no output proves nothing.
+test('hasOutputForBox is false until a live PTY of the box prints, and false again once it exits', () => {
+  const pty = fakePty();
+  const mgr = createSessionManager({ spawn: () => pty });
+  mgr.open({ key: terminalKey('b1', 'viewer'), box: { id: 'b1', host: 'h', user: 'me' }, session: 'web', size: { cols: 80, rows: 24 } });
+  expect(mgr.hasLiveSessionForBox('b1')).toBe(true);
+  expect(mgr.hasOutputForBox('b1')).toBe(false);      // connecting
+  pty.emit("me@h's password: ");
+  expect(mgr.hasOutputForBox('b1')).toBe(true);
+  expect(mgr.hasOutputForBox('b2')).toBe(false);      // another box's PTY says nothing about this one
+  pty.fireExit();
+  expect(mgr.hasOutputForBox('b1')).toBe(false);
+});
+
+test('hasOutputForBox counts any live PTY of the box, a provision one included', () => {
+  const quiet = fakePty();
+  const loud = fakePty();
+  const ptys = [quiet, loud];
+  const mgr = createSessionManager({ spawn: () => ptys.shift() });
+  mgr.open({ key: terminalKey('b1', 'viewer'), box: { id: 'b1', host: 'h', user: 'me' }, session: 'web', size: { cols: 80, rows: 24 } });
+  mgr.provision({ key: provisionKey('b1'), box: { id: 'b1', host: 'h', user: 'me' }, script: 'true' });
+  expect(mgr.hasOutputForBox('b1')).toBe(false);
+  loud.emit('[sudo] password for me: ');
+  expect(mgr.hasOutputForBox('b1')).toBe(true);
+});
+
 test('hasLiveSessionForBox is false for a box with neither', () => {
   const mgr = createSessionManager({ spawn: () => fakePty() });
   expect(mgr.hasLiveSessionForBox('b1')).toBe(false);

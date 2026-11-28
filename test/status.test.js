@@ -507,6 +507,74 @@ test('checkBox: live session WITHOUT a live master reports needs-auth (purple), 
   expect(st.needsAuth).toBe(true);                    // session exists but not authed -> purple
 });
 
+// An unreachable box with a pane open used to alternate red and violet for as
+// long as the pane kept retrying: every reconnect attempt is a live PTY with no
+// master, which read as "needs login" until ssh gave up ten seconds later, and
+// each flip logged an event and pushed a notification. A PTY that has printed
+// nothing is still connecting and proves nothing about a login prompt.
+function downThenLive({ spoke, stderr = 'ssh: connect to host h port 22: Connection timed out' }) {
+  let calls = 0;
+  let live = false;
+  let clock = 0;
+  const run = async () => { calls += 1; return { code: 255, stdout: '', stderr }; };
+  const sc = createStatusChecker({
+    run, now: () => clock, hasLiveSession: () => live, masterAlive: async () => false, sessionHasOutput: () => spoke(),
+  });
+  return { sc, calls: () => calls, open: () => { live = true; }, close: () => { live = false; }, tick: (ms) => { clock += ms; } };
+}
+
+test('checkBox: a silent live session over a box whose last probe failed keeps that verdict', async () => {
+  const t = downThenLive({ spoke: () => false });
+  const down = await t.sc.checkBox({ host: 'h' });
+  expect(down).toEqual({ reachable: false, error: 'ssh: connect to host h port 22: Connection timed out' });
+  t.open();                                           // the pane retries: a PTY, still connecting
+  const during = await t.sc.checkBox({ host: 'h' });
+  expect(during).toEqual(down);                       // not needs-login: nothing was learned
+  expect(during.needsAuth).toBeUndefined();
+  expect(t.calls()).toBe(1);                          // and still no probe beside the PTY
+  t.close();                                          // ssh gave up
+  expect(await t.sc.checkBox({ host: 'h' })).toEqual(down);
+});
+
+test('checkBox: once that session prints something with no master, it is a login prompt', async () => {
+  let spoke = false;
+  const t = downThenLive({ spoke: () => spoke });
+  await t.sc.checkBox({ host: 'h' });
+  t.open();
+  expect((await t.sc.checkBox({ host: 'h' })).needsAuth).toBeUndefined();
+  spoke = true;                                       // "user@h's password:" arrived
+  expect(await t.sc.checkBox({ host: 'h' })).toEqual({ reachable: false, needsAuth: true });
+});
+
+test('checkBox: a silent live session keeps a changed-host-key verdict too', async () => {
+  const t = downThenLive({ spoke: () => false, stderr: '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @' });
+  const changed = await t.sc.checkBox({ host: 'h' });
+  expect(changed.hostKeyChanged).toBe(true);
+  t.open();
+  expect(await t.sc.checkBox({ host: 'h' })).toEqual(changed);
+});
+
+test('checkBox: a silent live session keeps the paused shape of a box in its long backoff', async () => {
+  const t = downThenLive({ spoke: () => false });
+  let last;
+  for (let i = 0; i < 12; i++) { last = await t.sc.checkBox({ host: 'h' }); t.tick(301_000); }
+  expect(last.paused).toBe(true);
+  t.tick(-301_000);                                   // back inside the window that last answer opened
+  t.open();
+  const during = await t.sc.checkBox({ host: 'h' });
+  expect(during.paused).toBe(true);
+  expect(during.nextProbeAt).toBe(last.nextProbeAt);
+  expect(during.needsAuth).toBeUndefined();
+});
+
+test('checkBox: a silent live session over a box with no failed probe behind it still reads needs-login', async () => {
+  let calls = 0;
+  const run = async () => { calls += 1; return { code: 0, stdout: 'web:1:0:1', stderr: '' }; };
+  const sc = createStatusChecker({ run, hasLiveSession: () => true, masterAlive: async () => false, sessionHasOutput: () => false });
+  expect(await sc.checkBox({ host: 'h' })).toEqual({ reachable: false, needsAuth: true });
+  expect(calls).toBe(0);
+});
+
 test('listSessions: returns parsed sessions when tmux is running', async () => {
   const run = async () => ({ code: 0, stdout: 'web:3:1:1718000000\nmain:1:0:1718000100\n', stderr: '' });
   const result = await createStatusChecker({ run }).listSessions({ host: 'h' });
