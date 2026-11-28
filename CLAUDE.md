@@ -136,7 +136,8 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
 - **Never auto-correct a possible identity change.** `known_hosts` entries are removed only on
   provable identity change or explicit consent; a Proxmox vmid that now reports a different guest
   is `mismatch` and nothing is written back. The server derives a link's `kind` from the cluster,
-  never from the request body.
+  never from the request body. A VM preset's template is its vmid **and** name: a vmid that now
+  names another guest, or no template, is refused at provision, and the form never repoints it.
 - **The switcher never acknowledges and never sizes.** Its preview captures one agent pane through
   the pane route's `pane` parameter, sends no `cols`/`rows`, renders `textContent` only, and only
   `reportSeen` after the jump raises the watermark. While it is open it owns Ctrl+Shift+↑/↓ and the
@@ -315,6 +316,12 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   Play-signed build it swaps the signature).
 - **Proxmox.** `PUT /api/boxes/:id/proxmox` writes `kind` from what the cluster reports.
   `GET /api/boxes/:id/proxmox/net` reads a linked container's live `net0`.
+  `GET /api/proxmox/hosts/:id/nodes/:node/storage` answers `rootdir`/`vztmpl`/`images` groups
+  (`images` rows carry PVE's `shared`). The preset form's two template reads,
+  `GET /api/proxmox/hosts/:id/vm-templates` (`vmTemplatesOf`: the provision job's own rule, rows
+  dropped, never repaired) and `…/vm-templates/:vmid` (digits checked before PVE is asked; 404 when
+  not a template; `cpu`, `cloudInit`, `agent`, `bootDisk` with `shared`), are browser session only
+  (absent from `DEVICE_ALLOWED_ROUTES`).
 - **Term close.** A `/term` close with code `4000` (`TERM_RELEASE_CODE`, `sessions.js`) drops the viewer's
   PTY at once via `closeIfUnwatched`; every other close keeps the grace window.
 - **Live.** `/live` (WebSocket, browser session + trusted Origin only, one-way) registers the tab
@@ -436,7 +443,9 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `claude` **or** the `opencode` selection and is left unwired when messaging is off;
   `opencode-plugin` is gated by the `opencode` one (job field `opencodePlugin`). `streamRemote` is
   shared by the install run and the script phase; only the install run sniffs stderr for prompts.
-  Password-only boxes work only while a ControlMaster is alive.
+  Password-only boxes work only while a ControlMaster is alive. `start(box, options, { waitForSsh,
+  readyTimeoutMs })`: `waiting-ssh` probes an authenticated ssh `true` 10 times 3 s apart, or, with
+  `readyTimeoutMs` (a provisioned VM), until that deadline on the injected clock; then it runs anyway.
 - `aiAuthSeed.js` — opt-in copy of the host's Claude (`TMUXIFIER_CLAUDE_OAUTH_TOKEN`) / Codex
   (`~/.codex/auth.json`, never stored) credentials. Secrets travel stdin-only — never in script
   text, argv, logs, or responses. On the box the Claude token lives only in
@@ -933,18 +942,38 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
 ### Proxmox and NetBox
 
 - `proxmoxValidate.js` — pure validators (incl. link `kind`: absent, `'lxc'`, or `'qemu'`).
+  `assertPresetInput` validates per preset kind (absent = `'lxc'`, any other refused): a VM preset
+  names `templateVmid` + `templateName` (`isGuestName`), `storage` null = the template's, and a
+  non-empty `mounts`/`features` is refused, never dropped.
 - `proxmoxStore.js` — `data/proxmox.json`; seals on write, redacts on read
-  (`getHost(id, { withSecret })` is the only decrypting path).
+  (`getHost(id, { withSecret })` is the only decrypting path). A preset record holds only its
+  kind's fields; a container record has no `kind` key (read as `'lxc'`), and an update that
+  changes the kind is refused.
 - `proxmoxApi.js` — PVE client with TLS pinning. Guest power/destroy/list/`guestConfig` take
   `kind` and re-validate it before it becomes a path segment. `createLxc`, `lxcInterfaces`,
-  `setLxcConfig` are LXC-only (VM provisioning is out of scope).
+  `setLxcConfig` are LXC-only. The four qemu methods, `cloneQemu` (on the template's node),
+  `setQemuConfig`, `resizeQemuDisk` (absolute `<n>G` only) and `qemuAgentInterfaces`, re-check the
+  vmid (and disk key and size) right before interpolation.
 - `proxmoxParams.js` — preset → LXC create params; `parseNet0`/`describeNet0`/
-  `buildNet0Readdress` (rewrites only `tag`/`ip`/`gw`), `macOfNet0`.
+  `buildNet0Readdress` (rewrites only `tag`/`ip`/`gw`), `macOfNet0`. VM readers of cluster and
+  guest output (`qemuBootDisk`: by key through `boot: order=`, never by volume name;
+  `qemuHasCloudInit`, `qemuCpuType`, `qemuAgentEnabled`, `agentIpv4ForMac`) allowlist and answer
+  null; builders `buildQemuCloneParams` (always a full clone), `buildQemuConfigParams`
+  (`ciupgrade: 0` always), `rewriteQemuNet0` (only `bridge`/`tag`), `buildIpconfig0`/`parseIpconfig0`.
 - `defaultKey.js` — the host's SSH public key as the default management key
   (`TMUXIFIER_PVE_DEFAULT_PUBKEY` overrides).
 - `proxmoxProvision.js` / `provisionStore.js` — create → poll → start → discover → link → auto
   setup (`waitForSsh: true`), with an `allocate-ip` NetBox phase for `auto-static`. Refuses a
-  hostname/known IP colliding with an existing box **before** creating anything.
+  hostname/known IP colliding with an existing box **before** creating anything. The preset's
+  `kind` (absent = `'lxc'`) picks the path. A VM's template is checked at request time
+  (`resolveTemplate`: still a template with the saved name, a cloud-init drive, a readable `net0`
+  and boot disk, a preset disk no smaller), each refusal a 400 ending "— nothing was provisioned".
+  VM phases: `create` is the clone, `configure` the one config write plus disk growth; it lands on
+  the preset's node, else the template's, never `host.defaultNode`; `dhcp` reads the guest agent
+  for the clone's MAC; a started static/auto-static VM whose config enables the agent gets the
+  address check (one `WARNING` log line, never a failure); setup gets `readyTimeoutMs:
+  VM_READY_TIMEOUT_MS` (3 min). A failed VM job logs the vmid and node that may exist and
+  destroys nothing.
 - `proxmoxInventory.js` — linked-guest (LXC + QEMU) status authority, one
   `/cluster/resources?type=vm` per host; rows carry `template`. Follows in-cluster node migrations
   (CAS + active-job guards) and re-homes orphaned links on a re-added profile. A kind mismatch
@@ -1147,10 +1176,17 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   dialect), `provisionTools.ts` (the Tools checklist in two groups, `TOOL_GROUPS`, each a contiguous
   run of `TOOL_IDS`; a tool's note is shown only while it is ticked), `presetSummary.ts`, `setupStatus.ts`, `setupPoller.ts`,
   `interactiveLauncher.ts` (at most one interactive finish), `proxmox.ts`/`proxmoxUi.ts` (hub:
-  Guests, Presets, Provision, Activity), `proxmoxPresets.ts`, `proxmoxGuests.ts` (no lifecycle
-  actions for `mismatch`/`unknown`/templates; readdress for running/stopped LXC only),
+  Guests, Presets, Provision, Activity; `PvePreset` is a union on `kind`, which
+  `presetSummary.ts` and the form switch on), `proxmoxPresets.ts` (DOM: master list tagged CT/VM,
+  Type radios for a new preset, a saved preset's kind fixed) over `proxmoxPresetView.ts` (pure: the
+  VM form's migration notes, two of which refuse Save; the Template VM rows, where a saved template
+  the cluster no longer lists by vmid **and** name stays selected as `(saved)`; the VM spec),
+  `proxmoxGuests.ts` (no lifecycle actions for `mismatch`/`unknown`/templates; readdress for
+  running/stopped LXC only),
   `proxmoxReaddress.ts`, `proxmoxActivity.ts`, `proxmoxAssociation.ts`, `lifecyclePoll.ts`,
   `freshBox.ts` (Edit Box opens from a freshly fetched box — the server moves links on its own).
+  e2e: `test/e2e/proxmoxVmPreset.spec.ts` against `test/helpers/fakePve.js` (template VMs, clone,
+  config, resize, agent).
 - **Settings** — `settingsUi.ts` (tab order = `SECTIONS` key order: Boxes, Services, NetBox,
   Proxmox, Passkeys, Devices, Voice, Notifications, Appearance, Hotkeys), one `settings*.ts` per tab,
   `settingsForm.ts`, and fetch layers `netbox.ts`, `devices.ts`, `passkeys.ts` (also
@@ -1191,8 +1227,9 @@ device (design: `docs/superpowers/specs/2026-08-19-mcp-server-design.md`). `json
 `mcpServer.js` (transport-agnostic lifecycle; handlers run concurrently), `apiClient.js` (its
 `ROUTES` table **is** the blast-radius boundary — no deprovision, deletes, forget-hostkey, or
 settings/credential CRUD; pinned by `test/mcpApiClient.test.js`), `tools.js` (19 tools;
-`guest_power` excludes `deprovision`; `read_pane` never sends `cols`/`rows` and reports the state
-of the pane it captured; `list_boxes`/`box_health` list each agent pane as `name[%N]=state`;
+`guest_power` excludes `deprovision`; `provision_guest` builds whichever kind the preset
+describes, and `list_presets` lines name `CT`/`VM` and a VM's `clone-of=<vmid> <name>`;
+`read_pane` never sends `cols`/`rows` and reports the state of the pane it captured; `list_boxes`/`box_health` list each agent pane as `name[%N]=state`;
 `wait_for_agent` waits on the focused agent pane of `session` (default the configured one), or
 with `pane` on that pane in whatever session it is, a `session` also given having to be that
 pane's own; `send_key` enum = `NAMED_KEYS`), `shape.js` (strips SGR; `agentNames` is the row

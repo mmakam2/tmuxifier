@@ -87,7 +87,7 @@ Every tool returns compact text. Ids come from `list_boxes` / `list_jobs` / `lis
 | `read_pane` | The visible text of a box's configured session — its active pane — plus scrollback (`lines`, default 200). The first line names the pane captured (`pane:%N`, when tmux reports which pane it read) and that pane's agent state. On an alternate-screen app like Claude Code only the visible screen is returned. |
 | `box_health` | Latest health sample and recent events for one box, with its agent panes listed as `list_boxes` lists them. |
 | `list_fleet_scripts` | Saved Fleet Command scripts with their bodies. |
-| `list_presets` | Proxmox presets with host/node — the inputs to `provision_guest`. |
+| `list_presets` | Proxmox presets, one line each: id, name, `CT` or `VM`, host and node, then a container's OS template (`template=…`) or the template VM a VM is cloned from (`clone-of=<vmid> <name>`; a VM preset with no node of its own reads `node=template node`), size and network — the inputs to `provision_guest`. |
 | `list_guests` | Linked Proxmox guests: CT/VM, vmid, node, state, template flag. |
 | `list_jobs` | Fleet, setup, provision and lifecycle jobs newest first (`kind` filters). |
 | `job_status` | One job with its log tail; fleet jobs show per-target stdout/stderr. |
@@ -98,7 +98,7 @@ Every tool returns compact text. Ids come from `list_boxes` / `list_jobs` / `lis
 | `cancel_fleet_job` | Cancel a running fleet job. |
 | `add_box` | Register a new box. A host that resolves to the Tmuxifier machine, or doesn't resolve from it, is refused; add those from the browser. |
 | `start_setup` | Start a server-side setup job (tmux, shell frameworks, tools, post-setup script). AI-auth seeding is browser-only. |
-| `provision_guest` | Create an LXC container from a preset, link it, start its setup. |
+| `provision_guest` | Create a guest from a preset — an LXC container or a VM cloned from a template, whichever the preset describes — link it as a box and start its setup. Returns the provision job; follow it with `wait_for_job`. |
 | `guest_power` | `start` / `shutdown` / `reboot` / `stop` the guest a box is linked to. |
 | `wait_for_agent` | Block until one agent pane's state is one of `until` (default `blocked`, `done`, `idle`; `waiting` is a deprecated alias for `blocked`+`done`+`idle` — the old `waiting` also covered permission prompts) or `timeout_sec` (default 120, max 540) passes. By default it waits on the focused pane of `session` (default: the box's configured session) — the pane `read_pane` shows and `send_text` types into — and reads `gone` when that pane runs no agent. `pane` (a pane id such as `%12`, from `list_boxes` or `box_health`) waits on that pane instead, focused or not, in whatever session it is; a `session` also given must be that pane's own, or it reads `gone`. The result names the session (with `pane` alone, the pane's own session; no `session:` line when no such pane is found) and, when `pane` was given, the pane (a `pane:` line), and a `blocked` result adds its `cause`. States: `working`, `blocked`, `done` (finished, unseen), `idle`; `done` becomes `idle` only when a person looks at the pane in Tmuxifier. |
 | `wait_for_job` | Block until a job leaves `running` or the timeout passes. |

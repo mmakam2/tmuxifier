@@ -193,7 +193,7 @@ the rest. (The only import Tmuxifier has is the box-list JSON produced by the ex
 
 Tmuxifier can provision **and manage the lifecycle of** Proxmox LXC containers over the PVE HTTP API.
 Create a **privilege-separated** API token (full walkthrough in
-[proxmox.md](proxmox.md#proxmox-lxc-provisioning)) and grant it enough to cover both:
+[proxmox.md](proxmox.md#proxmox-provisioning)) and grant it enough to cover both:
 
 - **Provisioning:** `Datastore.AllocateSpace` / `Datastore.Audit` (container create) plus `Sys.Audit`
   so the node/storage/bridge pickers populate.

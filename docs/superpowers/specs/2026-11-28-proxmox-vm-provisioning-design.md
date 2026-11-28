@@ -253,7 +253,7 @@ The VM form has no Template storage, Additional disks or Swap. Network is the sa
 and the same code as today.
 
 **Migration notes** under the Template field, from the template's facts and the chosen
-storage. They inform; only the first blocks saving:
+storage. They inform; two of them, the first and the last, also block saving:
 
 | Condition | Line |
 |---|---|

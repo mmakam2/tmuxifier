@@ -45,8 +45,8 @@ the same state.
   job with per-box results.
 - **Health monitoring** — reachability, CPU/memory/disk, sparklines and events, probed over one
   shared SSH connection per box so it never trips `fail2ban`.
-- **Proxmox and NetBox** — provision LXC containers from presets with NetBox IP allocation,
-  power and re-address guests, deprovision with IP release.
+- **Proxmox and NetBox** — provision LXC containers, or VMs cloned from a template VM, from
+  presets with NetBox IP allocation, power and re-address guests, deprovision with IP release.
 - A **standby dashboard** with service tiles and live Pi-hole, TrueNAS, UniFi and Immich cards.
 
 ## Contents
@@ -214,7 +214,7 @@ stream per box. The full per-module map lives in [AGENTS.md](AGENTS.md).
 | [Android app](docs/android-app.md) | getting the app, pairing, push notifications |
 | [Terminal features](docs/terminal.md) | splits, agent switcher, uploads & clipboard, voice dictation, voice link, host shell, reconnect |
 | [Status, health & Fleet Command](docs/fleet-and-health.md) | rate-limit-safe probing, health and agent events, fleet jobs, themes |
-| [Proxmox](docs/proxmox.md) | LXC provisioning, guest lifecycle, re-address, deprovision |
+| [Proxmox](docs/proxmox.md) | Container and VM provisioning, VM templates, guest lifecycle, re-address, deprovision |
 | [Standby dashboard](docs/dashboard.md) | agents board, service tiles, icons, Pi-hole/TrueNAS/UniFi/Immich cards |
 | [Deployment](docs/DEPLOY.md) | systemd, passwordless SSH keys, TLS, OIDC behind a tunnel |
 
@@ -324,12 +324,12 @@ as a persisted server-side job with per-box results. The full rate-limit-safety 
 
 ## Proxmox
 With a Proxmox VE host configured (API token over pinned TLS; secrets encrypted at rest),
-Tmuxifier can **provision LXC containers** from reusable presets — DHCP, static, or
-NetBox-allocated `auto-static` addressing — and auto-link the new container as a box. Any box
-can also be linked by hand to an existing guest, container **or QEMU VM**, unlocking lifecycle
-control: Start / Shutdown / Stop / Reboot, a **Re-address** that moves a container to another
-NetBox-managed VLAN/IP (next free address allocated, old record released, live re-plug on a
-running container), and a confirm-gated **Deprovision** that destroys the guest and releases its
+Tmuxifier can **provision LXC containers, and VMs cloned from a template VM you prepare**, from
+reusable presets — DHCP, static, or NetBox-allocated `auto-static` addressing — and auto-link the
+new guest as a box. Any box can also be linked by hand to an existing guest, container **or QEMU
+VM**, unlocking lifecycle control: Start / Shutdown / Stop / Reboot, a **Re-address** that moves a
+container to another NetBox-managed VLAN/IP (next free address allocated, old record released,
+live re-plug on a running container), and a confirm-gated **Deprovision** that destroys the guest and releases its
 NetBox IP. Token permissions, presets, the shell-framework update
 clamps, and the lifecycle rules are in [the Proxmox guide](docs/proxmox.md).
 

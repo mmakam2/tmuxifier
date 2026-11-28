@@ -1,3 +1,16 @@
+// The provision job: builds a guest from a preset, links it as a box and starts its
+// setup. The preset's kind decides how the guest is built (absent = 'lxc', every preset
+// written before VM support): a container is created from an OS template in one call; a
+// VM is a full clone of a template VM, configured through cloud-init in one config
+// write (`configure`) and grown to the preset's disk. Everything else is shared:
+// allocate (vmid, NetBox address) → create → start → discover → link → setup.
+//
+// Every check that can be made before PVE creates anything is made in createProvision,
+// before a job exists (a 400 at the route): the label/host collision, NetBox for
+// auto-static, and for a VM the template's identity (its vmid AND saved name, never
+// followed to another guest) and fitness, read from the cluster now. The collision and
+// template refusals end "— nothing was provisioned". A job that fails later releases its NetBox reservation and destroys nothing it
+// could not finish building; for a VM the log names the vmid and node that may exist.
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import {

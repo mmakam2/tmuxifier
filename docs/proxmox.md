@@ -1,12 +1,20 @@
 # Proxmox
 
-Provisioning LXC containers over the PVE API and managing the power state and retirement of
-linked guests — containers and VMs. Part of the [Tmuxifier docs](../README.md).
+Provisioning LXC containers and VMs over the PVE API and managing the power state and retirement
+of linked guests — containers and VMs. Part of the [Tmuxifier docs](../README.md).
 
-## Proxmox LXC provisioning
+## Proxmox provisioning
 
-Tmuxifier can provision a "canned" LXC container on a Proxmox VE host over the PVE HTTP API and
-auto-add a box pointed at it, so a freshly created container opens straight into a browser terminal.
+Tmuxifier can provision a guest on a Proxmox VE host over the PVE HTTP API and auto-add a box
+pointed at it, so a freshly created guest opens straight into a browser terminal. A guest is
+either a "canned" LXC container built from an OS template, or a VM cloned from a template VM you
+prepared (see [Preparing a VM template](#preparing-a-vm-template)).
+
+**Why a VM.** PVE can live-migrate a running VM to another node, so a node can be emptied before
+maintenance without stopping its work; a container cannot be live-migrated. A VM migrates cleanly
+when its disk is on storage every node reaches (on node-local storage the migration copies the
+disk) and its CPU type is not `host` (a `host` VM migrates only between identical CPUs). Both are
+properties of the template. Tmuxifier follows a guest that changed node on its next status poll.
 
 **1. Create an API token in Proxmox.** *Datacenter → Permissions → API Tokens → Add*. Pick a
 user/realm (e.g. `user@pam`), a token id (e.g. `tmuxifier`), and copy the secret (shown once).
@@ -20,9 +28,14 @@ permissions are path-based on `/vms/<vmid>` and don't distinguish container from
 grant that lets you manage a linked container already covers a linked VM too — `VM.Audit`/`Sys.Audit`
 for the linked-guest inventory and state, `VM.PowerMgmt` for Start/Shutdown/Stop/Reboot, and
 `VM.Allocate` for guest deletion (deprovision) — all already included in `PVEVMAdmin` + `PVEAuditor`,
-alongside the provisioning datastore privileges above. For a production token, define a **custom
-role** granting only those privileges on only the paths it needs rather than the broad lab roles.
-Use a privilege-separated token, not full `Administrator`.
+alongside the provisioning datastore privileges above. **Provisioning a VM needs no change**: a
+token set up this way was enough on PVE 9 for the clone, the config write, the disk resize, the
+start and the guest-agent address read. For a production token, define a **custom role** granting
+only those privileges on only the paths it needs rather than the broad lab roles. For VM
+provisioning the documented requirement adds `VM.Clone`, `VM.Config.Cloudinit`,
+`VM.Config.Network`, `VM.Config.Disk`, `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Options`,
+and `VM.GuestAgent.Audit` for reading a VM's address from its guest agent; these were not each
+verified on their own. Use a privilege-separated token, not full `Administrator`.
 
 **2. Add the host.** **Settings (⚙) → Proxmox**. With no hosts yet the add form is already open;
 otherwise press **+ Add host**. Enter the endpoint (`host:8006`) and click **Inspect** (or press
@@ -48,15 +61,19 @@ key isn't at `~/.ssh/id_*`; a red lamp means none was found). Optionally add mor
 (e.g. your laptop's) with **+ Add key**, and/or an **optional root password** with **Set password**.
 Added keys and the password are encrypted at rest and never shown again — a key reads **sealed**, the
 password reads **Set** — and the private half of any key stays in your own SSH setup; Tmuxifier never
-stores private keys. Only one form is open at a time: opening another closes the first.
+stores private keys. Only one form is open at a time: opening another closes the first. A VM gets
+the same keys and password, through cloud-init.
 
 **4. Define a preset and provision.** Back in the dashboard's **Proxmox** hub (the sidebar
-button appears once at least one host is configured in Settings): **Presets → Add** a
-blueprint (template, CPU/mem/disk, storage, network). Network IP mode is `dhcp`, `static` (a
+button appears once at least one host is configured in Settings): **Presets → + New preset**,
+pick its **Type**, **Container** or **VM**, and fill in the blueprint. A preset's type is fixed
+once it is saved; the preset list tags each one **CT** or **VM**. A container preset names an OS
+template, CPU/mem/disk, storage, additional disks and network; a VM preset is described under
+[VM presets](#vm-presets) below. Network IP mode, for both, is `dhcp`, `static` (a
 fixed CIDR + gateway), or `auto-static` — pick just a VLAN on the preset and Tmuxifier
 reserves the next free address from the NetBox prefix for that VLAN at provision time (the
 gateway is inferred as the prefix's first usable IP and is never handed out), stamps it into the
-container, and releases it if provisioning fails or when the container is deprovisioned
+guest, and releases it if provisioning fails or when the guest is deprovisioned
 (requires the NetBox integration in Settings (⚙) — the `auto-static` option appears once
 NetBox is configured (and stays visible on a preset already set to it), and provisioning an
 existing `auto-static` preset without NetBox is rejected immediately instead of starting a job). Deprovisioning also deletes any NetBox
@@ -67,19 +84,101 @@ linked containers don't leave stale IPAM entries behind. An optional **DNS suffi
 (non-binding). Then **Provision → pick a preset → enter a
 hostname** (optionally a tag, oh-my-tmux/zsh/bash, and the same Tools checklist as the
 Add/Edit Box modal — see [Boxes & setup jobs](boxes-and-setup.md)). Watch the live task log; once
-the container is up Tmuxifier installs tmux
+the guest is up Tmuxifier installs tmux
 (and any selected frameworks/tools) over SSH, then an **Open terminal** button drops you into it.
 
 The hostname becomes the new box's label, and box labels are unique — so a hostname already
 taken by a box is refused when you press Provision, before anything is created in Proxmox
 (the form also warns as you type). The same check covers the IP for a static preset. This used
-to surface only at the very end, when the finished container was linked, leaving a real guest
+to surface only at the very end, when the finished guest was linked, leaving a real guest
 behind a failed job for you to clean up by hand.
 
 The Provision tab's setup options include a **post-setup script** picker: one of
-Fleet Command's saved scripts, run on the container after every other install and
+Fleet Command's saved scripts, run on the guest after every other install and
 before its tmux session is created. See
 [Post-setup script](boxes-and-setup.md#post-setup-script).
+
+### VM presets
+
+A VM preset clones a template VM; [Preparing a VM template](#preparing-a-vm-template) is how to
+make one. The form asks for:
+
+- **Host** and **Target node**: the node the VM lands on, or **same as template**, which puts it
+  on whichever node holds the template when you provision (never the host's default node).
+- **Template VM**: the cluster's template VMs, listed as `<vmid> <name> (<node>)`.
+- **Storage** for the clone's disks, or **same as template**, which keeps each disk on the
+  storage the template's is on. The list is the storages of the target node (or the template's
+  node) that hold VM disks.
+- **Disk GiB**, at least the template's (shown beside the field as `(template: N GiB)`),
+  **Cores** and **Memory MiB**.
+- **Network**: the same group as a container's.
+
+It has no swap, no additional disks and no container features. Everything else about the VM's
+hardware — CPU type, firmware, machine type, the guest-agent flag — comes from the template.
+
+Under the Template VM field the form shows notes about the chosen template. Two of them refuse
+Save:
+
+| Note | What it means |
+|---|---|
+| *This template has no cloud-init drive. A VM cloned from it cannot be given an address or a key.* | The template lacks the `--ide2 <storage>:cloudinit` drive. **Save refused.** |
+| *CPU type host: live migration only between identical CPUs.* | The template's CPU type is `host`. |
+| *Disk on node-local storage: a live migration copies the disk.* | The storage chosen for the clone (or the template's own, for **same as template**) is not shared. |
+| *This template can only be cloned onto pve-a.* | The template's disk is on node-local storage and a different target node is chosen. The note names the template's node. |
+| *No guest agent: a dhcp address cannot be discovered.* | The template does not enable the guest agent and the IP mode is `dhcp`. |
+| *The template's disk is 4 GiB; the preset cannot be smaller.* | The preset's disk is smaller than the template's, whose size the note names. **Save refused.** |
+
+**What a VM provision does**, in order:
+
+1. **When you press Provision**, before anything exists in Proxmox, the template is checked: its
+   vmid must still be a template VM on the cluster, with the name the preset saved, a cloud-init
+   drive, a network device and a readable boot disk, and the preset's disk must not be smaller
+   than the template's. A refusal is shown in the form and ends "— nothing was provisioned"; no
+   job is created.
+2. **Clone** (`create`): a full clone, so the VM does not depend on its template, named after the
+   hostname.
+3. **Cloud-init configuration** (`configure`): one config write with the preset's cores and
+   memory, the network (the bridge and VLAN set on the clone's own NIC, which keeps its model and
+   the new MAC PVE gave it), the address (`ip=dhcp`, or the static or NetBox address and
+   gateway), the box's user (`root` unless the preset's box defaults say otherwise), the SSH keys
+   and root password from Settings, and the preset's DNS if it has any. First boot does not
+   upgrade packages, whatever the template says: an upgrade would hold the package lock while
+   setup installs. Packages are upgraded only when you tick the **System update & upgrade** tool.
+4. **Disk growth**, when the preset's disk is larger than the template's.
+5. **Start**.
+6. **Address**: a `static` or `auto-static` VM is reached at the address it was given. A `dhcp`
+   VM's address is read from its guest agent, for the network card with the clone's MAC, so a
+   `dhcp` preset needs a template with the guest agent: without an answer the job ends **needs
+   host**, with the VM running and no box linked, and you add the box by hand.
+7. **Link**: the box is added and linked to the VM.
+8. **Setup**: the same server-side setup job a container gets, except that it waits up to
+   3 minutes for the new VM's SSH to accept Tmuxifier's key (a cloud-init first boot is slower
+   than a container start), then runs.
+
+**The address check.** When the template has the guest agent, a `static` or `auto-static` VM is
+asked, for up to 30 seconds after it starts, which address it actually came up on. If that is not
+the one it was given, the job log gets one line:
+
+```
+# WARNING: the VM came up on 192.168.1.29, not the assigned 192.168.1.50. Its template did not apply the cloud-init network config; see "Preparing a VM template" in the Proxmox guide.
+```
+
+It only informs: the job does not fail, and the box is still linked at the assigned address. The
+usual cause is the early-boot networking described under the `dracut` line of the template recipe.
+
+**Limits.**
+
+- **Re-address is container-only**: it is not offered for a VM, not even one Tmuxifier
+  provisioned.
+- **A VM preset has no additional disks.**
+- **A failed VM job may leave a VM behind.** The job releases its NetBox reservation and its log
+  names the vmid and node (`# VM vmid 123 may exist on node pve-a`). Tmuxifier never deletes a
+  guest it could not finish building; remove it in Proxmox.
+- **A template is identified by its vmid and its name.** A vmid that now carries another name, or
+  is no longer a template, is refused at Provision, never followed. The form does not repoint a
+  preset either: a saved template the cluster no longer lists under its vmid and name stays
+  selected as `<vmid> <name> (saved)`, and when its vmid now names another template the form
+  says *VM 9000 is now ubuntu-old, not ubuntu-2604-cloud. Pick a template.*
 
 ### Shell-framework update clamps
 
@@ -219,11 +318,11 @@ preset's disk can be larger than the template's but not smaller.
 Once a box is **linked** to a Proxmox guest — an LXC container or a QEMU VM — Tmuxifier can manage
 that guest's power state and retire it. Lifecycle control applies **only to verified linked
 guests** — a box with no confirmed Proxmox link stays an ordinary SSH box and exposes none of these
-actions. **Provisioning stays LXC-only** (see [Proxmox LXC provisioning](#proxmox-lxc-provisioning)
-above); a VM can be linked and lifecycle-managed, but Tmuxifier cannot create one for you.
+actions.
 
-**Linking is explicit.** A provisioned container is linked automatically; any other box — container
-or VM — is linked by hand in **Edit box → Box → Proxmox association** (pick host → node → guest, listed
+**Linking is explicit.** A provisioned guest, container or VM, is linked automatically (see
+[Proxmox provisioning](#proxmox-provisioning) above); any other box — container or VM — is linked
+by hand in **Edit box → Box → Proxmox association** (pick host → node → guest, listed
 with a CT/VM label and sorted by VMID; already-linked targets are disabled). Unlinking there never
 stops or destroys the guest — it only drops Tmuxifier's record. **Importing boxes never restores
 lifecycle authority:** an imported box starts unlinked and must be re-linked deliberately before any
@@ -329,8 +428,8 @@ A stopped one takes the change at its next start. The `known_hosts` entry for th
 always removed — it was just handed out by NetBox as free. The old address's entry is removed too,
 but only when that address is an IP literal; a hostname-addressed box's entry is left alone, since
 the container's key hasn't changed and the entry stays valid if DNS is later repointed. The bridge
-never changes, VMs are not eligible (they would need cloud-init), and a container on `dhcp` can be
-moved onto a managed VLAN but not back. The token needs `VM.Config.Network` for the config write —
+never changes, VMs are not eligible (not even ones Tmuxifier provisioned), and a container on
+`dhcp` can be moved onto a managed VLAN but not back. The token needs `VM.Config.Network` for the config write —
 already included in `PVEVMAdmin`.
 
 If the job fails before Proxmox is written, the fresh allocation is released and nothing has
