@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
-import { buildCreateParams } from './proxmoxParams.js';
-import { assertProvisionInput, isCidr } from './proxmoxValidate.js';
+import {
+  buildCreateParams, qemuBootDisk, qemuHasCloudInit, qemuAgentEnabled,
+  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, macOfNet0,
+} from './proxmoxParams.js';
+import { assertProvisionInput, isCidr, GUEST_KINDS } from './proxmoxValidate.js';
 import { createNetboxClient } from './netboxApi.js';
 import { newestFirst } from './jobOrder.js';
 import { pollPveTask } from './pveTask.js';
@@ -9,6 +12,21 @@ import { pollPveTask } from './pveTask.js';
 // 'cancelled' has no producer anymore (the never-wired cancel API was removed)
 // but stays terminal so legacy persisted jobs reconcile correctly on load.
 const TERMINAL = new Set(['done', 'error', 'cancelled', 'interrupted']);
+
+// How long the setup job waits for a freshly provisioned VM to accept an
+// authenticated SSH command: a cloud-init first boot takes far longer than a
+// container start (setupManager applies it; containers keep its default).
+export const VM_READY_TIMEOUT_MS = 180000;
+
+// A node name the cluster reports, before it becomes a URL path segment and the
+// box link's node: the rule assertProxmoxLinkInput applies to a stored one.
+const NODE_RE = /^[A-Za-z0-9_.-]+$/;
+
+const NOTHING = ' — nothing was provisioned';
+
+// A PVE call that answers a task id runs in the background and must be polled;
+// one that answers anything else (a synchronous config write answers null) is done.
+const isUpid = (value) => typeof value === 'string' && value.startsWith('UPID:');
 
 export function createProvisionManager({
   proxmoxStore, boxStore, makeClient, load, save, defaultPublicKey = () => null,
@@ -18,6 +36,7 @@ export function createProvisionManager({
   now = () => new Date().toISOString(), makeId = randomUUID, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   pollMs = 1500, taskTimeoutMs = 600000, leaseTimeoutMs = 60000, maxJobs = 50, maxLogBytes = 65536,
   maxPollFailures = 5, // consecutive taskStatus errors tolerated before the job fails
+  agentCheckMs = 30000, // how long a static VM's address check asks the guest agent
 }) {
   const jobs = new Map();
   const settles = new Map();
@@ -57,7 +76,8 @@ export function createProvisionManager({
   }
   function persist() { prune(); save(ordered()); }
   function summary(j) {
-    return { id: j.id, presetName: j.presetName, hostname: j.hostname, vmid: j.vmid, status: j.status, phase: j.phase, createdAt: j.createdAt, finishedAt: j.finishedAt, boxId: j.boxId, needsHost: j.needsHost };
+    // A job persisted before VM support has no kind: every one of those is a container's.
+    return { id: j.id, kind: j.kind ?? 'lxc', presetName: j.presetName, hostname: j.hostname, vmid: j.vmid, status: j.status, phase: j.phase, createdAt: j.createdAt, finishedAt: j.finishedAt, boxId: j.boxId, needsHost: j.needsHost };
   }
   function appendLog(j, text) { if (text) j.log = (j.log + text).slice(-maxLogBytes); }
 
@@ -119,7 +139,104 @@ export function createProvisionManager({
     }
   }
 
+  // --- VM presets: a VM is a full clone of a template VM, configured through
+  // cloud-init. Everything read here is cluster output: rows and config values
+  // pass the allowlisting readers in proxmoxParams.js or are dropped.
+
+  // Template identity and fitness, read at request time, so a template that was
+  // removed, renamed, turned back into a VM or never given a cloud-init drive is
+  // a 400 and not a failed job. Its node is where the cluster says it is NOW (a
+  // template can be moved), so it is never stored in the preset. A message names
+  // the preset's own, already validated templateName, never the cluster's.
+  async function resolveTemplate(client, preset) {
+    const vmid = preset.templateVmid;
+    const read = async (fn) => {
+      try { return await fn(); }
+      catch (e) { throw new Error(`could not read template VM ${vmid}: ${e?.message || e}${NOTHING}`); }
+    };
+    const rows = await read(() => client.clusterResources());
+    // A row whose node could not be a node name is dropped, not repaired.
+    const row = (Array.isArray(rows) ? rows : []).find((r) => r && typeof r === 'object'
+      && Number(r.vmid) === vmid && typeof r.node === 'string' && NODE_RE.test(r.node));
+    if (!row) throw new Error(`template VM ${vmid} was not found on this cluster${NOTHING}`);
+    if (row.type !== 'qemu' || row.template !== 1) throw new Error(`guest ${vmid} is not a template VM${NOTHING}`);
+    if (row.name !== preset.templateName) throw new Error(`template VM ${vmid} is no longer named "${preset.templateName}"${NOTHING}`);
+    const config = await read(() => client.guestConfig('qemu', row.node, vmid));
+    if (!qemuHasCloudInit(config)) throw new Error(`template VM ${vmid} has no cloud-init drive${NOTHING}`);
+    const bootDisk = qemuBootDisk(config);
+    if (!bootDisk) throw new Error(`template VM ${vmid} has no readable boot disk${NOTHING}`);
+    return { node: row.node, bootDisk };
+  }
+
+  // A PVE call that answered a task id is polled on `node`; anything else is done.
+  async function pollIfTask(client, node, answer, label, j) {
+    if (!isUpid(answer)) return;
+    appendLog(j, `# ${label} ${answer}\n`); persist();
+    await pollTask(client, node, answer, j);
+  }
+
+  // The `create` and `configure` phases of a VM. Answers the clone's config as
+  // read before the write (the MAC and the agent flag are the clone's own, and
+  // the write changes neither). `vm.cloneAsked` tells the failure path that a
+  // half-built VM may now exist.
+  async function cloneAndConfigure(j, { client, preset, publicKeys, password }, vm) {
+    const params = buildQemuCloneParams(preset, { vmid: j.vmid, hostname: j.hostname, templateNode: j.templateNode });
+    const upid = await client.cloneQemu(j.templateNode, preset.templateVmid, params);
+    vm.cloneAsked = true;
+    appendLog(j, `# clone ${upid}\n`); persist();
+    // The clone task runs on the template's node; once it is done the new VM's
+    // config lives on the target node, where every later call goes.
+    await pollTask(client, j.templateNode, upid, j);
+
+    j.phase = 'configure'; persist();
+    const config = await client.guestConfig('qemu', j.node, j.vmid);
+    const net0 = config && typeof config === 'object' && Object.hasOwn(config, 'net0') ? config.net0 : null;
+    if (typeof net0 !== 'string') throw new Error('cloned VM has no net0');
+    // Found by key through the boot order, never by volume name (a UEFI clone's
+    // system disk is `…-disk-1`).
+    const disk = qemuBootDisk(config);
+    if (!disk) throw new Error('cloned VM has no readable boot disk');
+    const written = await client.setQemuConfig(j.node, j.vmid,
+      buildQemuConfigParams(preset, { net0, ip: j.ip, gateway: j.gateway, publicKeys, password }));
+    await pollIfTask(client, j.node, written, 'configure', j);
+    if (preset.diskGiB > disk.sizeGiB) {
+      const resized = await client.resizeQemuDisk(j.node, j.vmid, { disk: disk.key, size: `${preset.diskGiB}G` });
+      await pollIfTask(client, j.node, resized, 'resize', j);
+    }
+    return config;
+  }
+
+  // The clone's IPv4 address as its guest agent reports it for the NIC with the
+  // clone's MAC, or null when no usable answer came within timeoutMs. The agent
+  // starts a while after the VM does, so a failing call only means "not yet".
+  async function agentAddress(client, node, vmid, mac, timeoutMs) {
+    if (!mac) return null;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const data = await client.qemuAgentInterfaces(node, vmid).catch(() => null);
+      const address = agentIpv4ForMac(data, mac);
+      if (address) return address;
+      if (Date.now() > deadline) return null;
+      await sleep(pollMs);
+    }
+  }
+
+  // A static VM whose template brings its NIC up before cloud-init runs keeps a
+  // DHCP address and never takes the assigned one (the facts document). This
+  // only informs: it never changes the address the box is linked at and never
+  // fails the job, and no answer in time is not an error.
+  async function checkVmAddress(j, client, mac, assigned) {
+    try {
+      const seen = await agentAddress(client, j.node, j.vmid, mac, agentCheckMs);
+      if (seen && seen !== assigned) {
+        appendLog(j, `# WARNING: the VM came up on ${seen}, not the assigned ${assigned}. Its template did not apply the cloud-init network config; see "Preparing a VM template" in the Proxmox guide.\n`);
+        persist();
+      }
+    } catch {}
+  }
+
   async function run(j, { client, preset, host, publicKeys, password }) {
+    const vm = { cloneAsked: false };
     try {
       j.phase = 'allocate'; persist();
       if (!j.vmid) j.vmid = Number(await client.nextId());
@@ -143,14 +260,20 @@ export function createProvisionManager({
       }
 
       j.phase = 'create'; persist();
-      const params = buildCreateParams(preset, { vmid: j.vmid, hostname: j.hostname, ip: j.ip, gateway: j.gateway, publicKeys, password });
-      const upid = await client.createLxc(j.node, params);
-      appendLog(j, `# create ${upid}\n`); persist();
-      await pollTask(client, j.node, upid, j);
+      let cloneConfig = null;
+      if (j.kind === 'qemu') {
+        cloneConfig = await cloneAndConfigure(j, { client, preset, publicKeys, password }, vm);
+      } else {
+        const params = buildCreateParams(preset, { vmid: j.vmid, hostname: j.hostname, ip: j.ip, gateway: j.gateway, publicKeys, password });
+        const upid = await client.createLxc(j.node, params);
+        appendLog(j, `# create ${upid}\n`); persist();
+        await pollTask(client, j.node, upid, j);
+      }
+      const mac = cloneConfig ? macOfNet0('qemu', cloneConfig.net0) : null;
 
       if (preset.startAfterCreate) {
         j.phase = 'start'; persist();
-        const sup = await client.startGuest('lxc', j.node, j.vmid);
+        const sup = await client.startGuest(j.kind, j.node, j.vmid);
         appendLog(j, `# start ${sup}\n`); persist();
         await pollTask(client, j.node, sup, j);
       }
@@ -163,7 +286,16 @@ export function createProvisionManager({
       // never actually be this container's address.
       if (j.ip && preset.net.ipMode !== 'dhcp') boxHost = String(j.ip).split('/')[0];
       else if (preset.net.ipMode === 'static') boxHost = String(preset.net.cidr).split('/')[0];
-      else if (preset.startAfterCreate) boxHost = await discoverIp(client, j.node, j.vmid);
+      else if (preset.startAfterCreate) {
+        boxHost = j.kind === 'qemu'
+          ? await agentAddress(client, j.node, j.vmid, mac, leaseTimeoutMs)
+          : await discoverIp(client, j.node, j.vmid);
+      }
+      // A static or auto-static VM: did it take the address it was given? Only
+      // a started VM whose own config enables the agent can say.
+      if (j.kind === 'qemu' && boxHost && preset.net.ipMode !== 'dhcp' && preset.startAfterCreate && qemuAgentEnabled(cloneConfig)) {
+        await checkVmAddress(j, client, mac, boxHost);
+      }
 
       if (boxHost) {
         j.phase = 'link'; persist();
@@ -182,14 +314,16 @@ export function createProvisionManager({
           label: j.hostname, host: boxHost, user: bd.user || 'root',
           sessionName: bd.sessionName || 'web', tags: (j.tags && j.tags.length) ? j.tags : (bd.tags || []),
           source: 'proxmox',
-          proxmox: { hostId: host.id, node: j.node, vmid: j.vmid, kind: 'lxc', endpoint: host.endpoint, ...(j.netboxIpId ? { netboxIpId: j.netboxIpId } : {}) },
+          proxmox: { hostId: host.id, node: j.node, vmid: j.vmid, kind: j.kind, endpoint: host.endpoint, ...(j.netboxIpId ? { netboxIpId: j.netboxIpId } : {}) },
         }, { trustedProxmox: true });
         j.boxId = box.id;
         if (startSetup && j.setupOptions) {
           // Server-side, durable setup: survives the browser closing during
           // either phase. waitForSsh: the container was just started, so sshd
-          // may not accept the injected key yet.
-          try { startSetup(box, j.setupOptions, { waitForSsh: true }); } catch {}
+          // may not accept the injected key yet. A VM's cloud-init first boot
+          // takes far longer, so it gets a longer wait.
+          const ready = j.kind === 'qemu' ? { waitForSsh: true, readyTimeoutMs: VM_READY_TIMEOUT_MS } : { waitForSsh: true };
+          try { startSetup(box, j.setupOptions, ready); } catch {}
         }
       } else {
         j.needsHost = true;
@@ -198,7 +332,9 @@ export function createProvisionManager({
     } catch (e) {
       // The reservation must not leak when the container never materialized.
       // (Documented trade-off: a create-then-start failure releases the address
-      // even though a half-built container may exist.)
+      // even though a half-built container may exist.) Tmuxifier destroys
+      // nothing it could not finish building; for a VM the log names it.
+      if (vm.cloneAsked) appendLog(j, `# VM vmid ${j.vmid} may exist on node ${j.node}\n`);
       await releaseNetboxIp(j);
       j.status = 'error';
       j.error = e.message;
@@ -212,6 +348,9 @@ export function createProvisionManager({
       assertProvisionInput({ hostname, vmid, ip, tags });
       const preset = await proxmoxStore.getPreset(presetId);
       if (!preset) throw new Error('preset not found');
+      // A preset stored before VM support has no kind: it is a container preset.
+      const kind = preset.kind ?? 'lxc';
+      if (!GUEST_KINDS.includes(kind)) throw new Error(`invalid preset kind: ${JSON.stringify(preset.kind)}`);
       // Fail fast, and here it is load-bearing rather than merely tidy: the
       // hostname becomes the box's label and only addBox — in the link phase,
       // long after Proxmox has built the container — enforces uniqueness, so a
@@ -224,15 +363,31 @@ export function createProvisionManager({
       if (preset.net.ipMode === 'auto-static') await requireNetboxSettings();
       const host = await proxmoxStore.getHost(preset.hostId, { withSecret: true });
       if (!host) throw new Error('host not found');
-      const node = preset.node || host.defaultNode;
-      if (!node) throw new Error('preset has no node and host has no defaultNode');
+      let node = null;
+      if (kind === 'lxc') {
+        node = preset.node || host.defaultNode;
+        if (!node) throw new Error('preset has no node and host has no defaultNode');
+      }
       // Inject the host's default key plus every stored key (no longer preset-scoped).
       const additional = (await proxmoxStore.listKeys({ withSecret: true })).map((k) => k.publicKey);
       const publicKeys = [await defaultPublicKey(), ...additional].filter(Boolean);
       const password = await proxmoxStore.getRootPassword({ withSecret: true });
       const client = makeClient(host);
+      let templateNode = null;
+      if (kind === 'qemu') {
+        const template = await resolveTemplate(client, preset);
+        // Growing a disk is possible, shrinking one is not.
+        if (preset.diskGiB < template.bootDisk.sizeGiB) {
+          throw new Error(`preset disk ${preset.diskGiB} GiB is smaller than the template's ${template.bootDisk.sizeGiB} GiB${NOTHING}`);
+        }
+        templateNode = template.node;
+        // A VM lands on the preset's node, else beside its template; never on
+        // host.defaultNode, which may not see the template's storage.
+        node = preset.node || templateNode;
+      }
       const j = {
-        id: makeId(), presetId, presetName: preset.name, hostId: host.id, node,
+        id: makeId(), kind, presetId, presetName: preset.name, hostId: host.id, node,
+        ...(kind === 'qemu' ? { templateNode } : {}),
         hostname, vmid: vmid ? Number(vmid) : null,
         tags: Array.isArray(tags) ? tags : null,
         ip: preset.net.ipMode === 'auto-static' ? null : (ip || (preset.net.ipMode === 'static' ? preset.net.cidr : null)),

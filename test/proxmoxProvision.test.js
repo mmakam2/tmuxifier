@@ -1,8 +1,8 @@
-import { test, expect } from 'vitest';
+import { test, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createProvisionManager } from '../src/server/proxmoxProvision.js';
+import { createProvisionManager, VM_READY_TIMEOUT_MS } from '../src/server/proxmoxProvision.js';
 import { createStore } from '../src/server/store.js';
 
 const PRESET_DHCP = {
@@ -642,4 +642,339 @@ test('a failing release at reconciliation is logged, never thrown', async () => 
   const j = m.getProvision('p3');
   expect(j.netboxIpId).toBe(55); // still recorded, so it can be chased manually
   expect(j.log).toMatch(/could not release NetBox ip 55/);
+});
+
+// --- VM presets: clone a template, configure the clone through cloud-init ---
+
+const PRESET_VM = {
+  id: 'v1', kind: 'qemu', name: 'ubuntu-vm', hostId: 'h1', node: null, templateVmid: 9000, templateName: 'ubuntu-2604-cloud',
+  storage: null, diskGiB: 20, cores: 2, memoryMiB: 2048,
+  net: { bridge: 'vmbr0', vlan: 3, ipMode: 'static', cidr: '192.168.1.50/24', gateway: '192.168.1.1' },
+  dns: {}, onboot: false, startAfterCreate: true, boxDefaults: { user: 'root', sessionName: 'web', tags: [] },
+};
+const TEMPLATE_CONFIG = {
+  boot: 'order=scsi0', scsi0: 'ceph:base-9000-disk-0,size=4G', ide2: 'ceph:vm-9000-cloudinit,media=cdrom',
+  net0: 'virtio=BC:24:11:00:00:01,bridge=vmbr0',
+};
+const CLONE_CONFIG = {
+  net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr9', boot: 'order=scsi0', scsi0: 'ceph:vm-131-disk-0,size=4G',
+  ide2: 'ceph:vm-131-cloudinit,media=cdrom',
+};
+// What the guest agent answers (the Task 4 fixture): the clone's NIC is ens18.
+const agentAnswer = (address) => ({ result: [
+  { name: 'lo', 'hardware-address': '00:00:00:00:00:00', 'ip-addresses': [{ 'ip-address': '127.0.0.1', 'ip-address-type': 'ipv4' }] },
+  { name: 'ens19', 'hardware-address': 'bc:24:11:00:00:01', 'ip-addresses': [{ 'ip-address': '192.168.9.9', 'ip-address-type': 'ipv4' }] },
+  { name: 'ens18', 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [
+    { 'ip-address': 'fe80::1', 'ip-address-type': 'ipv6' }, { 'ip-address': '169.254.3.4', 'ip-address-type': 'ipv4' },
+    { 'ip-address': address, 'ip-address-type': 'ipv4' }] }] });
+const AGENT_FIXTURE = agentAnswer('192.168.1.77');
+
+// The writes and the start are recorded in `calls`; the reads in `reads`, and
+// every task poll in `polls`, so a test can say on which node each one ran.
+// `answers` replaces what a recorded method returns (a function is called, and
+// may throw to reject).
+function vmClient({ templateNode = 'pve-a', resources, templateConfig = TEMPLATE_CONFIG, cloneConfig = CLONE_CONFIG, answers = {} } = {}) {
+  const calls = [];
+  const reads = [];
+  const polls = [];
+  const defaults = { cloneQemu: 'UPID:clone', setQemuConfig: null, resizeQemuDisk: 'UPID:resize', startGuest: 'UPID:start', qemuAgentInterfaces: null };
+  const recorded = Object.fromEntries(Object.keys(defaults).map((name) => [name, async (...args) => {
+    calls.push([name, ...args]);
+    const answer = Object.hasOwn(answers, name) ? answers[name] : defaults[name];
+    return typeof answer === 'function' ? answer(...args) : answer;
+  }]));
+  const client = {
+    ...recorded,
+    nextId: async () => '131',
+    clusterResources: async () => { reads.push(['clusterResources']); return resources ?? [{ type: 'qemu', vmid: 9000, name: 'ubuntu-2604-cloud', node: templateNode, template: 1 }]; },
+    guestConfig: async (kind, node, vmid) => { reads.push(['guestConfig', kind, node, vmid]); return vmid === 9000 ? templateConfig : cloneConfig; },
+    taskStatus: async (node, upid) => { polls.push([node, upid]); return { status: 'stopped', exitstatus: 'OK' }; },
+    taskLog: async () => [],
+    createLxc: async () => { calls.push(['createLxc']); return 'UPID:create'; },
+    lxcInterfaces: async () => [{ name: 'eth0', inet: '192.168.1.77/24' }],
+  };
+  return { client, calls, reads, polls };
+}
+function vmHarness({ preset = PRESET_VM, client: clientOpts = {}, templateNode, resources, ...over } = {}) {
+  const { client, calls, reads, polls } = vmClient({ templateNode, resources, ...clientOpts });
+  const boxStore = fakeBoxStore();
+  const setups = [];
+  const mgr = createProvisionManager(base({
+    proxmoxStore: makeStore(preset), boxStore, makeClient: () => client,
+    startSetup: (...args) => setups.push(args), ...over,
+  }));
+  return { mgr, client, calls, reads, polls, boxStore, setups };
+}
+const SETUP = { tools: ['git'] };
+
+test('VM_READY_TIMEOUT_MS is three minutes', () => {
+  expect(VM_READY_TIMEOUT_MS).toBe(180000);
+});
+
+test('VM preset: clone on the template node, configure, resize, start, link as qemu', async () => {
+  const { mgr, calls, reads, polls, boxStore, setups } = vmHarness({ preset: { ...PRESET_VM, node: 'pve-b', diskGiB: 20 } });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01', setupOptions: SETUP });
+  await mgr._settled(job.id);
+  expect(calls.map((c) => c[0])).toEqual(['cloneQemu', 'setQemuConfig', 'resizeQemuDisk', 'startGuest']);
+  expect(calls[0]).toEqual(['cloneQemu', 'pve-a', 9000, { newid: 131, name: 'dev-01', full: 1, target: 'pve-b' }]);
+  expect(calls[1][1]).toBe('pve-b');                      // configure runs on the target node
+  expect(calls[1][2]).toBe(131);
+  expect(calls[1][3]).toMatchObject({ ciupgrade: 0, ipconfig0: 'ip=192.168.1.50/24,gw=192.168.1.1', net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=3' });
+  expect(calls[1][3].sshkeys).toBe(encodeURIComponent('ssh-ed25519 AAA you@example.com'));
+  expect(calls[2]).toEqual(['resizeQemuDisk', 'pve-b', 131, { disk: 'scsi0', size: '20G' }]);
+  expect(calls[3]).toEqual(['startGuest', 'qemu', 'pve-b', 131]);
+  // the template is read where the cluster says it is, the clone where it landed
+  expect(reads).toEqual([['clusterResources'], ['guestConfig', 'qemu', 'pve-a', 9000], ['guestConfig', 'qemu', 'pve-b', 131]]);
+  // the clone task is polled on the template's node, every later task on the target
+  expect(polls).toEqual([['pve-a', 'UPID:clone'], ['pve-b', 'UPID:resize'], ['pve-b', 'UPID:start']]);
+  expect(boxStore.added[0]).toMatchObject({ host: '192.168.1.50', proxmox: { kind: 'qemu', node: 'pve-b', vmid: 131 } });
+  expect(setups[0][0]).toBe(boxStore.added[0]);
+  expect(setups[0][1]).toEqual(SETUP);
+  expect(setups[0][2]).toEqual({ waitForSsh: true, readyTimeoutMs: 180000 });
+  expect(mgr.getProvision(job.id)).toMatchObject({ status: 'done', kind: 'qemu', templateNode: 'pve-a', node: 'pve-b' });
+  expect(mgr.listProvisions()[0].kind).toBe('qemu');
+});
+
+test('a template that moved is cloned from where it is now; no target when the preset names none', async () => {
+  const { mgr, calls, polls } = vmHarness({ preset: { ...PRESET_VM, node: null }, templateNode: 'pve-c' });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  expect(calls[0].slice(0, 3)).toEqual(['cloneQemu', 'pve-c', 9000]);
+  expect(calls[0][3]).not.toHaveProperty('target');
+  expect(calls[1][1]).toBe('pve-c');
+  expect(polls[0]).toEqual(['pve-c', 'UPID:clone']);
+  expect(mgr.getProvision(job.id)).toMatchObject({ status: 'done', node: 'pve-c', templateNode: 'pve-c' });
+});
+
+test('no resize when the preset disk equals the clone', async () => {
+  const { mgr, calls, polls } = vmHarness({ preset: { ...PRESET_VM, diskGiB: 4 } });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  expect(mgr.getProvision(job.id).status).toBe('done');
+  expect(calls.map((c) => c[0])).toEqual(['cloneQemu', 'setQemuConfig', 'startGuest']);
+  expect(polls.map((p) => p[1])).not.toContain('UPID:resize');
+});
+
+test('a config write that answers a UPID is polled; one that answers null is not', async () => {
+  const { mgr, polls } = vmHarness({ preset: { ...PRESET_VM, diskGiB: 4 }, client: { answers: { setQemuConfig: 'UPID:config' } } });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  expect(mgr.getProvision(job.id).status).toBe('done');
+  expect(polls).toEqual([['pve-a', 'UPID:clone'], ['pve-a', 'UPID:config'], ['pve-a', 'UPID:start']]);
+});
+
+test('a VM preset with startAfterCreate off is configured and linked but never started', async () => {
+  const { mgr, calls, boxStore } = vmHarness({ preset: { ...PRESET_VM, startAfterCreate: false, diskGiB: 4 } });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  expect(calls.map((c) => c[0])).toEqual(['cloneQemu', 'setQemuConfig']);
+  expect(boxStore.added[0].host).toBe('192.168.1.50');
+});
+
+test.each([
+  ['absent', [], /^template VM 9000 was not found on this cluster — nothing was provisioned$/],
+  ['a container', [{ type: 'lxc', vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve-a', template: 1 }], /^guest 9000 is not a template VM — nothing was provisioned$/],
+  ['no longer a template', [{ type: 'qemu', vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve-a' }], /^guest 9000 is not a template VM — nothing was provisioned$/],
+  ['renamed', [{ type: 'qemu', vmid: 9000, name: 'other', node: 'pve-a', template: 1 }], /^template VM 9000 is no longer named "ubuntu-2604-cloud" — nothing was provisioned$/],
+  ['on a node of an unusable name', [{ type: 'qemu', vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve a/..', template: 1 }], /^template VM 9000 was not found on this cluster — nothing was provisioned$/],
+])('template %s is refused before a job exists', async (_n, rows, msg) => {
+  const saves = [];
+  const { mgr, calls } = vmHarness({ resources: rows, save: (list) => saves.push(list) });
+  await expect(mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' })).rejects.toThrow(msg);
+  expect(mgr.listProvisions()).toHaveLength(0);
+  expect(saves.flat()).toEqual([]);
+  expect(calls).toHaveLength(0);
+});
+
+test('a template whose cluster read fails is refused with the PVE message', async () => {
+  const { mgr, client, calls } = vmHarness();
+  client.clusterResources = async () => { throw new Error('Proxmox token lacks permission (403)'); };
+  await expect(mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' }))
+    .rejects.toThrow(/^could not read template VM 9000: Proxmox token lacks permission \(403\) — nothing was provisioned$/);
+  client.clusterResources = async () => [{ type: 'qemu', vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve-a', template: 1 }];
+  client.guestConfig = async () => { throw new Error('Proxmox API error 500'); };
+  await expect(mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' }))
+    .rejects.toThrow(/^could not read template VM 9000: Proxmox API error 500 — nothing was provisioned$/);
+  expect(mgr.listProvisions()).toHaveLength(0);
+  expect(calls).toHaveLength(0);
+});
+
+test('template without a cloud-init drive, or bigger than the preset, is refused before a job exists', async () => {
+  const cases = [
+    [{ ...TEMPLATE_CONFIG, ide2: 'ISOs:iso/cloudinit.iso,media=cdrom' }, /^template VM 9000 has no cloud-init drive — nothing was provisioned$/],
+    [{ ...TEMPLATE_CONFIG, scsi0: 'ceph:base-9000-disk-0,size=32G' }, /^preset disk 20 GiB is smaller than the template's 32 GiB — nothing was provisioned$/],
+    [{ ...TEMPLATE_CONFIG, scsi0: 'ceph:base-9000-disk-0' }, /^template VM 9000 has no readable boot disk — nothing was provisioned$/],
+    [{ ...TEMPLATE_CONFIG, boot: 'order=ide2' }, /^template VM 9000 has no readable boot disk — nothing was provisioned$/],
+  ];
+  for (const [templateConfig, msg] of cases) {
+    const { mgr, calls } = vmHarness({ client: { templateConfig } });
+    await expect(mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' })).rejects.toThrow(msg);
+    expect(mgr.listProvisions()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  }
+});
+
+test('a template exactly the preset size is accepted', async () => {
+  const { mgr } = vmHarness({ preset: { ...PRESET_VM, diskGiB: 4 } });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  expect(mgr.getProvision(job.id).status).toBe('done');
+});
+
+const PRESET_VM_DHCP = { ...PRESET_VM, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'dhcp', cidr: null, gateway: null } };
+
+test('dhcp VM: address from the guest agent by the clone MAC; unusable answer means needsHost', async () => {
+  const found = vmHarness({ preset: PRESET_VM_DHCP, client: { answers: { qemuAgentInterfaces: AGENT_FIXTURE } } });
+  const j1 = await found.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await found.mgr._settled(j1.id);
+  expect(found.calls[1][3].ipconfig0).toBe('ip=dhcp');
+  expect(found.calls.find((c) => c[0] === 'qemuAgentInterfaces')).toEqual(['qemuAgentInterfaces', 'pve-a', 131]);
+  expect(found.boxStore.added[0]).toMatchObject({ host: '192.168.1.77', proxmox: { kind: 'qemu', vmid: 131 } });
+  expect(found.mgr.getProvision(j1.id)).toMatchObject({ status: 'done', needsHost: false });
+
+  for (const answer of [null, () => { throw new Error('QEMU guest agent is not running'); }, agentAnswer('1.2.3.4; rm')]) {
+    const lost = vmHarness({ preset: PRESET_VM_DHCP, leaseTimeoutMs: 0, client: { answers: { qemuAgentInterfaces: answer } } });
+    const j2 = await lost.mgr.createProvision({ presetId: 'v1', hostname: 'dev-02' });
+    await lost.mgr._settled(j2.id);
+    expect(lost.mgr.getProvision(j2.id)).toMatchObject({ status: 'done', needsHost: true, boxId: null });
+    expect(lost.boxStore.added).toHaveLength(0);
+    expect(lost.setups).toHaveLength(0);
+  }
+});
+
+test('a failing configure releases the NetBox reservation and names the VM in the log', async () => {
+  const { calls: netboxCalls, client: netbox } = fakeNetbox();
+  const preset = { ...PRESET_VM, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static', cidr: null, gateway: null } };
+  const { mgr, client, calls } = vmHarness({
+    preset, netboxStore: nbStore, makeNetboxClient: () => netbox,
+    client: { answers: { setQemuConfig: () => { throw new Error('VM is locked (clone)'); } } },
+  });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  const done = mgr.getProvision(job.id);
+  expect(done.status).toBe('error');
+  expect(done.error).toBe('VM is locked (clone)');
+  expect(calls[1][3].ipconfig0).toBe('ip=192.168.30.50/24,gw=192.168.30.1'); // the allocation reached the config
+  expect(netboxCalls.at(-1)).toEqual(['release', 99]);
+  expect(done.netboxIpId).toBeNull();
+  expect(done.log).toContain('# VM vmid 131 may exist on node pve-a');
+  expect(done.log).toContain('released NetBox ip 99');
+  // Tmuxifier never destroys what it could not finish building.
+  expect(client.destroyGuest).toBeUndefined();
+  expect(calls.map((c) => c[0])).toEqual(['cloneQemu', 'setQemuConfig']);
+});
+
+test('a VM job that fails before the clone was asked for names no VM', async () => {
+  const { mgr } = vmHarness({ client: { answers: { cloneQemu: () => { throw new Error('storage full'); } } } });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  const done = mgr.getProvision(job.id);
+  expect(done).toMatchObject({ status: 'error', error: 'storage full' });
+  expect(done.log).not.toContain('may exist');
+});
+
+test('a clone without a net0 fails the job in configure', async () => {
+  const { mgr, calls } = vmHarness({ client: { cloneConfig: { ...CLONE_CONFIG, net0: undefined } } });
+  const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(job.id);
+  const done = mgr.getProvision(job.id);
+  expect(done).toMatchObject({ status: 'error', error: 'cloned VM has no net0', phase: 'configure' });
+  expect(calls.map((c) => c[0])).toEqual(['cloneQemu']);
+  expect(done.log).toContain('# VM vmid 131 may exist on node pve-a');
+});
+
+test('a VM job found in configure after a restart is interrupted and its reservation released', async () => {
+  const released = [];
+  const netbox = { releaseIp: async (id) => { released.push(id); } };
+  const rows = [{ id: 'j1', kind: 'qemu', status: 'running', phase: 'configure', netboxIpId: 77, boxId: null, vmid: 131, node: 'pve-a', templateNode: 'pve-a', log: '', createdAt: 'now' }];
+  const { mgr } = vmHarness({ load: () => rows, netboxStore: nbStore, makeNetboxClient: () => netbox });
+  await mgr._reconciled();
+  expect(released).toEqual([77]);
+  const j = mgr.getProvision('j1');
+  expect(j.status).toBe('interrupted');
+  expect(j.netboxIpId).toBeNull();
+});
+
+test('a container preset still never clones', async () => {
+  const { mgr, calls, reads, boxStore, setups } = vmHarness({ preset: PRESET_STATIC });
+  const job = await mgr.createProvision({ presetId: 'p2', hostname: 'dev-01', setupOptions: SETUP });
+  await mgr._settled(job.id);
+  expect(calls.map((c) => c[0])).toEqual(['createLxc', 'startGuest']);
+  expect(calls[1]).toEqual(['startGuest', 'lxc', 'pve', 131]);
+  expect(reads).toEqual([]); // no template lookup for a container
+  expect(boxStore.added[0].proxmox).toMatchObject({ kind: 'lxc', node: 'pve' });
+  expect(setups[0][2]).toEqual({ waitForSsh: true });
+  const done = mgr.getProvision(job.id);
+  expect(done).toMatchObject({ status: 'done', kind: 'lxc' });
+  expect(done).not.toHaveProperty('templateNode');
+});
+
+test('a persisted job from before VM support lists as a container job', () => {
+  const { mgr } = vmHarness({ load: () => [{ id: 'old', status: 'done', phase: 'done', createdAt: '2026-06-25T00:00:00Z' }] });
+  expect(mgr.listProvisions()[0].kind).toBe('lxc');
+});
+
+// Address check (spec: "A static address is checked against what the VM actually took").
+// The clone config in these four carries `agent: 'enabled=1'` unless the test says otherwise.
+const AGENT_CLONE = { ...CLONE_CONFIG, agent: 'enabled=1' };
+const WARNING = '# WARNING: the VM came up on 192.168.1.60, not the assigned 192.168.1.50. Its template did not apply the cloud-init network config; see "Preparing a VM template" in the Proxmox guide.';
+
+test('static VM that came up on another address: one warning line, job still done, box at the assigned address', async () => {
+  const { mgr, calls, boxStore } = vmHarness({ client: { cloneConfig: AGENT_CLONE, answers: { qemuAgentInterfaces: agentAnswer('192.168.1.60') } } });
+  const created = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(created.id);
+  const job = mgr.getProvision(created.id);
+  expect(job.status).toBe('done');
+  expect(boxStore.added[0].host).toBe('192.168.1.50');
+  expect(job.log).toContain(`${WARNING}\n`);
+  expect(job.log.split('WARNING')).toHaveLength(2); // exactly one line
+  expect(calls.filter((c) => c[0] === 'qemuAgentInterfaces')).toEqual([['qemuAgentInterfaces', 'pve-a', 131]]); // stops at the first answer
+});
+
+test('static VM on its assigned address: no warning', async () => {
+  const { mgr, calls, boxStore } = vmHarness({ client: { cloneConfig: AGENT_CLONE, answers: { qemuAgentInterfaces: agentAnswer('192.168.1.50') } } });
+  const created = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(created.id);
+  const job = mgr.getProvision(created.id);
+  expect(job.status).toBe('done');
+  expect(calls.some((c) => c[0] === 'qemuAgentInterfaces')).toBe(true);
+  expect(job.log).not.toContain('WARNING');
+  expect(boxStore.added[0].host).toBe('192.168.1.50');
+});
+
+test('no agent in the clone config: the agent is never asked', async () => {
+  const { mgr, calls } = vmHarness({ client: { answers: { qemuAgentInterfaces: agentAnswer('192.168.1.60') } } });
+  const created = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await mgr._settled(created.id);
+  const job = mgr.getProvision(created.id);
+  expect(job.status).toBe('done');
+  expect(calls.some((c) => c[0] === 'qemuAgentInterfaces')).toBe(false);
+  expect(job.log).not.toContain('WARNING');
+  // nor is it asked about a VM that was never started
+  const stopped = vmHarness({ preset: { ...PRESET_VM, startAfterCreate: false }, client: { cloneConfig: AGENT_CLONE, answers: { qemuAgentInterfaces: agentAnswer('192.168.1.60') } } });
+  await stopped.mgr._settled((await stopped.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' })).id);
+  expect(stopped.calls.some((c) => c[0] === 'qemuAgentInterfaces')).toBe(false);
+});
+
+test('an agent that never answers: no warning, job done once agentCheckMs has passed', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const start = Date.now();
+    const { mgr, calls, boxStore } = vmHarness({
+      agentCheckMs: 30, pollMs: 10, sleep: async (ms) => { vi.setSystemTime(Date.now() + ms); },
+      client: { cloneConfig: AGENT_CLONE, answers: { qemuAgentInterfaces: () => { throw new Error('QEMU guest agent is not running'); } } },
+    });
+    const created = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+    await mgr._settled(created.id);
+    const job = mgr.getProvision(created.id);
+    expect(job.status).toBe('done');
+    expect(job.log).not.toContain('WARNING');
+    expect(boxStore.added[0].host).toBe('192.168.1.50');
+    const asked = calls.filter((c) => c[0] === 'qemuAgentInterfaces').length;
+    expect(asked).toBeGreaterThan(1);     // it kept asking ...
+    expect(asked).toBeLessThanOrEqual(5); // ... and gave up once agentCheckMs had passed
+    expect(Date.now() - start).toBeGreaterThanOrEqual(30);
+  } finally {
+    vi.useRealTimers();
+  }
 });
