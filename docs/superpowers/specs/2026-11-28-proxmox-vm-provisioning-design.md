@@ -169,6 +169,13 @@ Details that are decided:
   timeout, takes the interface whose hardware address equals the clone's `net0` MAC, and
   uses its first IPv4 address. The value is cluster output: it must pass `isIp` before it
   is used. No answer in time means `needsHost: true`, exactly as a container with no lease.
+- **A static address is checked against what the VM actually took** (added 2026-11-28 after the
+  live check, with the operator's agreement; see the facts document). For a `static` or
+  `auto-static` VM that was started and whose own config has the guest agent enabled, the job
+  asks the agent, for at most 30 seconds, for the IPv4 address of the NIC with the clone's MAC.
+  If it answers with a different address, the job log gets one line saying so and pointing at the
+  template. It only informs: the job never fails on it, the box is still linked at the assigned
+  address, and no answer in time is not an error. Without the agent the check is skipped.
 - **Failure handling is the container rule.** A failed job releases its NetBox reservation
   and reports the error; a half-built VM may remain, and the job log names its vmid and
   node. Tmuxifier does not destroy what it could not finish building.

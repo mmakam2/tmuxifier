@@ -405,10 +405,22 @@ test('a VM job found in configure after a restart is interrupted and its reserva
   // await mgr._reconciled(); expect releaseIp called with 77; job.status 'interrupted'
 });
 test('a container preset still never clones', async () => { /* existing PRESET_STATIC with vmClient → calls has no cloneQemu */ });
+
+// Address check (spec: "A static address is checked against what the VM actually took").
+// The clone config in these four carries `agent: 'enabled=1'` unless the test says otherwise.
+test('static VM that came up on another address: one warning line, job still done, box at the assigned address', async () => {
+  // agent answers 192.168.1.60 for the clone MAC; assigned 192.168.1.50
+  expect(job.status).toBe('done');
+  expect(boxStore.added[0].host).toBe('192.168.1.50');
+  expect(job.log).toContain('# WARNING: the VM came up on 192.168.1.60, not the assigned 192.168.1.50. Its template did not apply the cloud-init network config; see "Preparing a VM template" in the Proxmox guide.');
+});
+test('static VM on its assigned address: no warning', async () => { /* agent answers 192.168.1.50 → log has no "WARNING" */ });
+test('no agent in the clone config: the agent is never asked', async () => { /* clone config without `agent` → calls has no qemuAgentInterfaces */ });
+test('an agent that never answers: no warning, job done once agentCheckMs has passed', async () => { /* qemuAgentInterfaces rejects; agentCheckMs: 30, sleep advances a fake clock */ });
 ```
 
 - [ ] **Step 2: Run** `npx vitest run test/proxmoxProvision.test.js` — the new tests FAIL, the existing ones PASS.
-- [ ] **Step 3: Implement.** In `createProvision`, after the existing checks and `makeClient(host)`, a VM preset runs `resolveTemplate(client, preset)` → `{ node, bootDisk }`; the job's `node` is `preset.node || node` (never `host.defaultNode` for a VM). In `run`, `allocate` and `allocate-ip` are shared; `create` branches on `j.kind`; the task of the clone is polled on `templateNode`, every later call uses `j.node`. `configure`: read the clone's config (a missing string `net0` throws `cloned VM has no net0`), one `setQemuConfig`, then `resizeQemuDisk` only when `preset.diskGiB` exceeds the clone's boot disk; a `UPID:` string returned by either is polled. `discover` for dhcp polls `qemuAgentInterfaces(...).catch(() => null)` until `leaseTimeoutMs`. The `catch` appends `# VM vmid <id> may exist on node <node>` for a VM job that got past `create`. Container code paths are untouched apart from the branch.
+- [ ] **Step 3: Implement.** In `createProvision`, after the existing checks and `makeClient(host)`, a VM preset runs `resolveTemplate(client, preset)` → `{ node, bootDisk }`; the job's `node` is `preset.node || node` (never `host.defaultNode` for a VM). In `run`, `allocate` and `allocate-ip` are shared; `create` branches on `j.kind`; the task of the clone is polled on `templateNode`, every later call uses `j.node`. `configure`: read the clone's config (a missing string `net0` throws `cloned VM has no net0`), one `setQemuConfig`, then `resizeQemuDisk` only when `preset.diskGiB` exceeds the clone's boot disk; a `UPID:` string returned by either is polled. `discover` for dhcp polls `qemuAgentInterfaces(...).catch(() => null)` until `leaseTimeoutMs`. For `static`/`auto-static`, when the VM was started and `qemuAgentEnabled(cloneConfig)` is true, `discover` polls the same way for at most `agentCheckMs` (a new `createProvisionManager` option, default `30000`), stops at the first usable answer from `agentIpv4ForMac`, and appends the warning line (exact text in the test) only when that answer differs from the assigned address; it never changes `boxHost` and never throws. The `catch` appends `# VM vmid <id> may exist on node <node>` for a VM job that got past `create`. Container code paths are untouched apart from the branch.
 - [ ] **Step 4: Run** the same command — PASS.
 - [ ] **Step 5: Commit** `feat(proxmox): provision a VM by cloning a template`.
 
