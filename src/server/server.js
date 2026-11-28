@@ -16,7 +16,7 @@ import { provisionKey, terminalKey, localKey, LOCAL_GROUP, TERM_RELEASE_CODE } f
 import { upsertConfigFile } from './configFile.js';
 import { readJsonSync, writeJsonSync } from './jsonFile.js';
 import { parseEndpoint, assertProxmoxLinkInput } from './proxmoxValidate.js';
-import { parseNet0, describeNet0 } from './proxmoxParams.js';
+import { parseNet0, describeNet0, cleanGuestName, qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled } from './proxmoxParams.js';
 import { assertSettingsInput as assertNetboxSettings } from './netboxValidate.js';
 import { testNetbox, createNetboxClient, netboxSummary } from './netboxApi.js';
 import { createPiholeClient } from './piholeApi.js';
@@ -159,6 +159,27 @@ function agentPaneOf(sample, wanted, onlySession = null) {
     return { status: 400, error: 'session name must be letters, digits, _ or -' };
   }
   return { entry };
+}
+
+// The template VMs of a cluster, as the preset form may offer them. The rule is
+// the provision job's own (proxmoxProvision.js `resolveTemplate`), so the form
+// never lists a template that provisioning then refuses: a qemu row with
+// `template` exactly 1, a vmid PVE could have issued, a name that passes
+// `cleanGuestName` and a node that could be a node name. Rows are cluster
+// output: one failing any test is dropped, never repaired, and only the three
+// allowlisted fields leave. Ascending by vmid.
+const PVE_NODE_RE = /^[A-Za-z0-9_.-]+$/;
+const VM_TEMPLATE_VMID_ROUTE_RE = /^\d{3,9}$/;
+function vmTemplatesOf(rows) {
+  const out = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || typeof r !== 'object' || r.type !== 'qemu' || r.template !== 1) continue;
+    if (!Number.isInteger(r.vmid) || r.vmid < 100 || r.vmid > 999999999) continue;
+    if (cleanGuestName(r.name) === null) continue;
+    if (typeof r.node !== 'string' || !PVE_NODE_RE.test(r.node)) continue;
+    out.push({ vmid: r.vmid, name: r.name, node: r.node });
+  }
+  return out.sort((a, b) => a.vmid - b.vmid);
 }
 
 export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, log = (msg) => console.error(msg) }) {
@@ -1716,8 +1737,40 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     callHost(reply, req.params.id, async (c) => {
       const list = await c.storages(req.params.node);
       const group = (kind) => list.filter((s) => String(s.content || '').split(',').includes(kind));
-      return { rootdir: group('rootdir'), vztmpl: group('vztmpl') };
+      return { rootdir: group('rootdir'), vztmpl: group('vztmpl'), images: group('images') };
     }));
+  // The preset form's VM template picker. Browser session only: both routes are
+  // deliberately absent from DEVICE_ALLOWED_ROUTES (the device token's 403).
+  app.get('/api/proxmox/hosts/:id/vm-templates', { preHandler: requireAuth }, async (req, reply) =>
+    callHost(reply, req.params.id, async (c) => vmTemplatesOf(await c.clusterResources())));
+  app.get('/api/proxmox/hosts/:id/vm-templates/:vmid', { preHandler: requireAuth }, async (req, reply) => {
+    // The vmid becomes a URL path segment in the client: check it before PVE is
+    // asked anything, then hand the client the number it requires.
+    const raw = req.params.vmid;
+    const vmid = VM_TEMPLATE_VMID_ROUTE_RE.test(raw) ? Number(raw) : NaN;
+    if (!Number.isInteger(vmid) || vmid < 100 || vmid > 999999999) {
+      return reply.code(400).send({ error: 'vmid must be a number between 100 and 999999999' });
+    }
+    return callHost(reply, req.params.id, async (c) => {
+      const template = vmTemplatesOf(await c.clusterResources()).find((t) => t.vmid === vmid);
+      if (!template) return reply.code(404).send({ error: 'no such template VM' });
+      const config = await c.guestConfig('qemu', template.node, vmid);
+      const disk = qemuBootDisk(config);
+      let bootDisk = null;
+      if (disk) {
+        const rows = await c.storages(template.node);
+        const row = (Array.isArray(rows) ? rows : []).find((s) => s && typeof s === 'object' && s.storage === disk.storage);
+        bootDisk = { ...disk, shared: !!row?.shared };
+      }
+      return {
+        ...template,
+        cpu: qemuCpuType(config),
+        cloudInit: qemuHasCloudInit(config),
+        agent: qemuAgentEnabled(config),
+        bootDisk,
+      };
+    });
+  });
   app.get('/api/proxmox/hosts/:id/nodes/:node/templates', { preHandler: requireAuth }, async (req, reply) => {
     // Without this, a missing param builds /storage/undefined/content upstream
     // and surfaces as a confusing PVE 502 instead of a clear client error.

@@ -1078,7 +1078,11 @@ test('hosts: list is redacted, add verifies the token, browse works, token never
   expect(add.payload).not.toContain('sek');
 
   const storage = await app.inject({ method: 'GET', url: '/api/proxmox/hosts/H1/nodes/pve/storage', headers });
-  expect(storage.json()).toEqual({ rootdir: [{ storage: 'local-lvm', content: 'rootdir,images' }], vztmpl: [{ storage: 'local', content: 'vztmpl,iso' }] });
+  expect(storage.json()).toEqual({
+    rootdir: [{ storage: 'local-lvm', content: 'rootdir,images' }],
+    vztmpl: [{ storage: 'local', content: 'vztmpl,iso' }],
+    images: [{ storage: 'local-lvm', content: 'rootdir,images' }],
+  });
   expect((await app.inject({ method: 'GET', url: '/api/proxmox/hosts/NOPE/nodes', headers })).statusCode).toBe(404);
 });
 
