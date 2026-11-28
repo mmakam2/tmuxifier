@@ -75,16 +75,23 @@ export function assertKeyInput(spec) {
   if (!PUBKEY.test(pk)) throw new Error('not a valid public key');
 }
 
-export function assertPresetInput(spec, { hostIds = [] } = {}) {
+// The first two things any preset must have.
+function assertPresetNameAndHost(spec, hostIds) {
   if (!nonEmpty(spec.name)) throw new Error('preset name is required');
   if (!hostIds.includes(spec.hostId)) throw new Error('preset host is unknown');
-  if (!SAFE_ID.test(String(spec.template || ''))) throw new Error('invalid template');
-  if (!SAFE_ID.test(String(spec.storage || ''))) throw new Error('invalid storage');
+}
+
+function assertGuestSizing(spec) {
   if (!intInRange(spec.diskGiB, 1, 8192)) throw new Error('disk must be 1..8192 GiB');
   if (!intInRange(spec.cores, 1, 512)) throw new Error('cores must be 1..512');
   if (!intInRange(spec.memoryMiB, 16, 1048576)) throw new Error('memory must be >= 16 MiB');
-  if (!intInRange(spec.swapMiB, 0, 1048576)) throw new Error('swap must be >= 0 MiB');
-  const net = spec.net || {};
+}
+
+// The network block of both kinds. A preset's bridge and vlan are interpolated
+// into a PVE property string (a container's `net0`, a VM's `net0`), so this is the
+// one place that makes that safe: SAFE_ID has no comma, and a vlan is an integer.
+function assertPresetNet(specNet) {
+  const net = specNet || {};
   if (!SAFE_ID.test(String(net.bridge || ''))) throw new Error('invalid bridge');
   if (net.vlan != null && !intInRange(net.vlan, 1, 4094)) throw new Error('vlan must be 1..4094');
   if (!['dhcp', 'static', 'auto-static'].includes(net.ipMode)) throw new Error('ipMode must be dhcp, static, or auto-static');
@@ -97,6 +104,16 @@ export function assertPresetInput(spec, { hostIds = [] } = {}) {
     // a legacy stored gateway is tolerated on input and normalized away.
     if (!intInRange(net.vlan, 1, 4094)) throw new Error('auto-static requires a vlan (1..4094) to find the NetBox prefix');
   }
+}
+
+// What only a container preset has: a template volume, swap, additional disks
+// and LXC features.
+function assertContainerPreset(spec) {
+  if (!SAFE_ID.test(String(spec.template || ''))) throw new Error('invalid template');
+  if (!SAFE_ID.test(String(spec.storage || ''))) throw new Error('invalid storage');
+  assertGuestSizing(spec);
+  if (!intInRange(spec.swapMiB, 0, 1048576)) throw new Error('swap must be >= 0 MiB');
+  assertPresetNet(spec.net);
   // Keys are no longer preset-scoped: provisioning injects the host default key + all stored keys.
   if (spec.mounts != null) {
     if (!Array.isArray(spec.mounts)) throw new Error('mounts must be an array');
@@ -118,6 +135,35 @@ export function assertPresetInput(spec, { hostIds = [] } = {}) {
       if (!FEATURE_KEYS.has(key)) throw new Error(`unknown container feature: ${JSON.stringify(key)}`);
     }
   }
+}
+
+// A VM is cloned from a template, so it names that template (by vmid, and by name
+// so a renumbered or swapped template is noticed) and has no template volume, no
+// swap, no additional disks and no LXC features. The last two are refused, not
+// dropped: a VM preset that still lists a data disk would otherwise save and then
+// provision without it. (swapMiB and unprivileged are not refused, since a form
+// that switched kind may still carry them; the store drops them.) A null storage
+// means the template's own.
+function assertVmPreset(spec) {
+  if (!intInRange(spec.templateVmid, 100, 999999999)) throw new Error('template vmid must be 100..999999999');
+  if (!isGuestName(spec.templateName)) throw new Error('invalid template name');
+  const storage = spec.storage;
+  if (storage != null && storage !== '' && !(typeof storage === 'string' && SAFE_ID.test(storage))) {
+    throw new Error('invalid storage');
+  }
+  assertGuestSizing(spec);
+  assertPresetNet(spec.net);
+  if (spec.mounts != null && !(Array.isArray(spec.mounts) && spec.mounts.length === 0)) {
+    throw new Error('a VM preset cannot have additional disks');
+  }
+  const f = spec.features;
+  if (f != null && !(typeof f === 'object' && !Array.isArray(f) && Object.keys(f).length === 0)) {
+    throw new Error('a VM preset cannot have container features');
+  }
+}
+
+// dns, node and boxDefaults: the same for both kinds.
+function assertPresetPlacement(spec) {
   if (spec.dns != null) {
     if (typeof spec.dns !== 'object' || Array.isArray(spec.dns)) throw new Error('dns must be an object');
     const ns = spec.dns.nameserver;
@@ -159,6 +205,19 @@ export function assertPresetInput(spec, { hostIds = [] } = {}) {
       }
     }
   }
+}
+
+// A preset describes a container (`lxc`, which is also what no kind means: every
+// preset written before VM support is one) or a VM (`qemu`). Validated, never
+// rewritten: any other kind is refused. The container order of checks is the one
+// this function always had.
+export function assertPresetInput(spec, { hostIds = [] } = {}) {
+  const kind = spec.kind ?? 'lxc';
+  if (!GUEST_KINDS.includes(kind)) throw new Error(`invalid preset kind: ${JSON.stringify(spec.kind)}`);
+  assertPresetNameAndHost(spec, hostIds);
+  if (kind === 'qemu') assertVmPreset(spec);
+  else assertContainerPreset(spec);
+  assertPresetPlacement(spec);
 }
 
 export function assertRootPassword(pw) {

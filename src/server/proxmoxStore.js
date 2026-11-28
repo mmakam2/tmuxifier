@@ -1,26 +1,51 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { assertHostInput, assertKeyInput, assertPresetInput, assertRootPassword, parseEndpoint } from './proxmoxValidate.js';
+import { GUEST_KINDS, assertHostInput, assertKeyInput, assertPresetInput, assertRootPassword, parseEndpoint } from './proxmoxValidate.js';
 import { readJson, writeJson } from './jsonFile.js';
 
 const VERSION = 1;
 
+// The pieces both kinds store the same way.
+function normalizeNet(specNet) {
+  const net = specNet || {};
+  return { bridge: net.bridge, vlan: net.vlan ?? null, ipMode: net.ipMode, cidr: net.ipMode === 'auto-static' ? null : (net.cidr ?? null), gateway: net.ipMode === 'auto-static' ? null : (net.gateway ?? null) };
+}
+const normalizeDns = (spec) => ({ nameserver: spec.dns?.nameserver ?? null, searchdomain: spec.dns?.searchdomain ?? null });
+const normalizeBoxDefaults = (spec) => ({ user: spec.boxDefaults?.user || 'root', sessionName: spec.boxDefaults?.sessionName || 'web', tags: spec.boxDefaults?.tags || [] });
+
+// Each kind stores only its own fields. A container record has no `kind` key (it
+// never did; the read side fills 'lxc' in), a VM record carries `kind: 'qemu'`.
 function normalizePreset(spec, id, createdAt) {
-  const net = spec.net || {};
+  if (spec.kind === 'qemu') {
+    return {
+      id, name: spec.name.trim(), kind: 'qemu', hostId: spec.hostId, node: spec.node || null,
+      templateVmid: spec.templateVmid, templateName: spec.templateName,
+      storage: spec.storage || null, diskGiB: spec.diskGiB, cores: spec.cores, memoryMiB: spec.memoryMiB,
+      net: normalizeNet(spec.net), dns: normalizeDns(spec),
+      onboot: !!spec.onboot, startAfterCreate: spec.startAfterCreate !== false,
+      boxDefaults: normalizeBoxDefaults(spec),
+      createdAt,
+    };
+  }
   return {
     id, name: spec.name.trim(), hostId: spec.hostId, node: spec.node || null,
     template: spec.template, storage: spec.storage, diskGiB: spec.diskGiB,
     cores: spec.cores, memoryMiB: spec.memoryMiB, swapMiB: spec.swapMiB,
     unprivileged: spec.unprivileged !== false,
     features: spec.features && typeof spec.features === 'object' ? spec.features : {},
-    net: { bridge: net.bridge, vlan: net.vlan ?? null, ipMode: net.ipMode, cidr: net.ipMode === 'auto-static' ? null : (net.cidr ?? null), gateway: net.ipMode === 'auto-static' ? null : (net.gateway ?? null) },
-    dns: { nameserver: spec.dns?.nameserver ?? null, searchdomain: spec.dns?.searchdomain ?? null },
+    net: normalizeNet(spec.net),
+    dns: normalizeDns(spec),
     onboot: !!spec.onboot, startAfterCreate: spec.startAfterCreate !== false,
     mounts: Array.isArray(spec.mounts) ? spec.mounts.map((m) => ({ id: m.id, storage: m.storage, sizeGiB: m.sizeGiB, path: m.path, backup: !!m.backup })) : [],
-    boxDefaults: { user: spec.boxDefaults?.user || 'root', sessionName: spec.boxDefaults?.sessionName || 'web', tags: spec.boxDefaults?.tags || [] },
+    boxDefaults: normalizeBoxDefaults(spec),
     createdAt,
   };
 }
+
+// What a caller sees: every preset has a kind. A container's is filled in here,
+// never written, so a file written before VM support (and a container saved since)
+// reads the same.
+const withKind = (p) => ({ ...p, kind: p.kind === 'qemu' ? 'qemu' : 'lxc' });
 
 export function createProxmoxStore({ dataDir, secretBox, makeId = randomUUID, now = () => new Date().toISOString() }) {
   const file = path.join(dataDir, 'proxmox.json');
@@ -108,8 +133,11 @@ export function createProxmoxStore({ dataDir, secretBox, makeId = randomUUID, no
     },
     async setRootPassword(pw) { assertRootPassword(pw); const data = await readAll(); data.rootPassword = secretBox.seal(pw); await writeAll(data); },
     async clearRootPassword() { const data = await readAll(); delete data.rootPassword; await writeAll(data); },
-    async listPresets() { return (await readAll()).presets; },
-    async getPreset(id) { return (await readAll()).presets.find((x) => x.id === id); },
+    async listPresets() { return (await readAll()).presets.map(withKind); },
+    async getPreset(id) {
+      const p = (await readAll()).presets.find((x) => x.id === id);
+      return p && withKind(p);
+    },
     async addPreset(spec) {
       const data = await readAll();
       assertPresetInput(spec, { hostIds: data.hosts.map((h) => h.id) });
@@ -117,19 +145,26 @@ export function createProxmoxStore({ dataDir, secretBox, makeId = randomUUID, no
       const p = normalizePreset(spec, makeId(), now());
       data.presets.push(p);
       await writeAll(data);
-      return p;
+      return withKind(p);
     },
     async updatePreset(id, spec) {
       const data = await readAll();
       const index = data.presets.findIndex((x) => x.id === id);
       if (index === -1) return undefined;
+      const current = data.presets[index];
+      // Ahead of the field checks: a different kind is refused whatever else is
+      // wrong with the form. (An unknown kind is not a different kind; the
+      // validator names it.)
+      const requested = spec.kind ?? 'lxc';
+      if (GUEST_KINDS.includes(requested) && requested !== withKind(current).kind) {
+        throw new Error("a preset's type cannot be changed");
+      }
       assertPresetInput(spec, { hostIds: data.hosts.map((h) => h.id) });
       assertUniqueName(data.presets, spec.name, id);
-      const current = data.presets[index];
       const preset = normalizePreset(spec, current.id, current.createdAt);
       data.presets[index] = preset;
       await writeAll(data);
-      return preset;
+      return withKind(preset);
     },
     async removePreset(id) {
       const data = await readAll();

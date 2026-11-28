@@ -207,3 +207,86 @@ test('isGuestName accepts the PVE guest-name shape: dots allowed, 63 characters,
   expect(isGuestName(null)).toBe(false);
   expect(isGuestName(42)).toBe(false);
 });
+
+// A preset has a kind: a container (the default, and what every preset written
+// before VM support is) or a VM cloned from a template.
+const VM_PRESET = {
+  kind: 'qemu', name: 'ubuntu-vm', hostId: 'h1', node: null, templateVmid: 9000, templateName: 'ubuntu-2604-cloud',
+  storage: null, diskGiB: 20, cores: 2, memoryMiB: 2048, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static' },
+};
+const okVm = (over) => () => assertPresetInput({ ...VM_PRESET, ...over }, { hostIds: ['h1'] });
+
+test('a VM preset validates its own fields', () => {
+  expect(okVm({})).not.toThrow();
+  expect(okVm({ storage: 'ceph' })).not.toThrow();
+  expect(okVm({ storage: '' })).not.toThrow();      // an empty form field means the template's storage
+  expect(okVm({ storage: undefined })).not.toThrow();
+  expect(okVm({ templateVmid: 99 })).toThrow(/template vmid must be 100\.\.999999999/);
+  expect(okVm({ templateVmid: 1000000000 })).toThrow(/template vmid/);
+  expect(okVm({ templateVmid: 9000.5 })).toThrow(/template vmid/);
+  expect(okVm({ templateVmid: '9000' })).toThrow(/template vmid/);
+  expect(okVm({ templateVmid: undefined })).toThrow(/template vmid/);
+  expect(okVm({ templateName: 'bad name;x' })).toThrow(/invalid template name/);
+  expect(okVm({ templateName: undefined })).toThrow(/invalid template name/);
+  expect(okVm({ templateName: '' })).toThrow(/invalid template name/);
+  expect(okVm({ storage: 'a b' })).toThrow(/invalid storage/);
+  expect(okVm({ storage: ' ' })).toThrow(/invalid storage/);
+  expect(okVm({ storage: 5 })).toThrow(/invalid storage/);
+  expect(okVm({ storage: 'a,b' })).toThrow(/invalid storage/);
+  expect(okVm({ diskGiB: 0 })).toThrow(/disk/);
+  expect(okVm({ cores: 0 })).toThrow(/cores/);
+  expect(okVm({ memoryMiB: 8 })).toThrow(/memory/);
+  expect(okVm({ name: ' ' })).toThrow(/name/);
+  expect(okVm({ hostId: 'nope' })).toThrow(/host/);
+  expect(okVm({ net: { bridge: 'vmbr0', ipMode: 'auto-static' } })).toThrow(/auto-static requires a vlan/);
+});
+
+test('a VM preset ignores the container settings that are not its own', () => {
+  expect(okVm({ swapMiB: 512, unprivileged: true, template: 'local:vztmpl/x.tar.zst' })).not.toThrow();
+  expect(okVm({ swapMiB: -1 })).not.toThrow(); // not a VM setting, never read
+});
+
+test('a VM preset shares the container rules for net, dns, node and boxDefaults', () => {
+  // bridge and vlan are interpolated into a PVE property string, so these rules are the guard.
+  expect(okVm({ net: { bridge: 'vmbr0,firewall=0', vlan: 3, ipMode: 'dhcp' } })).toThrow(/bridge/);
+  expect(okVm({ net: { bridge: 'vmbr0', vlan: '3', ipMode: 'dhcp' } })).toThrow(/vlan/);
+  expect(okVm({ net: { bridge: 'vmbr0', vlan: 5000, ipMode: 'dhcp' } })).toThrow(/vlan/);
+  expect(okVm({ net: { bridge: 'vmbr0', vlan: null, ipMode: 'dhcp' } })).not.toThrow();
+  expect(okVm({ net: { bridge: 'vmbr0', ipMode: 'yolo' } })).toThrow(/ipMode must be dhcp, static, or auto-static/);
+  expect(okVm({ net: { bridge: 'vmbr0', ipMode: 'static', cidr: 'bad', gateway: '192.168.1.1' } })).toThrow(/cidr/);
+  expect(okVm({ net: { bridge: 'vmbr0', ipMode: 'static', cidr: '192.168.1.50/24', gateway: 'nope' } })).toThrow(/gateway/);
+  expect(okVm({ dns: { nameserver: 'not-an-ip' } })).toThrow(/nameserver/);
+  expect(okVm({ dns: { nameserver: '192.168.1.1', searchdomain: 'lan.example.com' } })).not.toThrow();
+  expect(okVm({ node: 'pve 1' })).toThrow(/node/);
+  expect(okVm({ node: 'pve1' })).not.toThrow();
+  expect(okVm({ boxDefaults: { user: '-oProxyCommand=x' } })).toThrow(/user/);
+  expect(okVm({ boxDefaults: { tags: 'Prod' } })).toThrow(/tags/);
+});
+
+test('a VM preset refuses container-only settings instead of dropping them', () => {
+  expect(okVm({ mounts: [{ id: 'mp0', storage: 'local', sizeGiB: 8, path: '/data' }] })).toThrow(/a VM preset cannot have additional disks/);
+  expect(okVm({ mounts: 'mp0' })).toThrow(/a VM preset cannot have additional disks/);
+  expect(okVm({ features: { nesting: true } })).toThrow(/a VM preset cannot have container features/);
+  expect(okVm({ features: 'nesting' })).toThrow(/a VM preset cannot have container features/);
+  expect(okVm({ mounts: [], features: {} })).not.toThrow();
+  expect(okVm({ mounts: null, features: null })).not.toThrow();
+});
+
+test('an unknown kind is refused; no kind is a container preset', () => {
+  const ctx = { hostIds: ['h1'] };
+  expect(okVm({ kind: 'docker' })).toThrow(/invalid preset kind: "docker"/);
+  expect(okVm({ kind: '' })).toThrow(/invalid preset kind: ""/);
+  expect(okVm({ kind: 7 })).toThrow(/invalid preset kind: 7/);
+  expect(() => assertPresetInput({ ...PRESET, kind: 'docker' }, ctx)).toThrow(/invalid preset kind/);
+  expect(() => assertPresetInput({ ...PRESET }, ctx)).not.toThrow();                // no kind
+  expect(() => assertPresetInput({ ...PRESET, kind: 'lxc' }, ctx)).not.toThrow();    // what a read hands back
+  expect(() => assertPresetInput({ ...PRESET, kind: null }, ctx)).not.toThrow();
+});
+
+test('a container preset keeps its own rules whatever the kind field says', () => {
+  const ctx = { hostIds: ['h1'] };
+  const lxc = { ...PRESET, kind: 'lxc' };
+  expect(() => assertPresetInput({ ...lxc, template: 'a b' }, ctx)).toThrow(/invalid template/);
+  expect(() => assertPresetInput({ ...lxc, storage: null }, ctx)).toThrow(/invalid storage/);
+  expect(() => assertPresetInput({ ...lxc, swapMiB: -1 }, ctx)).toThrow(/swap/);
+});

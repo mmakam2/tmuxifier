@@ -183,3 +183,98 @@ test('an auto-static preset persists with cidr forced null', async () => {
   expect(p.net.cidr).toBeNull();     // allocated at provision time; never stored
   expect(p.net.gateway).toBeNull();  // inferred from the NetBox prefix; never stored
 });
+
+const vmSpec = (hostId, overrides = {}) => ({
+  kind: 'qemu', name: 'ubuntu-vm', hostId, node: null, templateVmid: 9000, templateName: 'ubuntu-2604-cloud',
+  storage: null, diskGiB: 20, cores: 2, memoryMiB: 2048,
+  net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static' },
+  ...overrides,
+});
+const readPresetsFile = async () => JSON.parse(await fs.readFile(path.join(dir, 'proxmox.json'), 'utf8')).presets;
+
+test('a VM preset stores only its own fields and reads back with its kind', async () => {
+  const store = make();
+  const h = await store.addHost(HOST);
+  const p = await store.addPreset({ ...vmSpec(h.id), swapMiB: 512, unprivileged: true });
+  expect(p).toMatchObject({ kind: 'qemu', templateVmid: 9000, templateName: 'ubuntu-2604-cloud', storage: null });
+  for (const k of ['template', 'swapMiB', 'unprivileged', 'features', 'mounts']) expect(p).not.toHaveProperty(k);
+  expect(Object.keys(p).sort()).toEqual([
+    'boxDefaults', 'cores', 'createdAt', 'diskGiB', 'dns', 'hostId', 'id', 'kind', 'memoryMiB', 'name', 'net', 'node',
+    'onboot', 'startAfterCreate', 'storage', 'templateName', 'templateVmid',
+  ]);
+  expect(p).toMatchObject({
+    node: null, diskGiB: 20, cores: 2, memoryMiB: 2048, onboot: false, startAfterCreate: true,
+    net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static', cidr: null, gateway: null },
+    dns: { nameserver: null, searchdomain: null },
+    boxDefaults: { user: 'root', sessionName: 'web', tags: [] },
+  });
+  expect(await store.getPreset(p.id)).toEqual(p);
+  expect(await store.listPresets()).toEqual([p]);
+  expect((await readPresetsFile())[0]).toEqual(p); // a VM record carries its kind on disk
+});
+
+test('a VM preset keeps its storage id, and an empty storage is the template storage', async () => {
+  const store = make();
+  const h = await store.addHost(HOST);
+  expect((await store.addPreset(vmSpec(h.id, { name: 'on-ceph', storage: 'ceph' }))).storage).toBe('ceph');
+  expect((await store.addPreset(vmSpec(h.id, { name: 'on-template', storage: '' }))).storage).toBeNull();
+  expect((await store.addPreset(vmSpec(h.id, { name: 'omitted', storage: undefined }))).storage).toBeNull();
+});
+
+test('a VM preset with bad input is refused and nothing is written', async () => {
+  const store = make();
+  const h = await store.addHost(HOST);
+  await expect(store.addPreset(vmSpec(h.id, { templateVmid: 99 }))).rejects.toThrow(/template vmid/);
+  await expect(store.addPreset(vmSpec(h.id, { features: { nesting: true } }))).rejects.toThrow(/container features/);
+  await expect(store.addPreset(vmSpec(h.id, { kind: 'docker' }))).rejects.toThrow(/invalid preset kind/);
+  expect(await store.listPresets()).toEqual([]);
+});
+
+test('a container preset reads as kind lxc and its file gains no kind', async () => {
+  const store = make();
+  const h = await store.addHost(HOST);
+  const p = await store.addPreset(presetSpec(h.id));
+  expect(p.kind).toBe('lxc');
+  expect((await store.getPreset(p.id)).kind).toBe('lxc');
+  expect((await store.listPresets())[0].kind).toBe('lxc');
+  expect((await readPresetsFile())[0]).not.toHaveProperty('kind');
+  // A client that echoes back what it read (kind: 'lxc') still writes no kind.
+  const updated = await store.updatePreset(p.id, { ...presetSpec(h.id), kind: 'lxc', cores: 4 });
+  expect(updated).toMatchObject({ kind: 'lxc', cores: 4 });
+  expect((await readPresetsFile())[0]).not.toHaveProperty('kind');
+});
+
+test('a VM preset updates in place, keeping its id and createdAt', async () => {
+  let nextId = 0;
+  const store = createProxmoxStore({
+    dataDir: dir, secretBox, makeId: () => `id-${++nextId}`, now: () => '2026-07-10T12:00:00.000Z',
+  });
+  const host = await store.addHost(HOST);
+  const original = await store.addPreset(vmSpec(host.id));
+  const updated = await store.updatePreset(original.id, vmSpec(host.id, { name: 'renamed', cores: 4, storage: 'ceph', templateVmid: 9001 }));
+  expect(updated).toMatchObject({ id: original.id, createdAt: '2026-07-10T12:00:00.000Z', kind: 'qemu', name: 'renamed', cores: 4, storage: 'ceph', templateVmid: 9001 });
+  expect(await store.getPreset(original.id)).toEqual(updated);
+  await expect(store.updatePreset(original.id, vmSpec(host.id, { cores: 0 }))).rejects.toThrow(/cores/);
+  expect(await store.getPreset(original.id)).toEqual(updated);
+});
+
+test("a preset's kind cannot be changed", async () => {
+  const store = make();
+  const host = await store.addHost(HOST);
+  const lxc = await store.addPreset(presetSpec(host.id));
+  const vm = await store.addPreset(vmSpec(host.id));
+  await expect(store.updatePreset(lxc.id, vmSpec(host.id, { name: 'dev' }))).rejects.toThrow("a preset's type cannot be changed");
+  await expect(store.updatePreset(vm.id, presetSpec(host.id, { name: 'ubuntu-vm' }))).rejects.toThrow("a preset's type cannot be changed");
+  await expect(store.updatePreset(vm.id, presetSpec(host.id, { name: 'ubuntu-vm', kind: 'lxc' }))).rejects.toThrow("a preset's type cannot be changed");
+  // A garbage kind is named as such, not mistaken for a change of type.
+  await expect(store.updatePreset(lxc.id, presetSpec(host.id, { kind: 'docker' }))).rejects.toThrow(/invalid preset kind/);
+  expect(await store.getPreset(lxc.id)).toEqual(lxc);
+  expect(await store.getPreset(vm.id)).toEqual(vm);
+});
+
+test('container and VM presets share one namespace of names', async () => {
+  const store = make();
+  const host = await store.addHost(HOST);
+  await store.addPreset(presetSpec(host.id, { name: 'shared' }));
+  await expect(store.addPreset(vmSpec(host.id, { name: 'Shared' }))).rejects.toThrow(/name already exists/);
+});
