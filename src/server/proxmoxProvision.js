@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import {
   buildCreateParams, qemuBootDisk, qemuHasCloudInit, qemuAgentEnabled,
-  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, macOfNet0,
+  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, macOfNet0, parseNet0,
 } from './proxmoxParams.js';
 import { assertProvisionInput, isCidr, GUEST_KINDS } from './proxmoxValidate.js';
 import { createNetboxClient } from './netboxApi.js';
@@ -27,6 +27,12 @@ const NOTHING = ' — nothing was provisioned';
 // A PVE call that answers a task id runs in the background and must be polled;
 // one that answers anything else (a synchronous config write answers null) is done.
 const isUpid = (value) => typeof value === 'string' && value.startsWith('UPID:');
+
+function templateNet0Readable(config) {
+  const net0 = config && typeof config === 'object' && Object.hasOwn(config, 'net0') ? config.net0 : null;
+  if (typeof net0 !== 'string') return false;
+  try { parseNet0(net0); return true; } catch { return false; }
+}
 
 export function createProvisionManager({
   proxmoxStore, boxStore, makeClient, load, save, defaultPublicKey = () => null,
@@ -163,6 +169,9 @@ export function createProvisionManager({
     if (row.name !== preset.templateName) throw new Error(`template VM ${vmid} is no longer named "${preset.templateName}"${NOTHING}`);
     const config = await read(() => client.guestConfig('qemu', row.node, vmid));
     if (!qemuHasCloudInit(config)) throw new Error(`template VM ${vmid} has no cloud-init drive${NOTHING}`);
+    // A clone copies the template's net0 (with a new MAC), so a template whose
+    // net0 is missing or unreadable could only ever fail the job after a full clone.
+    if (!templateNet0Readable(config)) throw new Error(`template VM ${vmid} has no network device${NOTHING}`);
     const bootDisk = qemuBootDisk(config);
     if (!bootDisk) throw new Error(`template VM ${vmid} has no readable boot disk${NOTHING}`);
     return { node: row.node, bootDisk };

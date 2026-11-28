@@ -814,6 +814,19 @@ test('template without a cloud-init drive, or bigger than the preset, is refused
   }
 });
 
+test('a template with no usable network device is refused before a job exists', async () => {
+  const { net0: _dropped, ...noNet0 } = TEMPLATE_CONFIG;
+  for (const templateConfig of [noNet0, { ...TEMPLATE_CONFIG, net0: 'virtio' }]) {
+    const saves = [];
+    const { mgr, calls } = vmHarness({ client: { templateConfig }, save: (list) => saves.push(list) });
+    await expect(mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' }))
+      .rejects.toThrow(/^template VM 9000 has no network device — nothing was provisioned$/);
+    expect(mgr.listProvisions()).toHaveLength(0);
+    expect(saves.flat()).toEqual([]);
+    expect(calls).toHaveLength(0);
+  }
+});
+
 test('a template exactly the preset size is accepted', async () => {
   const { mgr } = vmHarness({ preset: { ...PRESET_VM, diskGiB: 4 } });
   const job = await mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
