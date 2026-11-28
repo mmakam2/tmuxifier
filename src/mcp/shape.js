@@ -227,6 +227,11 @@ export function scriptsText(scripts) {
   return lines.join('\n');
 }
 
+// One line per preset, built from named fields only (a preset is server data that
+// reaches the model). `kind` is 'lxc' or 'qemu'; a preset with no kind (an older
+// server) is a container. A VM preset clones a template (`clone-of=<vmid> <name>`)
+// and, with no node of its own, runs where the template lives, not on the host's
+// default node.
 export function presetsText(presets, hosts) {
   if (!presets.length) return 'no presets';
   const byId = new Map((hosts || []).map((h) => [h.id, h]));
@@ -234,7 +239,10 @@ export function presetsText(presets, hosts) {
     const host = byId.get(p.hostId);
     const net = p.net || {};
     const netSeg = `net ${net.bridge}${net.vlan != null ? ` vlan ${net.vlan}` : ''} ${net.ipMode}${net.cidr ? ` ${net.cidr}` : ''}`;
-    return `${p.id} ${p.name} host=${host?.name || p.hostId} node=${p.node || host?.defaultNode || 'host default'} template=${p.template} ${p.cores}c ${p.memoryMiB}MiB disk ${p.diskGiB}GiB ${netSeg}`;
+    const sizeSeg = `${p.cores}c ${p.memoryMiB}MiB disk ${p.diskGiB}GiB ${netSeg}`;
+    const hostSeg = `host=${host?.name || p.hostId}`;
+    if (p.kind === 'qemu') return `${p.id} ${p.name} VM ${hostSeg} node=${p.node || 'template node'} clone-of=${p.templateVmid} ${p.templateName} ${sizeSeg}`;
+    return `${p.id} ${p.name} CT ${hostSeg} node=${p.node || host?.defaultNode || 'host default'} template=${p.template} ${sizeSeg}`;
   }).join('\n');
 }
 

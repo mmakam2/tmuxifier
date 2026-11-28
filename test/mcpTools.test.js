@@ -18,6 +18,12 @@ test('the catalog is the 19 curated tools with valid schemas', () => {
   }
 });
 
+test('provision_guest says it creates a container or a VM; list_presets is unchanged', () => {
+  const d = Object.fromEntries(TOOL_DEFS.map((t) => [t.name, t.description]));
+  expect(d.provision_guest).toMatch(/container or a VM/);
+  expect(d.list_presets).toBe('Proxmox provisioning presets (with their host and node) — everything needed to call provision_guest.');
+});
+
 test('guest_power cannot name deprovision; read_pane has no cols/rows', () => {
   const gp = TOOL_DEFS.find((t) => t.name === 'guest_power');
   expect(gp.inputSchema.properties.action.enum).toEqual(['start', 'shutdown', 'reboot', 'stop']);

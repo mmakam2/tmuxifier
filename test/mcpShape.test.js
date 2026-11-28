@@ -292,7 +292,17 @@ test('scriptsText, presetsText and guestsText render their lists', () => {
   expect(scriptsText([{ id: 'fs-1', name: 'Upgrade', description: 'apt', script: 'apt update\napt -y upgrade' }])).toBe('1 saved scripts\nfs-1 Upgrade — apt\n  apt update\n  apt -y upgrade');
   expect(scriptsText([])).toBe('no saved scripts');
   const presets = [{ id: 'pr1', name: 'small', hostId: 'h1', node: null, template: 'debian-12', cores: 2, memoryMiB: 2048, diskGiB: 8, net: { bridge: 'vmbr0', vlan: 20, ipMode: 'static', cidr: '192.168.1.50/24' } }];
-  expect(presetsText(presets, [{ id: 'h1', name: 'pve', defaultNode: 'pve1' }])).toBe('pr1 small host=pve node=pve1 template=debian-12 2c 2048MiB disk 8GiB net vmbr0 vlan 20 static 192.168.1.50/24');
+  const hosts = [{ id: 'h1', name: 'pve', defaultNode: 'pve1' }];
+  expect(presetsText(presets, hosts)).toBe('pr1 small CT host=pve node=pve1 template=debian-12 2c 2048MiB disk 8GiB net vmbr0 vlan 20 static 192.168.1.50/24');
+  expect(presetsText([{ id: 'pr2', name: 'vm', kind: 'qemu', hostId: 'h1', node: null, templateVmid: 9000, templateName: 'ubuntu-2604-cloud',
+    cores: 2, memoryMiB: 2048, diskGiB: 20, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static' } }], hosts))
+    .toBe('pr2 vm VM host=pve node=template node clone-of=9000 ubuntu-2604-cloud 2c 2048MiB disk 20GiB net vmbr0 vlan 3 auto-static');
+  // a VM preset with a node names it; one with none never falls back to the host's default node
+  expect(presetsText([{ id: 'pr3', name: 'vm', kind: 'qemu', hostId: 'h1', node: 'pve2', templateVmid: 9000, templateName: 'ubuntu-2604-cloud',
+    cores: 2, memoryMiB: 2048, diskGiB: 20, net: { bridge: 'vmbr0', ipMode: 'dhcp' } }], hosts))
+    .toBe('pr3 vm VM host=pve node=pve2 clone-of=9000 ubuntu-2604-cloud 2c 2048MiB disk 20GiB net vmbr0 dhcp');
+  // an explicit lxc kind reads as a container, like a preset from an older server with no kind
+  expect(presetsText([{ ...presets[0], kind: 'lxc' }], hosts)).toBe(presetsText(presets, hosts));
   expect(presetsText([], [])).toBe('no presets');
   expect(guestsText([{ boxId: 'b1', boxLabel: 'web', kind: 'lxc', vmid: 101, node: 'pve1', state: 'running', template: false, activeJob: null, error: null },
     { boxId: 'b2', boxLabel: 'vm', kind: 'qemu', vmid: 200, node: 'pve1', state: 'stopped', template: true, activeJob: { action: 'start' }, error: null }]))
