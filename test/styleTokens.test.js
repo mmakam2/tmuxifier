@@ -99,7 +99,8 @@ const rulesOf = (text) => {
 // [class-level, type-level]: classes, attributes and pseudo-classes, then type
 // selectors. :where() counts for nothing, which is why the global ring is weak.
 const specificity = (selector) => {
-  const bare = selector.replace(/:where\([^)]*\)/g, '');
+  // :not(X) weighs what X weighs; the pseudo-class itself adds nothing.
+  const bare = selector.replace(/:where\([^)]*\)/g, '').replace(/:not\(([^)]*)\)/g, '$1');
   const classLevel = bare.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):(?!:)[\w-]+/g) ?? [];
   const rest = bare.replace(/\.[\w-]+|\[[^\]]*\]|(?<!:):(?!:)[\w-]+(\([^)]*\))?/g, ' ');
   return [classLevel.length, (rest.match(/[a-z][\w-]*/gi) ?? []).length];
@@ -135,5 +136,30 @@ test('theme files: nothing gives a select an outline or a focus treatment of its
       expect(/outline\s*:/.test(r.body), `${f}: outline on a select ("${r.selector}")`).toBe(false);
       expect(/:focus/.test(r.selector), `${f}: focus rule on a select ("${r.selector}")`).toBe(false);
     }
+  }
+});
+
+// The browser's own dropdown arrow ignores padding and sat almost on the border.
+// A select draws its chevron as a background instead, inset like its text. The
+// rule sets only longhands (each place keeps its own fill through `background`),
+// so it has to outrank every rule that sets a select's `background` or `padding`.
+test('style.css: a dropdown draws its own chevron, inset from the edge', () => {
+  const rules = rulesOf(css);
+  const chevron = rules.filter((r) => /(^|[\s>+~])select\b/.test(r.selector) && /(^|[\s;])appearance\s*:\s*none/.test(r.body));
+  expect(chevron.length, 'one rule turns the native arrow off').toBe(1);
+  const [{ selector, body }] = chevron;
+  expect(selector, 'a list box has no arrow to replace').toMatch(/:not\(\[multiple\]\)/);
+  expect(selector).toMatch(/:not\(\[size\]\)/);
+  expect(body).toMatch(/background-image:\s*linear-gradient\(/);
+  expect(body, 'the chevron follows the text color, in every theme and when disabled').toMatch(/currentColor/);
+  expect(body).toMatch(/background-repeat:\s*no-repeat/);
+  expect(body).toMatch(/background-position:\s*right \d+px center,\s*right \d+px center/);
+  expect(body, 'text must not run under the chevron').toMatch(/padding-right:\s*\d+px/);
+  expect(body, 'the shorthand would wipe the fill each place sets').not.toMatch(/(^|[\s;])background\s*:/);
+  expect(body).not.toMatch(/!important/);
+  const own = rules.filter((r) => /(^|[\s>+~])select$|\.mail-add$/.test(r.selector) && /(^|[\s;])(background|padding)\s*:/.test(r.body));
+  expect(own.length, 'the select rules the check compares against').toBeGreaterThan(3);
+  for (const r of own) {
+    expect(beats(specificity(selector), specificity(r.selector)), `"${selector}" must outrank "${r.selector}"`).toBe(true);
   }
 });

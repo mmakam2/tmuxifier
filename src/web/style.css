@@ -241,6 +241,23 @@
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
 }
+/* The browser's own dropdown arrow ignores padding and sat almost on the border.
+   The chevron is drawn here instead: two 5px squares side by side, each a 1.4px
+   diagonal stroke (\ then /), its right end 11px in, as the text is 10px in on
+   the left. currentColor keeps it on the text color in every theme and dims it
+   with a disabled control. Longhands only: each place sets its own fill with the
+   `background` shorthand, which this rule must outrank ((0,3,1), as above) so
+   the image survives it and `padding-right` beats the place's `padding`. */
+:root select:not([multiple]):not([size]) {
+  appearance: none;
+  padding-right: 30px;
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - 1.2px), color-mix(in srgb, currentColor 75%, transparent) calc(50% - 0.7px) calc(50% + 0.7px), transparent calc(50% + 1.2px)),
+    linear-gradient(135deg, transparent calc(50% - 1.2px), color-mix(in srgb, currentColor 75%, transparent) calc(50% - 0.7px) calc(50% + 0.7px), transparent calc(50% + 1.2px));
+  background-size: 5px 5px;
+  background-position: right 16px center, right 11px center;
+  background-repeat: no-repeat;
+}
 ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 /* Thin machined scrollbars everywhere. */
 * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
@@ -2257,7 +2274,7 @@ button.empty-kbd:hover { color: var(--text); }
 .boxes-stat-label { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); }
 .boxes-stat-value { font-size: 13px; color: var(--accent); font-variant-numeric: tabular-nums; }
 .pve-textarea { padding: 9px 10px; border-radius: 6px; border: 1px solid var(--border); border-top-color: var(--seam); background: var(--screen); box-shadow: var(--recess); color: var(--text); font-family: var(--face); resize: vertical; }
-.pve-hub select, .pve-disk-modal select { padding: 9px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-family: var(--face); font-size: 14px; }
+.pve-hub select, .pve-disk-modal select, .pve-readdress-modal .pve-vlan-select { padding: 9px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-family: var(--face); font-size: 14px; }
 .pve-err { color: var(--crit); font-size: 12.5px; }
 .pve-phase { font-size: 12.5px; color: var(--text); }
 .pve-log { max-height: 320px; overflow: auto; background: var(--screen); border: 1px solid var(--border); border-top-color: var(--seam); box-shadow: var(--recess); border-radius: var(--r-well); padding: 10px; font-family: var(--face-code); font-size: 11px; white-space: pre-wrap; color: var(--muted); }

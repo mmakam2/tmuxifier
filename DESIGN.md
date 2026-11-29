@@ -357,7 +357,9 @@ soft glow around it, no offset ring, and keep their raised-key fill.
 - **Inputs**: recessed Screen Well glass, bone text, bezel border; focus lights the bezel
   amber with a soft outer glow — the input powers on. Placeholders legend-dim. Dropdowns
   (native selects) focus the same way, lit bezel and soft glow with no offset ring, but stay
-  raised keys: Chassis Raised fill, no recess.
+  raised keys: Chassis Raised fill, no recess. Their chevron is drawn by the stylesheet in the
+  text color, inset from the right edge as the text is from the left; the browser's own arrow
+  ignores padding and sat on the border.
 - **Chips/badges**: 4px mode chips in legend type — lit (amber/orange/LED color at 12–16%
   fill + colored text) or dark (chassis + putty).
 - **Screens** (terminal, logs, provision output, script editor): Screen Well glass recessed
