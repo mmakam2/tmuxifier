@@ -209,7 +209,8 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   runs the same work directly instead. `leaveResident` (`KillMode=process`) has exactly two call
   sites, the voice-link installer (its resident silence feeder, or the FIFO has no writer and
   `snd_pcm_open` hangs) and the audio writer (it forks its successor); every other unit ends with
-  its main process. Measured facts: `docs/superpowers/specs/2026-11-30-server-sandbox-facts.md`.
+  its main process. F4 and F5 are measured facts in
+  `docs/superpowers/specs/2026-11-30-server-sandbox-design.md` (the facts file's own numbers are U1-U6).
 
 ## Architecture (`src/server/`)
 
@@ -229,7 +230,7 @@ injected as arguments — that is what makes them testable without mocks. Follow
   or `user-manager` (set by the shipped unit, not `.env`); any other value refuses to load rather
   than coercing, because a sandboxed unit that expects the second must never silently run as the
   first. The server never writes `config.json`.
-- `hostRunner.js`: the way out of the server's sandbox and the only builder of
+- `hostRunner.js` — the way out of the server's sandbox and the only builder of
   `systemd-run --user` (never `--scope`; see the rule above). `createHostRunner()` offers `start`
   (detached, `Type=forking`: the Host Shell's tmux), `run`/`runStdin` (a script), `exec` (a
   command) and `pipe` (a long-lived script), over fixed argv with the unit name and env names
@@ -462,17 +463,19 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `index.js` sets `config.localShell = initialShell(store, config.localShell)` at boot, so a
   `localShell` still in `config.json` is the fallback until the first save. Test:
   `test/localShellStore.test.js`.
-- `localTmuxScope.js`: creates the `=local` session so a service restart
+- `localTmuxScope.js` — creates the `=local` session so a service restart
   (`KillMode=control-group`) doesn't kill the Host Shell's tmux. Two modes (`config.hostRunner`).
   `direct`: under `systemd-run --scope`, falling back without `systemd-run`. `user-manager`:
   through the host runner (`Type=forking`), never falling back. There, whether the server can SEE
   the session is judged AFTER the start, by a second `has-session`, never by looking for the tmux
   socket directory first: the unit's private `/tmp` always holds a `tmux-<uid>` directory made by
-  the server's own tmux calls, so a pre-check can never fire. Verdicts: visible is
-  `{ created: false }`; runner unreachable is `HOST_RUNNER_DOWN`; started but invisible is
-  `HOST_SHELL_SOCKET_DIR_MISSING`; failed and invisible is `HOST_SHELL_START_FAILED`. The last two
-  send the reader to `docs/DEPLOY.md`, "Install the service" (the tmpfiles entry), so that heading
-  must stay.
+  the server's own tmux calls, so a pre-check can never fire. Verdicts: visible before the
+  start is `{ created: false }`; runner unreachable is `HOST_RUNNER_DOWN`; visible after a
+  successful start is `{ created: true }`; visible after a rejected start is `{ created: false }`
+  with no error (another viewer won); started but still invisible is
+  `HOST_SHELL_SOCKET_DIR_MISSING`; failed and still invisible is `HOST_SHELL_START_FAILED`. The
+  last two send the reader to `docs/DEPLOY.md`, "Install the service" (the tmpfiles entry), so
+  that heading must stay.
 - `localAgent.js` — Host Shell stand-in for the status probe, shaped like a box probe and parsed
   by `status.js`'s own allowlisting parsers; it lists sessions, windows (≤200 rows, without which
   no pane could be placed) and panes. `LOCAL_BOX_ID` is declared here to keep node-pty
@@ -481,7 +484,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   "listing unknown", never "every session ended"; pane rows with no session rows leave `panes`
   out, as the box probe does. The OSC-reporter check is injectable (`hasReporter`, may be async):
   the sandboxed server cannot see the service user's home, so it sweeps through the host runner
-  every time and `SWEEP_SCRIPT` does nothing when no reporter is installed.
+  (throttled to once per 30 s in `index.js`) and `SWEEP_SCRIPT` does nothing when no reporter is
+  installed.
 - `uploads.js` — paste/drag-drop uploads: filename allowlist, remote
   `~/.tmuxifier-uploads/` writer (24h self-prune). Route `POST /api/upload`
   (`TMUXIFIER_UPLOAD_MAX_MB`); it and `POST /api/voice` take `?session=` (the pane's own session —
@@ -1465,9 +1469,10 @@ with `TMUXIFIER_HOST_RUNNER=user-manager`. The Host Shell is that user's shell, 
 sandbox: `sudo` asks for its password, and no sudo rule beyond exactly
 `systemctl restart tmuxifier` is documented, because the server can type into that shell. The limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up. A fully
 compromised server still has the fleet SSH key, the key that opens every sealed secret and the
-Proxmox token. With the host access block it can type into the Host Shell, so root on the host
-needs only the sudo password as the operator types it (or a pane that is already root); without
-the block it cannot run anything outside the sandbox. The server can write `~/.ssh`, so an sshd
+Proxmox token. With the host access block it can type into the Host Shell, so it reaches root on
+the host only by capturing the sudo password as the operator types it, or by typing into a pane
+that is already root (the operator uses `sudo` for single commands and `exit`s any root shell);
+without the block it cannot run anything outside the sandbox. The server can write `~/.ssh`, so an sshd
 `DenyUsers` rule for the service user is part of the install. It can write `vendor/whisper`, a
 recreated `~/.tmuxifier-agent` goes unseen until a restart, and no network traffic is filtered. A
 config value that names a file must name one inside the repo folder. An existing root install keeps
@@ -1487,7 +1492,7 @@ Claude login (`docs/terminal.md#voice-dictation`).
   `dashboard.md`, `fleet-and-health.md`, `agent-messaging.md`, `proxmox.md`, `android-app.md`,
   `mcp.md`, `privacy.md` —
   living user-facing guides; a feature change updates the matching guide.
-- `docs/DEPLOY.md` + `deploy/tmuxifier.service` + `deploy/tmuxifier.tmpfiles.conf`: the systemd
+- `docs/DEPLOY.md` + `deploy/tmuxifier.service` + `deploy/tmuxifier.tmpfiles.conf` — systemd
   deployment. A non-root sandboxed unit (no secrets in it; `HOME` set so ssh children find
   `~/.ssh`; a marked, removable host access block), its tmux socket directory entry, and the
   guide's install, verify, move-from-root steps and the sandbox's limits. The unit is pinned by

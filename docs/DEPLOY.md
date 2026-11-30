@@ -397,7 +397,9 @@ sudo usermod -aG sudo tmuxifier      # the group is called wheel on Fedora and R
 ```
 
 Give the user a `sudo` password and keep it that way. The Host Shell is this user's shell, and
-the server can type into it, so passwordless `sudo` would hand root back to the server. The one
+the server can type into it, so passwordless `sudo` would hand root back to the server. For the
+same reason use `sudo` for a single command where you can, and `exit` any root shell you open
+with `sudo -i` when you are done: a root pane left open is root for the server. The one
 exception worth making is a sudoers line for exactly one command, so that you (or a deploy
 recipe) can restart the service without a password. A server restarting itself gains nothing.
 Check the path with `command -v systemctl`, and validate the file before it goes live:
@@ -528,7 +530,7 @@ Check what the running process is, then what systemd scores it:
 ```bash
 P=$(systemctl show tmuxifier -p MainPID --value)
 grep -E 'Uid|NoNewPrivs|CapBnd|Seccomp:' /proc/$P/status   # Uid not 0, NoNewPrivs 1, CapBnd all zeros, Seccomp 2
-systemd-analyze security tmuxifier | tail -1                # the overall exposure level
+systemd-analyze security tmuxifier | tail -1                # 1.6 for the shipped unit
 ```
 
 The shipped unit measured **1.6 OK** (on systemd 259). The root unit this guide used to ship
@@ -545,10 +547,11 @@ curl -sk -o /dev/null -w '%{http_code}\n' "$BASE/"        # 200
 curl -sk -o /dev/null -w '%{http_code}\n' "$BASE/api/me"  # 401 until you log in
 ```
 
-Finally open the **Host Shell** in the browser. `id` should name the service user, not root;
-`sudo -i` should ask for that user's password and then give you root; and after
-`sudo systemctl restart tmuxifier` the same session should still be there when the page
-reattaches.
+Finally open the **Host Shell** in the browser. `id` should name the service user, not root.
+`sudo -i` should ask for that user's password and then give you root; `exit` that root shell
+at once, and never leave one open in the Host Shell (see [Limits to know](#limits-to-know)).
+After `sudo systemctl restart tmuxifier` (a single command, no root shell needed) the same
+session should still be there when the page reattaches.
 
 ### Lines you may meet
 
@@ -577,7 +580,9 @@ needs:
   Shell's tmux socket directory, `/tmp/tmux-<uid>`; and the service's own private `/tmp`.
 - **Read-only:** `~/.tmuxifier-agent`, `~/.codex/auth.json` when present, and the rest of the
   checkout, including `.env`, `config.json`, `tls/`, `dist/` and `node_modules/`. The server
-  cannot rewrite its own code or its configuration.
+  process itself cannot rewrite its code or its configuration files, but it can write
+  `vendor/whisper`, which holds a binary it runs; what a compromised server can do through the
+  Host Shell is in the table below.
 - **Not visible:** everything else in the service user's home (`ProtectHome=tmpfs`).
 
 The unit also sets `NoNewPrivileges=true`, `PrivateTmp=true`, `PrivateDevices=true`, an empty
@@ -610,6 +615,10 @@ box list) is a way back to the host that no unit file can close.
 
 - **The sudo password passes through the server.** When you type it into the browser's Host
   Shell, it travels through the server. That is the first row of the table.
+- **A root shell left open is root for the server.** The server can type into any pane, so a
+  pane that is already root is the table's other route to root. Use `sudo` for a single command
+  where you can, and when you open a root shell with `sudo -i`, `exit` it when you are done. The
+  Host Shell's tmux session survives restarts, so a forgotten root shell stays open.
 - **The server can write `~/.ssh`,** `authorized_keys` included. The `DenyUsers` rule from step 4
   is what stops that becoming a login to the host as the service user.
 - **The server can write `vendor/whisper`** when the directory existed at start. If you later run

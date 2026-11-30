@@ -292,11 +292,14 @@ and starts a fresh one with the current framework.
 **As the service user.** On the sandboxed install ([DEPLOY.md](DEPLOY.md#install-the-service))
 the Host Shell is the service user's own shell, not root's, and it runs outside the server's
 sandbox, so ordinary tools work in it and `sudo -i` reaches root. `sudo` asks for that user's
-password, and that password is what stands between the server and root on the host: the server
-can type into this terminal, so do not make `sudo` passwordless for the service user (the one
-safe exception is `systemctl restart tmuxifier`, described in DEPLOY.md). A password you type into
-the browser's Host Shell passes through the server. Pasting a file into it writes to the service
-user's `~/.tmuxifier-uploads`, which has to exist when the service starts.
+password. Two things stand between the server and root on the host: that password, and not
+leaving a root shell open in this terminal. The server can type into any pane, so do not make
+`sudo` passwordless for the service user (the one safe exception is
+`systemctl restart tmuxifier`, described in DEPLOY.md). Use `sudo` for a single command where
+you can, and when you do open a root shell with `sudo -i`, `exit` it when you are done: a root
+pane left open is root for the server. A password you type into the browser's Host Shell passes
+through the server. Pasting a file into it writes to the service user's `~/.tmuxifier-uploads`,
+which has to exist when the service starts.
 
 On hosts with systemd, the Host Shell's tmux server is started outside the Tmuxifier service's
 control group. That makes the `local` session survive a Tmuxifier restart, including the restart
