@@ -1,8 +1,5 @@
 import { test, expect } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { buildScopedNewSessionArgv, buildHasSessionArgv, buildNewSessionArgv, createLocalTmuxScope, HOST_SHELL_SOCKET_DIR_MISSING } from '../src/server/localTmuxScope.js';
+import { buildScopedNewSessionArgv, buildHasSessionArgv, buildNewSessionArgv, createLocalTmuxScope, HOST_SHELL_SOCKET_DIR_MISSING, HOST_SHELL_START_FAILED } from '../src/server/localTmuxScope.js';
 import { HOST_RUNNER_DOWN } from '../src/server/hostRunner.js';
 
 test('buildHasSessionArgv: exact-match target, never a prefix match', () => {
@@ -102,98 +99,141 @@ test('buildNewSessionArgv: the detached new-session, shell frameworks as openLoc
 });
 
 // user-manager mode: the session is created by a transient service of the
-// service user's own manager, outside the sandbox. Every test injects
-// socketDirExists so none reads the real tmux socket directory of the machine
-// that runs the suite.
-test('user-manager: a missing session is created through the host runner as a forking service', async () => {
+// service user's own manager, outside the sandbox, and whether the server can
+// SEE it is judged after the start (a second has-session): the tmux socket
+// directory always exists inside the sandbox's private /tmp, so only asking for
+// the session just created tells the truth.
+//
+// An exec that answers each has-session in turn: true succeeds, false fails.
+function scriptedHasSession(answers, calls = []) {
+  const queue = [...answers];
+  return async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd !== 'tmux') throw new Error(`unexpected command ${cmd}`);
+    const ok = queue.length ? queue.shift() : false;
+    if (!ok) throw new Error('no session');
+  };
+}
+const HAS = ['tmux', ['has-session', '-t', '=local']];
+
+test('user-manager: the two export lines are exactly what the operator reads', () => {
+  expect(HOST_SHELL_SOCKET_DIR_MISSING).toBe('the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service');
+  expect(HOST_SHELL_START_FAILED).toBe('the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service');
+});
+
+test('user-manager: a missing session is created through the host runner as a forking service, then seen', async () => {
   const started = [];
+  const calls = [];
   const scope = createLocalTmuxScope({
     mode: 'user-manager',
-    socketDirExists: () => true,
-    exec: async () => { throw new Error('no session'); },
+    exec: scriptedHasSession([false, true], calls),
     hostRunner: { start: async (argv, opts) => { started.push([argv, opts]); } },
   });
   expect(await scope.ensure('omz')).toEqual({ created: true });
   expect(started).toEqual([[['tmux', '-u', 'new-session', '-d', '-s', 'local', 'exec zsh'], { forking: true }]]);
+  // has-session before the start and again after it, both exact-target.
+  expect(calls).toEqual([HAS, HAS]);
 });
 
-test('user-manager: a runner failure is reported, never swallowed, and systemd-run --scope is never tried', async () => {
+test('user-manager: a start that resolves but whose session the service cannot see names the socket directory', async () => {
   const calls = [];
   const logged = [];
   const scope = createLocalTmuxScope({
     mode: 'user-manager',
-    socketDirExists: () => true,
-    exec: async (cmd) => { calls.push(cmd); throw new Error('no session'); },
+    exec: scriptedHasSession([false, false], calls),
+    log: (m) => logged.push(m),
+    hostRunner: { start: async () => {} },
+  });
+  expect(await scope.ensure('none')).toEqual({ created: false, error: HOST_SHELL_SOCKET_DIR_MISSING });
+  expect(calls).toEqual([HAS, HAS]);
+});
+
+test('user-manager: a start that fails and leaves no visible session is one line, and the detail goes to the log', async () => {
+  const calls = [];
+  const logged = [];
+  const scope = createLocalTmuxScope({
+    mode: 'user-manager',
+    exec: scriptedHasSession([false, false], calls),
+    log: (m) => logged.push(m),
+    hostRunner: { start: async () => { throw new Error('systemd-run exited with code 1'); } },
+  });
+  expect(await scope.ensure('none')).toEqual({ created: false, error: HOST_SHELL_START_FAILED });
+  expect(calls).toEqual([HAS, HAS]);
+  expect(logged).toHaveLength(1);
+  expect(logged[0]).toContain('systemd-run exited with code 1');
+  expect(logged[0]).toMatch(/^local tmux scope/);
+  expect(logged[0]).not.toContain('\n');
+});
+
+test('user-manager: a start that fails while the session is visible means another viewer created it first', async () => {
+  const logged = [];
+  const scope = createLocalTmuxScope({
+    mode: 'user-manager',
+    exec: scriptedHasSession([false, true]),
+    log: (m) => logged.push(m),
+    hostRunner: { start: async () => { throw new Error('systemd-run exited with code 1'); } },
+  });
+  const r = await scope.ensure('none');
+  expect(r).toEqual({ created: false });
+  expect('error' in r).toBe(false);
+  expect(logged).toEqual([]);
+});
+
+test('user-manager: an unreachable host runner is reported as it is, with no second has-session, and retried next time', async () => {
+  const calls = [];
+  const logged = [];
+  const scope = createLocalTmuxScope({
+    mode: 'user-manager',
+    exec: scriptedHasSession([], calls),
     log: (m) => logged.push(m),
     hostRunner: { start: async () => { throw new Error(HOST_RUNNER_DOWN); } },
   });
   expect(await scope.ensure('none')).toEqual({ created: false, error: HOST_RUNNER_DOWN });
-  expect(calls).toEqual(['tmux']);
-  // Nothing is remembered: once the operator fixes the host, the next viewer
-  // creates the session without a restart.
+  expect(calls).toEqual([HAS]);
+  // Nothing is remembered and systemd-run --scope is never tried: once the
+  // operator fixes the host, the next viewer creates the session without a restart.
   expect(await scope.ensure('none')).toEqual({ created: false, error: HOST_RUNNER_DOWN });
-  expect(calls).toEqual(['tmux', 'tmux']);
+  expect(calls).toEqual([HAS, HAS]);
+  expect(logged).toEqual([]);
 });
 
 test('user-manager: an existing session needs no runner', async () => {
   let started = 0;
+  const calls = [];
   const scope = createLocalTmuxScope({
     mode: 'user-manager',
-    socketDirExists: () => true,
-    exec: async () => {},
+    exec: scriptedHasSession([true], calls),
     hostRunner: { start: async () => { started += 1; } },
   });
   expect(await scope.ensure('none')).toEqual({ created: false });
   expect(started).toBe(0);
+  expect(calls).toEqual([HAS]);
 });
 
-test('user-manager: a tmux socket directory the service cannot see is one line naming the step, and nothing runs', async () => {
-  const execCalls = [];
+test('user-manager: concurrent viewers share one flight', async () => {
   let started = 0;
+  const calls = [];
   const scope = createLocalTmuxScope({
     mode: 'user-manager',
-    socketDirExists: () => false,
-    exec: async (cmd) => { execCalls.push(cmd); },
+    exec: scriptedHasSession([false, true], calls),
     hostRunner: { start: async () => { started += 1; } },
   });
-  expect(HOST_SHELL_SOCKET_DIR_MISSING).toBe('the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service');
-  expect(await scope.ensure('omz')).toEqual({ created: false, error: HOST_SHELL_SOCKET_DIR_MISSING });
-  // Not even the has-session probe: a session created outside could never be
-  // attached from here, and tmux's own connection error would be the message.
-  expect(execCalls).toEqual([]);
-  expect(started).toBe(0);
-});
-
-test('user-manager: the default socket directory check reads <TMUX_TMPDIR>/tmux-<uid>', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tmuxifier-sockdir-'));
-  try {
-    const mk = () => createLocalTmuxScope({
-      mode: 'user-manager',
-      env: { TMUX_TMPDIR: tmp },
-      exec: async () => {},
-      hostRunner: { start: async () => {} },
-    });
-    expect(await mk().ensure('none')).toEqual({ created: false, error: HOST_SHELL_SOCKET_DIR_MISSING });
-    fs.mkdirSync(path.join(tmp, `tmux-${process.getuid()}`));
-    expect(await mk().ensure('none')).toEqual({ created: false }); // visible now: the has-session probe passes
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  const [a, b] = await Promise.all([scope.ensure('none'), scope.ensure('none')]);
+  expect(a).toEqual({ created: true });
+  expect(b).toEqual({ created: true });
+  expect(started).toBe(1);
+  expect(calls).toEqual([HAS, HAS]);
 });
 
 test('user-manager without a host runner refuses to be built', () => {
   expect(() => createLocalTmuxScope({ mode: 'user-manager', exec: async () => {} })).toThrow(/host runner/);
 });
 
-test('direct: the socket directory check is never consulted, and the scope form is unchanged', async () => {
+test('direct: one has-session, then the scope form, exactly as before', async () => {
   const calls = [];
-  let consulted = 0;
   const scope = createLocalTmuxScope({
-    socketDirExists: () => { consulted += 1; return false; },
     exec: async (cmd, args) => { calls.push([cmd, args]); if (cmd === 'tmux') throw new Error('no session'); },
   });
   expect(await scope.ensure('omz')).toEqual({ created: true });
-  expect(calls.map(([cmd]) => cmd)).toEqual(['tmux', 'systemd-run']);
-  expect(calls[1]).toEqual(buildScopedNewSessionArgv('local', 'omz'));
-  expect(consulted).toBe(0);
+  expect(calls).toEqual([HAS, buildScopedNewSessionArgv('local', 'omz')]);
 });

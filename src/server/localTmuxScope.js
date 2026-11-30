@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
+import { HOST_RUNNER_DOWN } from './hostRunner.js';
 
 // The Host Shell's tmux server used to be auto-started by the attaching pty
 // client, which left it inside tmuxifier.service's cgroup — daemonizing
@@ -31,9 +30,21 @@ import path from 'node:path';
 //     server created directly would be a confined shell that looks normal.
 //     Nothing falls back (fact F5): a failure comes back as one line in
 //     `error`, which /term shows the operator, and the next viewer tries
-//     again. The tmux socket directory (`<TMUX_TMPDIR or /tmp>/tmux-<uid>`) is
-//     checked first, because a session created outside can never be attached
-//     when the directory is not bound into the sandbox.
+//     again. Whether the server can SEE the session it just asked for is judged
+//     AFTER the start, by a second has-session, never by looking for the tmux
+//     socket directory first: the server's own tmux calls (the status sampler
+//     runs one every poll) create `<TMUX_TMPDIR or /tmp>/tmux-<uid>` inside the
+//     unit's private /tmp, so that directory exists whether or not the real
+//     one was bound in, and a pre-check can never fire. A session created
+//     outside a directory the sandbox does not show would otherwise look
+//     created, then fail to attach with tmux's raw "no sessions", and every
+//     later open would fail the start with tmux's duplicate-session error
+//     reduced by systemd-run to an exit code. The verdicts, in order:
+//       session visible                -> { created: false }
+//       start: runner unreachable      -> HOST_RUNNER_DOWN (no second look)
+//       start ok, still invisible      -> HOST_SHELL_SOCKET_DIR_MISSING
+//       start failed, still invisible  -> HOST_SHELL_START_FAILED (detail logged)
+//       start failed, now visible      -> { created: false } (another viewer won)
 
 export function buildHasSessionArgv(session) {
   // `=` pins the target to an exact name; a bare name prefix-matches.
@@ -68,13 +79,11 @@ export function buildScopedNewSessionArgv(session, shell) {
   return ['systemd-run', args];
 }
 
-// The tmux server socket's directory, as tmux itself names it. Under the
-// sandbox it is visible only when the deployment bound it in (docs/DEPLOY.md).
-const defaultSocketDirExists = (env) => () =>
-  fs.existsSync(path.join(env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`));
-
 export const HOST_SHELL_SOCKET_DIR_MISSING =
   'the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service';
+
+export const HOST_SHELL_START_FAILED =
+  'the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service';
 
 const defaultExec = (cmd, args, opts) => new Promise((resolve, reject) => {
   execFile(cmd, args, opts, (err) => (err ? reject(err) : resolve()));
@@ -82,32 +91,43 @@ const defaultExec = (cmd, args, opts) => new Promise((resolve, reject) => {
 
 export function createLocalTmuxScope({
   session = 'local', exec = defaultExec, env = process.env, log = (msg) => console.error(msg),
-  mode = 'direct', hostRunner = null, socketDirExists = defaultSocketDirExists(env),
+  mode = 'direct', hostRunner = null,
 } = {}) {
   const userManager = mode === 'user-manager';
   if (userManager && !hostRunner) throw new Error('user-manager mode needs a host runner');
   let disabled = false; // systemd-run proven absent — stop probing per viewer
   let inflight = null; // concurrent viewers share one ensure
 
+  async function hasSession() {
+    const [hasCmd, hasArgs] = buildHasSessionArgv(session);
+    try {
+      await exec(hasCmd, hasArgs, { env });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // Sandboxed form. Nothing here falls back and nothing is remembered, so the
   // operator's fix (lingering, the bound socket directory) takes effect on the
   // next viewer without a restart.
   async function runViaHostRunner(shell) {
-    if (!socketDirExists()) return { created: false, error: HOST_SHELL_SOCKET_DIR_MISSING };
-    const [hasCmd, hasArgs] = buildHasSessionArgv(session);
-    try {
-      await exec(hasCmd, hasArgs, { env });
-      return { created: false };
-    } catch {
-      // No session (or no server yet) — start it outside the sandbox.
-    }
+    if (await hasSession()) return { created: false };
     const [cmd, args] = buildNewSessionArgv(session, shell);
+    let started = true;
+    let detail = '';
     try {
       await hostRunner.start([cmd, ...args], { forking: true });
-      return { created: true };
     } catch (err) {
-      return { created: false, error: err?.message || String(err) };
+      if (err?.message === HOST_RUNNER_DOWN) return { created: false, error: HOST_RUNNER_DOWN };
+      started = false;
+      detail = String(err?.message || err).replace(/\s+/g, ' ');
     }
+    // Ask again, from here: only a session this process can see can be attached.
+    if (await hasSession()) return { created: started };
+    if (started) return { created: false, error: HOST_SHELL_SOCKET_DIR_MISSING };
+    log(`local tmux scope unavailable (${detail}); the Host Shell session was not started or is not visible to the service`);
+    return { created: false, error: HOST_SHELL_START_FAILED };
   }
 
   async function run(shell) {
