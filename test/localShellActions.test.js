@@ -88,8 +88,18 @@ test('ensureReady against an isolated tmux socket neither spawns an un-scoped se
   await fs.promises.writeFile(path.join(home, '.tmux.conf.local'), '');
   await fs.promises.mkdir(path.join(home, '.oh-my-bash'), { recursive: true });
   await fs.promises.writeFile(path.join(home, '.bashrc'), 'source "$OSH"/oh-my-bash.sh\n');
+  // Inert `chsh`/`sudo` first on PATH, as test/helpers/localBox.js does for its
+  // fixture. The framework script's last resort is `chsh -s <shell> "$(whoami)"`:
+  // for root that succeeds silently, for any other account it asks for a
+  // password and blocks while stdin is open (this test timed out at 20 s for a
+  // non-root developer). It also keeps the test off the real account.
+  const stubBin = path.join(dir, 'bin');
+  await fs.promises.mkdir(stubBin, { recursive: true });
+  for (const stub of ['chsh', 'sudo']) {
+    await fs.promises.writeFile(path.join(stubBin, stub), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  }
   const { TMUX: _drop, ...cleanEnv } = process.env;
-  const env = { ...cleanEnv, HOME: home, TMUX_TMPDIR: tmuxTmp };
+  const env = { ...cleanEnv, HOME: home, TMUX_TMPDIR: tmuxTmp, PATH: `${stubBin}:${cleanEnv.PATH ?? ''}` };
   const actions = createLocalShellActions({ cwd: home, env, localSession: 'local' });
 
   try {
