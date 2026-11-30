@@ -263,6 +263,13 @@ The form shows per-CLI readiness next to the checkbox — a CLI that isn't set u
 Tmuxifier host shows the exact command to run (`claude setup-token` / `codex login`), and the
 checkbox is disabled when there is nothing to seed yet.
 
+On the sandboxed unit ([DEPLOY.md](DEPLOY.md#limits-to-know)) the server sees
+`~/.codex/auth.json` through a single-file bind, made only if the file exists when the service
+starts. A `codex login` done after the service started is not visible to the server until you
+restart the service, so the readiness row keeps saying there is no Codex login; and if the file
+is replaced later, the server may keep using the old one until a restart. Restart the service
+after `codex login`, and after logging in again. This is a known limit of the single-file bind.
+
 Either secret travels to the box over stdin on the same SSH connection used for provisioning —
 never in a command line, a script file, a log, or an API response. On the box, the Claude token
 is stored in its own file, `~/.tmuxifier-auth/claude-token` (directory `0700`, file `0600`), and

@@ -292,14 +292,17 @@ and starts a fresh one with the current framework.
 **As the service user.** On the sandboxed install ([DEPLOY.md](DEPLOY.md#install-the-service))
 the Host Shell is the service user's own shell, not root's, and it runs outside the server's
 sandbox, so ordinary tools work in it and `sudo -i` reaches root. `sudo` asks for that user's
-password. Two things stand between the server and root on the host: that password, and not
-leaving a root shell open in this terminal. The server can type into any pane, so do not make
+password. Three things stand between the server and root on the host: that password, which
+the server can capture wherever you type it as this user (here, where it passes through the
+server, or in another shell of the user, whose rc files the server can edit); not leaving a root
+shell, or a sudo ticket, open in this terminal; and root never running anything from the
+checkout, which the service user owns. The server can type into any pane, so do not make
 `sudo` passwordless for the service user (the one safe exception is
 `systemctl restart tmuxifier`, described in DEPLOY.md). Use `sudo` for a single command where
-you can, and when you do open a root shell with `sudo -i`, `exit` it when you are done: a root
-pane left open is root for the server. A password you type into the browser's Host Shell passes
-through the server. Pasting a file into it writes to the service user's `~/.tmuxifier-uploads`,
-which has to exist when the service starts.
+you can, end the ticket with `sudo -k`, and when you do open a root shell with `sudo -i`, `exit`
+it when you are done: a root pane left open is root for the server. Pasting a file into the Host
+Shell writes to the service user's `~/.tmuxifier-uploads`, which has to exist when the service
+starts.
 
 On hosts with systemd, the Host Shell's tmux server is started outside the Tmuxifier service's
 control group. That makes the `local` session survive a Tmuxifier restart, including the restart
@@ -319,8 +322,8 @@ Nothing falls back to a shell inside the sandbox, where the file system is read-
 fails. If the session cannot be created, or the server cannot see it, the terminal prints one
 line and closes:
 
-- `the host runner is not reachable: enable lingering for the service user (loginctl enable-linger) and keep the "host access" block in the unit`
-- `the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service`
+- `the host runner is not reachable: enable lingering for the service user (loginctl enable-linger), keep the "host access" block in the unit, then restart the service`
+- `the Host Shell session was started but is not visible to the service: either its shell exited at once, or the tmux socket directory is not bound into the unit (docs/DEPLOY.md, "Install the service"); fix that and restart the service`
 - `the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service`
 
 [DEPLOY.md](DEPLOY.md#lines-you-may-meet) explains each. A deployment that removed the unit's

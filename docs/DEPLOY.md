@@ -18,8 +18,8 @@ unit is opt-in: [Moving a root install](#moving-a-root-install).
 **A new install goes in this order.** Steps 1 to 4 of [Install the service](#install-the-service)
 (the user, lingering, its directories, the sshd rule). Then [First-time setup](#first-time-setup)
 and [SSH access to your boxes](#ssh-access-to-your-boxes-passwordless), both as that user. Then
-steps 5 to 8 of Install the service (the checkout's last directories, the tmux socket directory,
-the unit, start).
+steps 5 to 9 of Install the service (the checkout's last directories, the tmux socket directory,
+the unit, start, and the check that the fleet key does not open this host).
 
 ## What lives where
 
@@ -41,7 +41,7 @@ They are the only parts of that home the unit shows the server:
 | `~/.ssh` | read-write | the management key, `config` and `known_hosts` (ssh appends to it) |
 | `~/.tmuxifier-uploads` | read-write | files pasted or dropped into the Host Shell |
 | `~/.tmuxifier-agent` | read-only | the Host Shell's agent state markers |
-| `~/.codex/auth.json` | read-only, when present | seeding a box with your Codex login |
+| `~/.codex/auth.json` | read-only, when present at start | seeding a box with your Codex login (restart the service after `codex login`, see [Limits to know](#limits-to-know)) |
 
 **Secrets at rest live in `.env` (password hash, cookie secret, Claude OAuth token) and in three
 `data/` files sealed with AES-256-GCM: `proxmox.json`, `netbox.json`, and `services.json`.** All
@@ -385,7 +385,7 @@ each one that is deliberately absent, says why.
 
 Steps 1 to 4 prepare the machine. [First-time setup](#first-time-setup) and
 [SSH access to your boxes](#ssh-access-to-your-boxes-passwordless) then put the checkout and the
-key in place, and steps 5 to 8 finish. The order matters: the unit binds paths into the sandbox
+key in place, and steps 5 to 9 finish. The order matters: the unit binds paths into the sandbox
 when it starts, and it does not start if one it needs is missing.
 
 **1. Create the user, with a password.**
@@ -402,12 +402,13 @@ same reason use `sudo` for a single command where you can, and `exit` any root s
 with `sudo -i` when you are done: a root pane left open is root for the server. The one
 exception worth making is a sudoers line for exactly one command, so that you (or a deploy
 recipe) can restart the service without a password. A server restarting itself gains nothing.
-Check the path with `command -v systemctl`, and validate the file before it goes live:
+Check the path with `command -v systemctl`. Write the file, then check it, and remove it if the
+check fails:
 
 ```bash
-echo 'tmuxifier ALL=(root) NOPASSWD: /usr/bin/systemctl restart tmuxifier' > /tmp/tmuxifier-restart
-sudo visudo -cf /tmp/tmuxifier-restart && sudo install -m 440 -o root -g root /tmp/tmuxifier-restart /etc/sudoers.d/tmuxifier-restart
-rm /tmp/tmuxifier-restart
+echo 'tmuxifier ALL=(root) NOPASSWD: /usr/bin/systemctl restart tmuxifier' | sudo tee /etc/sudoers.d/tmuxifier-restart > /dev/null
+sudo chmod 440 /etc/sudoers.d/tmuxifier-restart
+sudo visudo -cf /etc/sudoers.d/tmuxifier-restart || sudo rm /etc/sudoers.d/tmuxifier-restart
 ```
 
 **2. Enable lingering.**
@@ -436,7 +437,10 @@ file. Write it, check the configuration, then reload sshd:
 ```bash
 echo 'DenyUsers tmuxifier' | sudo tee /etc/ssh/sshd_config.d/10-tmuxifier.conf
 sudo sshd -t && sudo systemctl reload ssh      # the unit is called sshd on Fedora and RHEL
+sudo sshd -T | grep -i denyusers               # prints: denyusers tmuxifier
 ```
+
+If the last command prints nothing, the rule did not take effect (see the `Include` note below).
 
 Why: the server can write `~/.ssh` (ssh appends to `known_hosts` there), so it can write
 `~/.ssh/authorized_keys`. Without this rule a compromised server could authorize its own key and
@@ -523,6 +527,29 @@ systemctl status tmuxifier
 The app reads `.env` itself; secrets are deliberately **not** placed in the process
 environment, so they are not inherited by the `ssh`/`tmux` children.
 
+**9. Check that the fleet key does not open this host.** The sandbox does not filter network
+traffic, and the server holds the fleet key. If any account on this host lists that key's public
+half in its `authorized_keys`, a compromised server can `ssh` to that account from inside the
+sandbox, whether or not the host access block is present; an account that can become root
+(root itself, or a member of the sudo group) makes that root. This is likely when the host was
+provisioned by Tmuxifier or cloned from a box: the default management key is injected into
+every guest Tmuxifier provisions. This prints the `authorized_keys` files that hold one of the
+service user's public keys, and nothing when the host is clean:
+
+```bash
+for k in $(sudo -u tmuxifier sh -c 'cat /home/tmuxifier/.ssh/*.pub' | awk '{print $2}'); do
+  sudo sh -c 'grep -l -F -- "$1" /root/.ssh/authorized_keys* /home/*/.ssh/authorized_keys* 2>/dev/null' _ "$k"
+done
+```
+
+Remove that key's line from each file it names (if you log in with the same key yourself, give
+yourself another key first). Accounts whose home is not under `/home`, and an sshd
+`AuthorizedKeysFile` that points elsewhere, are not covered by the command; check those by hand.
+The command reads each key's public half (`~/.ssh/*.pub`): a private key with no `.pub` beside it
+is not checked, so recreate the public half first (see
+[SSH access](#ssh-access-to-your-boxes-passwordless)). For the same reason this host must not be in its own box list: no box whose host is this
+machine's name or one of its addresses.
+
 ### Verify
 
 Check what the running process is, then what systemd scores it:
@@ -547,6 +574,8 @@ curl -sk -o /dev/null -w '%{http_code}\n' "$BASE/"        # 200
 curl -sk -o /dev/null -w '%{http_code}\n' "$BASE/api/me"  # 401 until you log in
 ```
 
+Run the check from step 9 again: it prints nothing, and no box in the box list is this host.
+
 Finally open the **Host Shell** in the browser. `id` should name the service user, not root.
 `sudo -i` should ask for that user's password and then give you root; `exit` that root shell
 at once, and never leave one open in the Host Shell (see [Limits to know](#limits-to-know)).
@@ -560,9 +589,9 @@ fails. When something is missing, the failing action ends with one line that say
 
 | Line | Where | What it means |
 | --- | --- | --- |
-| `the host runner is not reachable: enable lingering for the service user (loginctl enable-linger) and keep the "host access" block in the unit` | the Host Shell terminal, and the ✎ install actions on the Host Shell | The service cannot reach the user's systemd manager: lingering is off (step 2), or the host access block was removed. If you removed it on purpose, this is the expected line. |
-| `the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service` | the Host Shell terminal | The session was started, but the service cannot see it: step 6 was skipped, or the directory was created after the service started. Do step 6, then restart the service. |
-| `the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service` | the Host Shell terminal | The same cause as the line above, or the session failed to start (the reason is in `journalctl -u tmuxifier`). Check that `/tmp/tmux-<uid>` exists and is owned by the service user, and that the unit binds that same directory with `BindPaths=-/tmp/tmux-<uid>`; then restart the service. |
+| `the host runner is not reachable: enable lingering for the service user (loginctl enable-linger), keep the "host access" block in the unit, then restart the service` | the Host Shell terminal, and the ✎ install actions on the Host Shell | The service cannot reach the user's systemd manager: lingering is off (step 2), the manager was not running when the service started or has restarted since, or the host access block was removed. Fix the cause, then restart the service. The restart is part of the fix: the unit binds the manager's sockets when it starts, so a socket that was missing then stays missing inside the sandbox until the service restarts. If you removed the block on purpose, this is the expected line. |
+| `the Host Shell session was started but is not visible to the service: either its shell exited at once, or the tmux socket directory is not bound into the unit (docs/DEPLOY.md, "Install the service"); fix that and restart the service` | the Host Shell terminal | The session was started, but the service cannot see it. Either the session's shell exited as soon as it started (for example a shell framework choice whose shell is no longer installed, or an rc file that exits: check with `sudo -iu tmuxifier` that the shell stays open), or step 6 was skipped, or the directory was created after the service started (do step 6). Then restart the service. |
+| `the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service` | the Host Shell terminal | The tmux socket directory bind, as in the line above (after the first open, a missing bind prints this line instead), or the session failed to start (the reason is in `journalctl -u tmuxifier`). Check that `/tmp/tmux-<uid>` exists and is owned by the service user, and that the unit binds that same directory with `BindPaths=-/tmp/tmux-<uid>`; then restart the service. |
 | `cmake is not installed. Install it as root, then retry: apt-get install -y cmake` | the failed voice install job (Settings → Voice) | A server that is not root never runs `apt-get`. Install `cmake` as root, then run the install again. |
 | `the APK build needs the unit's "host access" block. Build by hand: cd android && ./gradlew --no-daemon assembleRelease` | the failed Build app job (Settings → Devices) | The host access block is missing. Build by hand (see [Running without host access](#running-without-host-access)). |
 | `The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.` | the Host Shell's ✎ dialog, after choosing a shell framework | A package the framework installer needs is missing (the line names `zsh`, `git` and `curl`), and only root can install it. Install it as root, then retry. |
@@ -577,13 +606,20 @@ needs:
 - **Writable:** `/opt/tmuxifier/data`; `/opt/tmuxifier/vendor/whisper`, if it existed when the
   service started; `~/.ssh` (ssh appends to `known_hosts`, and `ssh-keygen -R` rewrites it by
   rename, so the directory, not the file, has to be writable); `~/.tmuxifier-uploads`; the Host
-  Shell's tmux socket directory, `/tmp/tmux-<uid>`; and the service's own private `/tmp`.
+  Shell's tmux socket directory, `/tmp/tmux-<uid>` (host access block); and the service's own
+  private `/tmp`.
 - **Read-only:** `~/.tmuxifier-agent`, `~/.codex/auth.json` when present, and the rest of the
   checkout, including `.env`, `config.json`, `tls/`, `dist/` and `node_modules/`. The server
   process itself cannot rewrite its code or its configuration files, but it can write
   `vendor/whisper`, which holds a binary it runs; what a compromised server can do through the
   Host Shell is in the table below.
 - **Not visible:** everything else in the service user's home (`ProtectHome=tmpfs`).
+- **Added by the host access block:** the two sockets of the service user's systemd manager,
+  `/run/user/<uid>/bus` and `/run/user/<uid>/systemd/private`, and the tmux socket directory
+  `/tmp/tmux-<uid>`. They are the way out of the sandbox. Through the manager's sockets the
+  server asks that manager to run a program, and through the tmux socket it reaches the Host
+  Shell's tmux server; both run outside the sandbox, as the service user. The manager's sockets
+  are bound read-only, which does not stop the server from talking to them.
 
 The unit also sets `NoNewPrivileges=true`, `PrivateTmp=true`, `PrivateDevices=true`, an empty
 `CapabilityBoundingSet=` and `AmbientCapabilities=`, `SystemCallFilter=@system-service`,
@@ -601,11 +637,17 @@ Against *full* code execution in the server it changes the result on the host, n
 
 | A compromised server can… | Host access block present | Block removed |
 | --- | --- | --- |
-| become root on the host | only by capturing the sudo password as the operator types it, or by typing into a pane that is already root | no |
-| run code unconfined as the service user | yes, by typing into the Host Shell (by design) | no |
+| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout | no |
+| run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, until someone runs `ssh` as the service user with a `~/.ssh/config` the server wrote (see [Limits to know](#limits-to-know)) |
 | change its own code or config | through the Host Shell, when the service user owns the checkout | no |
 | read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no |
 | use the fleet SSH key, the sealed secrets, the Proxmox token | yes | yes |
+
+The last row includes this host: any account on it that lists the fleet key in its
+`authorized_keys` is one the server can `ssh` into from inside the sandbox, with or without the
+block (step 9 checks for it). And code run unconfined as the service user, however it gets
+there, leads on to the first row: it can edit that user's rc files and wait for the sudo
+password.
 
 **Full code execution in the server is still the fleet.** The last row is why this is a first
 step and not the last one. Root on a box that hosts the Tmuxifier machine (a hypervisor in the
@@ -613,23 +655,48 @@ box list) is a way back to the host that no unit file can close.
 
 ### Limits to know
 
-- **The sudo password passes through the server.** When you type it into the browser's Host
-  Shell, it travels through the server. That is the first row of the table.
-- **A root shell left open is root for the server.** The server can type into any pane, so a
-  pane that is already root is the table's other route to root. Use `sudo` for a single command
-  where you can, and when you open a root shell with `sudo -i`, `exit` it when you are done. The
-  Host Shell's tmux session survives restarts, so a forgotten root shell stays open.
+- **The sudo password can be captured wherever you type it as the service user.** With the host
+  access block present, in the browser's Host Shell it travels through the server, and in any
+  other shell of that user it is read by a shell whose rc files the server can edit. That is the
+  first of the three routes to root in the table's first row.
+- **A root shell left open, or a sudo ticket, is root for the server.** The server can type into
+  any pane, so a pane that is already root, or one where `sudo` still runs without asking for the
+  password, is the second route. Use `sudo` for a single command where you can, end the ticket
+  with `sudo -k` when you are done, and when you open a root shell with `sudo -i`, `exit` it when
+  you are done. The Host Shell's tmux session survives restarts, so a forgotten root shell stays
+  open.
+- **Root must not run anything from the checkout.** With the host access block present a
+  compromised server is the service user, who owns the checkout, so anything root later
+  executes from it is root for the server: `npm install` or `npm run build` as root, `git` as
+  root (a hook or a config in the repository), or a unit file installed from `deploy/` without
+  reading it. That is the third route. Work in the checkout as the service user, never as root.
 - **The server can write `~/.ssh`,** `authorized_keys` included. The `DenyUsers` rule from step 4
-  is what stops that becoming a login to the host as the service user.
+  is what stops that becoming a login to the host as the service user. It can also write
+  `~/.ssh/config`, and a `ProxyCommand`, `Match exec` or `LocalCommand` there runs outside the
+  sandbox the next time anyone runs `ssh`, `scp` or git over ssh as the service user. So with
+  the host access block removed, the table's "no" for running code unconfined as the service
+  user holds only until someone next runs ssh as that user. Before you run ssh by hand as the
+  service user, look at `~/.ssh/config`; better, distribute box keys from another account. The
+  unit does not bind
+  `config` read-only, because a single-file bind goes stale when an editor replaces the file,
+  which would hide new `Host` entries from the server until a restart. Making `~/.ssh` read-only,
+  with `known_hosts` kept under `data/`, is the proper fix and is not in this release.
 - **The server can write `vendor/whisper`** when the directory existed at start. If you later run
   `npm run setup-voice` by hand, you run a tree the server could have altered.
 - **The sandbox does not filter network traffic.** The server has to reach arbitrary boxes and
-  service tiles.
+  service tiles. With the fleet key that includes any account on this host that trusts it
+  (step 9).
 - **A recreated agent directory goes unseen.** The server sees `~/.tmuxifier-agent` through a
   bind made when the service starts. If you delete and recreate that directory, the server keeps
   reading the old one, and the Host Shell's agent state goes stale until you restart the service.
   The agent hook never deletes the directory, only creates it, so only an `rm -r` of yours does
   this.
+- **A Codex login made after the service started is not seen.** The unit binds
+  `~/.codex/auth.json` as a single file, and only if it exists at the moment the service starts. A
+  `codex login` done later is not visible to the server until you restart the service (the AI-auth
+  readiness row keeps saying there is no Codex login), and if the file is replaced later the
+  server may keep using the old one until a restart. Restart the service after `codex login`, and
+  after logging in again. This is a known limit of the single-file bind.
 - **The Android build runs outside the sandbox,** as the service user, with that user's own
   environment and not the service's. Point Gradle at the SDK with `android/local.properties`,
   not with `ANDROID_HOME` in the unit.
@@ -649,8 +716,10 @@ principle already states, and a root install without the sandbox is not limited 
 ## Running without host access
 
 A deployment that does not want the Host Shell can remove the host access block and get a server
-with no way to run anything outside the sandbox. In `/etc/systemd/system/tmuxifier.service`,
-delete every line from the one that contains `host access: BEGIN` through the one that contains
+with no way of its own to run anything outside the sandbox (what remains is under [Limits to
+know](#limits-to-know): a `~/.ssh/config` the server wrote, and an account on this host that
+trusts the fleet key). In `/etc/systemd/system/tmuxifier.service`, delete every line from the
+one that contains `host access: BEGIN` through the one that contains
 `host access: END`:
 
 ```text
@@ -688,11 +757,18 @@ An install that runs as root keeps working without any of this (see [Updating an
 deployment](#updating-an-existing-deployment)). Moving to the sandboxed unit is opt-in. Nothing
 is moved, only copied, until the cutover, and the old unit stays in place for rollback.
 
+An install bound to a port below 1024 cannot move as is: the unit grants no capabilities, so the
+server, no longer root, cannot bind it. Move it to a port of 1024 or above first
+(`TMUXIFIER_PORT`), behind a reverse proxy or tunnel if clients need the low port.
+
 **Before the cutover** (the old service keeps running):
 
-1. Do steps 1 to 4 of [Install the service](#install-the-service): the user, a password,
+1. Update and build the checkout as under [Updating an existing
+   deployment](#updating-an-existing-deployment), so this version's code and its `deploy/` files
+   exist.
+2. Do steps 1 to 4 of [Install the service](#install-the-service): the user, a password,
    lingering, its home directories and the sshd rule.
-2. Copy the SSH identity into the service user's `~/.ssh`. It is the same key, so no box
+3. Copy the SSH identity into the service user's `~/.ssh`. It is the same key, so no box
    changes. Use your own key file names; the loop skips what does not exist.
 
    ```bash
@@ -702,13 +778,17 @@ is moved, only copied, until the cutover, and the old unit stays in place for ro
    ```
 
    If `config` names paths under `/root` (`IdentityFile`, `Include`), change them to the new home.
-3. Copy what you use in the Host Shell from root's home into `/home/tmuxifier`, then
+4. Check that the key does not open this host: run the command from step 9 of [Install the
+   service](#install-the-service). Here the service user's key is root's old key, so root's own
+   `/root/.ssh/authorized_keys` is the first place to look. Remove that key's line from each file
+   the command names (if you log in to root with that key yourself, set up another key first).
+5. Copy what you use in the Host Shell from root's home into `/home/tmuxifier`, then
    `sudo chown -R tmuxifier:tmuxifier /home/tmuxifier`: shell rc files, agent settings and
    logins (`~/.claude`, `~/.codex`), git and `gh` credentials, the Gradle cache. Fix absolute
    `/root` paths inside what you copied. The Claude Code hooks and voice link you installed from
    the Host Shell's ✎ dialog went into root's home: tick them again after the move so they land
    in the new account.
-4. Find every setting in `.env` (or `config.json`) that names a file by a path outside the repo
+6. Find every setting in `.env` (or `config.json`) that names a file by a path outside the repo
    folder, copy each file into the repo folder (see [Settings that name a
    file](#settings-that-name-a-file)), and change the setting to the new path. Typical ones are
    the FCM files and TLS files kept under root's home. Write the new path relative to the repo
@@ -763,8 +843,18 @@ sudo systemctl restart tmuxifier
 ```
 
 On the sandboxed unit, run everything except the restart as the service user (it owns the
-checkout). The restart needs your own `sudo`, or the sudoers line from step 1 of
-[Install the service](#install-the-service).
+checkout), never as root (see [Limits to know](#limits-to-know)). The restart needs your own
+`sudo`, or the sudoers line from step 1 of [Install the service](#install-the-service).
+
+The installed unit is a copy of `deploy/tmuxifier.service`, and the tmpfiles entry a copy of
+`deploy/tmuxifier.tmpfiles.conf`. A later change to `deploy/` reaches a sandboxed install only
+when you repeat steps 6 and 7 of Install the service, then `sudo systemctl daemon-reload` and the
+restart. Those steps run as root and read files from a tree the service user can write, so read
+what changed first, as the service user, right after the pull:
+
+```bash
+git diff ORIG_HEAD HEAD -- deploy/
+```
 
 `.env`, `tls/`, and `data/` are gitignored, so `git pull` never touches your secrets or state.
 

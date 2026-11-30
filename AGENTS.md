@@ -210,7 +210,8 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   sites, the voice-link installer (its resident silence feeder, or the FIFO has no writer and
   `snd_pcm_open` hangs) and the audio writer (it forks its successor); every other unit ends with
   its main process. F4 and F5 are measured facts in
-  `docs/superpowers/specs/2026-11-30-server-sandbox-design.md` (the facts file's own numbers are U1-U6).
+  `docs/superpowers/specs/2026-11-30-server-sandbox-design.md`; the facts file,
+  `docs/superpowers/specs/2026-11-30-server-sandbox-facts.md`, numbers its own U1-U6.
 
 ## Architecture (`src/server/`)
 
@@ -221,10 +222,11 @@ injected as arguments — that is what makes them testable without mocks. Follow
 
 - `index.js` — entrypoint: loads config, fails fast on missing mode-specific auth config, wires
   everything, serves `dist/`, listens. `loadStartupConfig` turns a config that refuses to load
-  into one line and exit 1. One block reads `config.hostRunner` and decides local execution:
-  `direct` hands no construction site anything new; `user-manager` builds the host runner and
-  hands it to `localTmuxScope`, `localShellActions`' home transports, the local sampler (its
-  sweep throttled to once per 30 s) and the APK build.
+  into one line and exit 1. One block reads `config.hostRunner` and decides local execution: it
+  builds the host runner only for `user-manager` and calls `hostWiringFor` (in `hostRunner.js`,
+  tested there), whose slices it hands to `localTmuxScope`, `localShellActions`' home
+  transports, the local sampler and the APK build; `direct` gets `{}`, so no construction site
+  is handed anything new.
 - `config.js` / `envFile.js` / `configFile.js` — config merge, `.env` parse/upsert (`0o600`),
   `config.json` parsing. `hostRunner` is `direct` (the default, and what every root install keeps)
   or `user-manager` (set by the shipped unit, not `.env`); any other value refuses to load rather
@@ -236,10 +238,16 @@ injected as arguments — that is what makes them testable without mocks. Follow
   command) and `pipe` (a long-lived script), over fixed argv with the unit name and env names
   validated where used. Every script unit carries `LogLevelMax=notice`, `run`/`exec` give the
   script an empty stdin (a non-root `chsh` prompt then fails at once), and a timeout stops the
-  unit, not only the client. Two forms: the default dies with its main process, `leaveResident`
-  stops with `kill --kill-whom=main`. An unreachable user manager is the one `HOST_RUNNER_DOWN`
-  line. Also `throttle`, `apkRunVia` (`APK_HOST_RUNNER_DOWN`) and `SWEEP_SCRIPT` (the Host
-  Shell's OSC sweep, exits 0 when no reporter is installed). Test: `test/hostRunner.test.js`.
+  unit, not only the client. `start` is bounded too (30 s: the unit is stopped, the client
+  killed, and it rejects), so a hung user manager cannot hold the Host Shell's shared ensure.
+  Two forms: the default dies with its main process, `leaveResident` stops with
+  `kill --kill-whom=main`. An unreachable user manager is the one `HOST_RUNNER_DOWN` line, which
+  ends with restarting the service (the unit binds the manager's sockets when it starts). Also
+  `throttle`, `apkRunVia` (`APK_HOST_RUNNER_DOWN`), `SWEEP_SCRIPT` (the Host Shell's OSC sweep,
+  exits 0 when no reporter is installed) and `hostWiringFor({ mode, hostRunner })`, the pure
+  mode block `index.js` calls: `{}` for `direct` (a runner is ignored), the four slices
+  `tmuxScope`, `shellActions`, `sampler` (sweep throttled to once per 30 s) and `apkBuild` for
+  `user-manager`, which without a runner throws. Test: `test/hostRunner.test.js`.
 - `jsonFile.js` — atomic JSON persistence (temp + rename), quarantines an unparseable file to
   `<file>.corrupt-<ts>` instead of reading it as empty, writes `0o600`.
 - `debouncedJsonStore.js` — the debounced store behind the six job stores (`fleetStore`,
@@ -473,9 +481,11 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   start is `{ created: false }`; runner unreachable is `HOST_RUNNER_DOWN`; visible after a
   successful start is `{ created: true }`; visible after a rejected start is `{ created: false }`
   with no error (another viewer won); started but still invisible is
-  `HOST_SHELL_SOCKET_DIR_MISSING`; failed and still invisible is `HOST_SHELL_START_FAILED`. The
-  last two send the reader to `docs/DEPLOY.md`, "Install the service" (the tmpfiles entry), so
-  that heading must stay.
+  `HOST_SHELL_SOCKET_DIR_MISSING` (its shell exited at once, or the socket directory is not
+  bound: the server cannot tell which); failed and still invisible is `HOST_SHELL_START_FAILED`.
+  The last two send the reader to `docs/DEPLOY.md`, "Install the service" (the tmpfiles entry),
+  so that heading must stay. In `user-manager` mode each `has-session` carries a 5 s timeout, so a
+  hung tmux cannot hold the shared flight; `direct` mode's call is unchanged.
 - `localAgent.js` — Host Shell stand-in for the status probe, shaped like a box probe and parsed
   by `status.js`'s own allowlisting parsers; it lists sessions, windows (≤200 rows, without which
   no pane could be placed) and panes. `LOCAL_BOX_ID` is declared here to keep node-pty
@@ -1469,10 +1479,18 @@ with `TMUXIFIER_HOST_RUNNER=user-manager`. The Host Shell is that user's shell, 
 sandbox: `sudo` asks for its password, and no sudo rule beyond exactly
 `systemctl restart tmuxifier` is documented, because the server can type into that shell. The limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up. A fully
 compromised server still has the fleet SSH key, the key that opens every sealed secret and the
-Proxmox token. With the host access block it can type into the Host Shell, so it reaches root on
-the host only by capturing the sudo password as the operator types it, or by typing into a pane
-that is already root (the operator uses `sudo` for single commands and `exit`s any root shell);
-without the block it cannot run anything outside the sandbox. The server can write `~/.ssh`, so an sshd
+Proxmox token; the fleet key also opens any account on the host that trusts it, so the install
+checks that none does and that the host is not in its own box list. With the host access block
+it can type into the Host Shell and ask the service user's systemd manager to run anything, so
+it reaches root on the host by three routes: capturing the sudo password wherever the operator
+types it as the service user (the server can edit that user's rc files); typing into a pane that
+is already root or still holds a sudo ticket (the install guide asks the operator to use `sudo`
+for single commands, `sudo -k` after, and to `exit` any root shell); and root running anything
+from the checkout, which the service user owns (`npm`, `git`, a unit file installed from
+`deploy/`). Without the block it has no way of its own outside the sandbox, but it can write
+`~/.ssh/config`, which runs outside it the next time anyone runs ssh as the service user (the
+unit does not bind `config` read-only: a single-file bind goes stale when an editor replaces the
+file). The server can write `~/.ssh`, so an sshd
 `DenyUsers` rule for the service user is part of the install. It can write `vendor/whisper`, a
 recreated `~/.tmuxifier-agent` goes unseen until a restart, and no network traffic is filtered. A
 config value that names a file must name one inside the repo folder. An existing root install keeps
