@@ -4,6 +4,12 @@
 
 **A self-hosted command center for AI coding agents running across your own machines.**
 
+[![Tmuxifier with two terminals docked side by side, each a Claude Code session on a different box. The agent on api-01 has written tests and is waiting on a message thread; the agent on web-01 is doing the task that message gave it. The sidebar lists four boxes with their agents: one done, one blocked on a question, two working.](docs/screenshots/agents-v1.24.png)](docs/screenshots/agents-v1.24.png)
+
+*Four boxes, four Claude Code agents: two working, one finished, one waiting on you. `api-01` has
+just handed `web-01` a task over agent messaging and is waiting for its report. Close the tab and
+all of it keeps running.*
+
 Tmuxifier runs Claude Code, OpenCode, Codex, pi and Antigravity in persistent tmux sessions on
 your headless boxes, shows you the moment one of them is working, finished, or waiting on you,
 lets agents on different boxes hand each other work, and manages the boxes they run on — from
@@ -75,10 +81,10 @@ the same state.
 
 ## Screenshots
 
-| Persistent remote terminals | Fleet standby dashboard |
+| Agent messaging | Agents board |
 |:---:|:---:|
-| [![A browser terminal docked in Tmuxifier, attached to a tmux session running on the box, showing a test suite run to completion with the tmux status bar along the bottom](docs/screenshots/terminal-v1.19.png)](docs/screenshots/terminal-v1.19.png) | [![Tmuxifier's standby dashboard: a fleet grid showing each box's reachability and session count, beside a sidebar of boxes grouped by tag with CPU, memory, and disk readouts](docs/screenshots/dashboard-v1.19.png)](docs/screenshots/dashboard-v1.19.png) |
-| The tmux session runs on the box, not in the browser — close the tab or lose the network and the work carries on. Reconnecting reattaches it. | The standby dashboard fills the stage whenever no terminal is docked — click any box to reattach to its on-box tmux session. |
+| [![The Messages drawer showing one thread between two boxes: the task the agent on api-01 sent to the agent on web-01, and web-01's report of what it changed, each marked delivered, with a Stop button on the thread](docs/screenshots/agent-messaging-v1.24.png)](docs/screenshots/agent-messaging-v1.24.png) | [![Tmuxifier's standby dashboard: an agents board with one column each for needs you, done, working and idle, above a fleet card per box, beside the sidebar of boxes grouped by tag with each agent's state](docs/screenshots/agents-board-v1.24.png)](docs/screenshots/agents-board-v1.24.png) |
+| Every message an agent sends another goes through Tmuxifier: the task, the report, who sent each and whether it arrived. Any thread can be stopped. | The standby dashboard fills the stage whenever no terminal is docked. Agents are sorted by what they need from you; a click jumps to that agent's pane. |
 
 | Fleet Command | Proxmox LXC provisioning |
 |:---:|:---:|
