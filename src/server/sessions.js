@@ -154,7 +154,11 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
     return entry;
   }
 
-  function openLocal({ key, shell, size }) {
+  // `attachOnly` (hostRunner = user-manager): the session was created outside
+  // the sandbox by localTmuxScope, and this client must never create one — a
+  // session made here would be a confined shell that looks normal. An absent
+  // session then fails to attach and the pty exits.
+  function openLocal({ key, shell, size, attachOnly = false }) {
     const existing = entries.get(key);
     if (existing && !existing.exited) {
       if (existing.graceTimer) { clearTimeout(existing.graceTimer); existing.graceTimer = null; }
@@ -164,9 +168,15 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
     // same flag and rationale in buildAttachArgv).
     // No `-D` — see buildAttachArgv. The host's own shell is viewable from
     // several machines too, and it has the same one-screen-per-viewer need.
-    const args = ['-u', 'new-session', '-A', '-s', localSession];
-    if (shell === 'omz') args.push('exec zsh');
-    else if (shell === 'omb') args.push('exec bash');
+    let args;
+    if (attachOnly) {
+      // `=` pins the target to the exact name; a bare name prefix-matches.
+      args = ['-u', 'attach-session', '-t', `=${localSession}`];
+    } else {
+      args = ['-u', 'new-session', '-A', '-s', localSession];
+      if (shell === 'omz') args.push('exec zsh');
+      else if (shell === 'omb') args.push('exec bash');
+    }
     const pty = spawn('tmux', args, {
       name: 'xterm-256color',
       cols: size.cols,

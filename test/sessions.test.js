@@ -569,3 +569,26 @@ test('only allowlisted modes are restored', () => {
   mgr.attach(entry, (d) => { got += d; });
   expect(got.startsWith('\x1b[?1006h\x1b[0m')).toBe(true);
 });
+
+test('openLocal attachOnly attaches to the exact session and never creates one', () => {
+  const calls = [];
+  const mgr = createSessionManager({ spawn: (cmd, args) => { calls.push([cmd, args]); return fakePty(); } });
+  mgr.openLocal({ key: 'l1', shell: 'omz', size: { cols: 80, rows: 24 }, attachOnly: true });
+  // No new-session and no shell command: a session created here would live in
+  // the sandbox, so an absent session must fail to attach, not appear.
+  expect(calls).toEqual([['tmux', ['-u', 'attach-session', '-t', '=local']]]);
+});
+
+test('openLocal without attachOnly still creates the session (new-session -A)', () => {
+  const calls = [];
+  const mgr = createSessionManager({ spawn: (cmd, args) => { calls.push([cmd, args]); return fakePty(); } });
+  mgr.openLocal({ key: 'l2', shell: 'omz', size: { cols: 80, rows: 24 } });
+  expect(calls).toEqual([['tmux', ['-u', 'new-session', '-A', '-s', 'local', 'exec zsh']]]);
+});
+
+test('openLocal attachOnly honours a custom local session name, exactly', () => {
+  const calls = [];
+  const mgr = createSessionManager({ localSession: 'hostsh', spawn: (cmd, args) => { calls.push([cmd, args]); return fakePty(); } });
+  mgr.openLocal({ key: 'l3', shell: 'none', size: { cols: 80, rows: 24 }, attachOnly: true });
+  expect(calls).toEqual([['tmux', ['-u', 'attach-session', '-t', '=hostsh']]]);
+});

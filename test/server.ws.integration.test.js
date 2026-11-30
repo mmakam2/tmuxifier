@@ -10,6 +10,7 @@ import { createSessionManager, terminalKey, localKey } from '../src/server/sessi
 import { hashPassword, COOKIE_NAME } from '../src/server/auth.js';
 import { resolveTools, buildEnsureTmuxRemote } from '../src/server/boxActions.js';
 import { setupLocalBox } from './helpers/localBox.js';
+import { HOST_RUNNER_DOWN } from '../src/server/hostRunner.js';
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 let teardown;
@@ -506,19 +507,20 @@ test('WS drops non-string input frames instead of throwing; session keeps workin
 }, 10000);
 
 // Builds a server whose box has a setup job in the given status.
-async function gateFixture(status, extra = {}) {
+async function gateFixture(status, extra = {}, configExtra = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-gate-'));
   const config = {
     bindAddress: '127.0.0.1', port: 0, hostKeyPolicy: 'accept-new', graceSeconds: 5,
     passwordHash: await hashPassword('pw'), cookieSecret: 'sek', dataDir: dir,
     sshConfigPath: path.join(dir, 'nope'), localShell: 'omz',
+    ...configExtra,
   };
   const store = createStore({ dataDir: dir, sshConfigPath: config.sshConfigPath });
   const saved = await store.addBox({ host: '192.168.1.10', sessionName: 'web' });
   const state = { opened: false, provisioned: false, openKeys: [], localKeys: [] };
   const sessions = {
     open({ key }) { state.opened = true; state.openKeys.push(key); return {}; },
-    openLocal({ key }) { state.localKeys.push(key); return {}; },
+    openLocal(opts) { state.localKeys.push(opts.key); (state.localOpens ??= []).push(opts); return {}; },
     provision() { state.provisioned = true; return {}; },
     attach() {}, write() {}, resize() {}, detach() {}, close() {}, closeIfUnwatched() {}, onExit() {},
   };
@@ -558,6 +560,48 @@ test('/term refuses a box whose setup job is running', async () => {
   expect(code).toBe(1008);
   expect(reason).toBe('setting up');
   expect(state.opened).toBe(false);
+}, 10000);
+
+// The Host Shell under the sandbox: the session is created outside it by the
+// host runner, and /term only ever attaches. A failed creation is one line the
+// operator can act on, never a shell that looks normal and is confined.
+async function openLocalTerm(port, cookie) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/term?box=__local__&cols=80&rows=24`, { headers: { cookie } });
+  const messages = [];
+  ws.on('message', (d) => messages.push(d.toString()));
+  const { code, reason } = await new Promise((resolve, reject) => {
+    ws.on('close', (c, r) => resolve({ code: c, reason: r.toString() }));
+    ws.on('error', reject);
+  });
+  return { messages, code, reason };
+}
+
+test('/term local, user-manager: a failed host-runner creation is one line, then 1008, and nothing opens', async () => {
+  const localTmuxScope = { ensure: async () => ({ created: false, error: HOST_RUNNER_DOWN }) };
+  const { port, cookie, state } = await gateFixture(null, { localTmuxScope }, { hostRunner: 'user-manager' });
+  const { messages, code, reason } = await openLocalTerm(port, cookie);
+  expect(messages).toEqual([HOST_RUNNER_DOWN]);
+  expect(code).toBe(1008);
+  expect(reason).toBe('host shell unavailable');
+  expect(state.localKeys).toEqual([]);
+}, 10000);
+
+test('/term local, user-manager: a created or existing session is attached only', async () => {
+  const localTmuxScope = { ensure: async () => ({ created: false }) };
+  const { port, cookie, state } = await gateFixture(null, { localTmuxScope }, { hostRunner: 'user-manager' });
+  const res = await raceOpenClose(`ws://127.0.0.1:${port}/term?box=__local__&cols=80&rows=24&client=c1`, cookie);
+  expect(res.open).toBe(true);
+  expect(state.localOpens).toEqual([{ key: localKey('c1'), shell: 'omz', size: { cols: 80, rows: 24 }, attachOnly: true }]);
+}, 10000);
+
+test('/term local, direct: an ensure error is not acted on and openLocal creates as it always did', async () => {
+  // direct mode's ensure never returns an error; even if one were returned the
+  // direct path is untouched: it opens with new-session -A, no attachOnly.
+  const localTmuxScope = { ensure: async () => ({ created: false, error: 'ignored' }) };
+  const { port, cookie, state } = await gateFixture(null, { localTmuxScope });
+  const res = await raceOpenClose(`ws://127.0.0.1:${port}/term?box=__local__&cols=80&rows=24&client=c1`, cookie);
+  expect(res.open).toBe(true);
+  expect(state.localOpens).toEqual([{ key: localKey('c1'), shell: 'omz', size: { cols: 80, rows: 24 } }]);
 }, 10000);
 
 test('/term connects once the setup job is done', async () => {

@@ -2578,12 +2578,25 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
         // pty attaches: if the pty's new-session -A auto-starts the server, it
         // lands in this service's cgroup and dies with the next restart.
         // ensure() never rejects — a host without systemd-run just falls back.
-        if (localTmuxScope) await localTmuxScope.ensure(config.localShell);
+        const ensured = localTmuxScope ? await localTmuxScope.ensure(config.localShell) : null;
         if (socketClosed || socket.readyState !== 1) return;
+
+        // user-manager: the session is created outside the sandbox and this
+        // pty only attaches. A failed creation is one line naming the manual
+        // step, never a shell created here (it would be confined).
+        const attachOnly = config.hostRunner === 'user-manager';
+        if (attachOnly && ensured?.error) {
+          try { socket.send(ensured.error); } catch {}
+          socket.close(1008, 'host shell unavailable');
+          return;
+        }
 
         let entry;
         try {
-          entry = sessions.openLocal({ key: localKey(req.query.client), shell: config.localShell, size });
+          entry = sessions.openLocal({
+            key: localKey(req.query.client), shell: config.localShell, size,
+            ...(attachOnly ? { attachOnly: true } : {}),
+          });
         } catch (err) {
           const msg = err?.message || 'session error';
           try { socket.send(msg); } catch {}
