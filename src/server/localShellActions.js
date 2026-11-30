@@ -88,27 +88,39 @@ const readOpencodeAssetDefault = () => fs.promises.readFile(new URL('./assets/tm
 const readOscAssetDefault = () => fs.promises.readFile(new URL('./assets/tmuxifier-osc-reporter.py', import.meta.url));
 const readHookAssetDefault = () => fs.promises.readFile(new URL('./assets/tmuxifier-agent-hook.sh', import.meta.url));
 
+// Two kinds of local action. The ones that only talk to the tmux socket
+// (paneSnapshot, selectWindow) are direct children of the server and use
+// `run`. The ones that write the service user's home (installing a shell
+// framework, the agent hook, the OpenCode plugin, the OSC reporter, the voice
+// link and its audio writer) take their own transport, `homeRun`,
+// `homeRunStdin` and `homePipe`: a sandboxed server passes the host runner's
+// there, so they run outside the sandbox. Each defaults to today's behaviour
+// (`run`, `runStdin`, `pipe` under /bin/sh), so nothing changes without them.
+// `leaveResident: true` marks the two call sites whose script must be allowed
+// to leave a process running after it exits: the voice link's installer (its
+// silence feeder) and its audio writer (which forks its successor).
+//
 // localSession must match the session name the session manager attaches
 // (sessions.openLocal) — threading it here keeps the two from silently
 // diverging if the knob is ever set to a non-default value.
-export function createLocalShellActions({ run = runLocalShellScript, runStdin = runLocalScriptStdin, readHookAsset = readHookAssetDefault, readOpencodeAsset = readOpencodeAssetDefault, readOscAsset = readOscAssetDefault, pipe = sshPipe, cwd = os.homedir(), env = process.env, localSession = 'local' } = {}) {
+export function createLocalShellActions({ run = runLocalShellScript, runStdin = runLocalScriptStdin, homeRun = run, homeRunStdin = runStdin, homePipe = (script) => pipe(['-c', script], { cmd: '/bin/sh', env }), readHookAsset = readHookAssetDefault, readOpencodeAsset = readOpencodeAssetDefault, readOscAsset = readOscAssetDefault, pipe = sshPipe, cwd = os.homedir(), env = process.env, localSession = 'local' } = {}) {
   // The SSH pusher's transport signature is (box, script, bytes); the host has
   // no box, so the local transport drops that argument. Everything else —
   // installer script, result parsing, skip/error mapping — is the pusher's,
   // so the two install paths cannot drift.
   const hooksPusher = createAgentHooksPusher({
-    runStdin: (_box, script, bytes) => runStdin(script, bytes, { cwd, env }),
+    runStdin: (_box, script, bytes) => homeRunStdin(script, bytes, { cwd, env }),
     readAsset: readHookAsset,
   });
   const voiceLinkPusher = createVoiceLinkPusher({
-    runStdin: (_box, script, bytes) => runStdin(script, bytes, { cwd, env }),
+    runStdin: (_box, script, bytes) => homeRunStdin(script, bytes, { cwd, env, leaveResident: true }),
   });
   const opencodePluginPusher = createOpencodePluginPusher({
-    runStdin: (_box, script, bytes) => runStdin(script, bytes, { cwd, env }),
+    runStdin: (_box, script, bytes) => homeRunStdin(script, bytes, { cwd, env }),
     readAsset: readOpencodeAsset,
   });
   const oscReporterPusher = createOscReporterPusher({
-    runStdin: (_box, script, bytes) => runStdin(script, bytes, { cwd, env }),
+    runStdin: (_box, script, bytes) => homeRunStdin(script, bytes, { cwd, env }),
     readAsset: readOscAsset,
   });
   const paneFlight = createSingleFlight();
@@ -155,7 +167,7 @@ export function createLocalShellActions({ run = runLocalShellScript, runStdin = 
     async ensureReady(shell) {
       const script = buildEnsureLocalShellScript(shell, localSession);
       if (!script) return { ok: true };
-      const res = await run(script, { cwd, env, timeout: SETUP_TIMEOUT_MS });
+      const res = await homeRun(script, { cwd, env, timeout: SETUP_TIMEOUT_MS });
       if (res.code !== 0) {
         const msg = String(res.stderr || res.stdout || '').trim() || 'could not install local shell framework';
         throw new Error(msg);
@@ -177,9 +189,10 @@ export function createLocalShellActions({ run = runLocalShellScript, runStdin = 
     // Host Shell's voice link: the same writer a box runs, spawned locally
     // under /bin/sh (sshPipe's test-only `cmd` injection is exactly the seam
     // a local transport needs). HOME comes from `env`, so the FIFO is this
-    // host's own ~/.tmuxifier-voice/mic.
+    // host's own ~/.tmuxifier-voice/mic. The writer forks its successor on a
+    // handover, hence leaveResident.
     openAudioSink() {
-      return pipe(['-c', buildVoiceWriterRemote()], { cmd: '/bin/sh', env });
+      return homePipe(buildVoiceWriterRemote(), { leaveResident: true });
     },
   };
 }

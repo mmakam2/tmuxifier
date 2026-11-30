@@ -100,17 +100,22 @@ function runSweepDefault(home) {
   });
 }
 
-export function createLocalAgentSampler({ home = os.homedir(), runTmux = runTmuxDefault, runSweep = runSweepDefault } = {}) {
+// Whether the OSC reporter is installed in `home`. It is the sampler's one read
+// of the home directory, so it is injectable: a sandboxed server cannot see the
+// service user's home and is handed a check that runs outside the sandbox.
+const hasReporterDefault = (home) => fs.existsSync(path.join(home, '.tmuxifier-osc', 'reporter.py'));
+
+export function createLocalAgentSampler({ home = os.homedir(), runTmux = runTmuxDefault, runSweep = runSweepDefault, hasReporter = hasReporterDefault } = {}) {
   return {
     // Never rejects: a sampler failure must never disturb the poll loop.
     async sample() {
       const out = { reachable: true };
       // Host Shell parity with the SSH probe's sweep fragment: when the OSC
       // reporter is installed, let it (re)attach to agent panes before we list.
-      // It can never affect the sample: any failure, even a synchronous throw,
-      // is swallowed.
+      // It can never affect the sample: any failure, even a synchronous throw
+      // or a rejecting (async) `hasReporter`, is swallowed.
       try {
-        if (fs.existsSync(path.join(home, '.tmuxifier-osc', 'reporter.py'))) await runSweep(home);
+        if (await hasReporter(home)) await runSweep(home);
       } catch { /* sweep is best-effort */ }
       try {
         const res = await runTmux(['ls', '-F', STATUS_FMT]);

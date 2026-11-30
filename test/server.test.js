@@ -723,6 +723,35 @@ test('PATCH /api/local-shell does not persist shell framework when local setup f
   await expect(fs.stat(path.join(dir, 'config.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+// In user-manager mode the framework install runs as the service user, who is
+// not root: a missing package cannot be fixed by retrying, so the one line
+// the operator sees names the manual step. The direct-mode message (the
+// server often IS root there) stays exactly the script's own words.
+test('PATCH /api/local-shell in user-manager mode appends the manual step to a failed framework install', async () => {
+  const localShellActions = { async ensureReady() { throw new Error('zsh: not found'); } };
+  app = await makeApp({ localShellActions, config: { hostRunner: 'user-manager' } });
+  const cookie = await login();
+  const headers = { cookie: `${cookie.name}=${cookie.value}` };
+
+  const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omz' } });
+
+  expect(patch.statusCode).toBe(400);
+  expect(patch.json().error).toBe('zsh: not found. The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.');
+  await expect(fs.stat(path.join(dir, 'config.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('PATCH /api/local-shell in direct mode answers a failed framework install with the script\'s own words', async () => {
+  const localShellActions = { async ensureReady() { throw new Error('zsh: not found'); } };
+  app = await makeApp({ localShellActions, config: { hostRunner: 'direct' } });
+  const cookie = await login();
+  const headers = { cookie: `${cookie.name}=${cookie.value}` };
+
+  const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omz' } });
+
+  expect(patch.statusCode).toBe(400);
+  expect(patch.json()).toEqual({ error: 'zsh: not found' });
+});
+
 test('PATCH /api/local-shell rejects invalid shell values', async () => {
   const cookie = await login();
   const headers = { cookie: `${cookie.name}=${cookie.value}` };

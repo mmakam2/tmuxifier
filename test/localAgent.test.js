@@ -371,3 +371,44 @@ test('sample() reads pane rows with no session rows as an unknown listing, as th
   const empty = createLocalAgentSampler({ home: tmpHome(), runTmux: tmuxStub('', '') });
   expect((await empty.sample()).panes).toEqual([]);
 });
+
+// `hasReporter` is the sampler's one read of a home directory the sandboxed
+// server cannot see; a later task passes in a check that runs outside the
+// sandbox. It may be async.
+test('hasReporter: () => false means the OSC sweep never runs, even with the reporter on disk', async () => {
+  const home = tmpHome();
+  withReporter(home);
+  let swept = 0;
+  const sampler = createLocalAgentSampler({
+    home, hasReporter: () => false, runSweep: async () => { swept++; },
+    runTmux: async () => ({ code: 0, stdout: 'local:1:0:1722600000:claude\n' }),
+  });
+  await sampler.sample();
+  await sampler.sample();
+  expect(swept).toBe(0);
+});
+
+test('hasReporter: () => true runs the OSC sweep once per sample(), with no reporter on disk', async () => {
+  const home = tmpHome();
+  let swept = 0;
+  const sampler = createLocalAgentSampler({
+    home, hasReporter: async () => true, runSweep: async () => { swept++; },
+    runTmux: async () => ({ code: 0, stdout: 'local:1:0:1722600000:claude\n' }),
+  });
+  await sampler.sample();
+  expect(swept).toBe(1);
+  await sampler.sample();
+  expect(swept).toBe(2);
+});
+
+test('hasReporter is asked about the sampler\'s home; a rejecting or throwing one leaves the sample unchanged', async () => {
+  const home = tmpHome();
+  const asked = [];
+  const runTmux = async () => ({ code: 0, stdout: 'local:1:0:1722600000:claude\n' });
+  await createLocalAgentSampler({ home, hasReporter: (h) => { asked.push(h); return false; }, runTmux }).sample();
+  expect(asked).toEqual([home]);
+  const base = await createLocalAgentSampler({ home: tmpHome(), runTmux }).sample();
+  for (const hasReporter of [() => { throw new Error('sync'); }, async () => { throw new Error('boom'); }]) {
+    expect(await createLocalAgentSampler({ home, hasReporter, runTmux, runSweep: async () => {} }).sample()).toEqual(base);
+  }
+});

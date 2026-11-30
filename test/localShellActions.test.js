@@ -395,3 +395,94 @@ test('paneSnapshot concurrent captures share one run only when window, pane and 
   await Promise.all([...same, ...others]);
   expect(calls).toHaveLength(5);
 });
+
+// Home-touching actions take their own transport (the sandboxed server hands
+// them the host runner; tmux-socket-only actions stay direct children). Four
+// recording fakes for the two pairs, plus a recording homePipe, say which
+// transport each action reaches and with which `leaveResident`.
+function transports() {
+  const calls = [];
+  const ok = { code: 0, stdout: 'AGENTHOOKS: applied\nOPENCODEPLUGIN: applied\nOSCREPORTER: applied\nVOICELINK: applied settings=kept\n', stderr: '' };
+  const rec = (name) => async (...args) => { calls.push({ name, args }); return name === 'run' || name === 'homeRun' ? { code: 0, stdout: '80 24 0 0 0 0 0 %1\nx\n', stderr: '' } : ok; };
+  const handle = { stdin: {}, done: Promise.resolve({ code: 0 }), kill() {} };
+  const homePipe = (script, opts) => { calls.push({ name: 'homePipe', args: [script, opts] }); return handle; };
+  const actions = createLocalShellActions({
+    run: rec('run'), runStdin: rec('runStdin'), homeRun: rec('homeRun'), homeRunStdin: rec('homeRunStdin'), homePipe,
+    // The default pipe would start the real voice writer on this machine's own
+    // ~/.tmuxifier-voice: a regression must fail here, never reach that.
+    pipe: () => { throw new Error('the direct pipe must not be used when a homePipe is given'); },
+    readHookAsset: async () => Buffer.from('hook'), readOpencodeAsset: async () => Buffer.from('plugin'), readOscAsset: async () => Buffer.from('osc'),
+    cwd: '/work', env: { A: 'b' },
+  });
+  return { actions, calls, handle, names: () => calls.map((c) => c.name) };
+}
+
+test('paneSnapshot and selectWindow stay on run: they only talk to the tmux socket', async () => {
+  const t = transports();
+  await t.actions.paneSnapshot();
+  await t.actions.selectWindow({ windowId: '@1' });
+  expect(t.names()).toEqual(['run', 'run']);
+});
+
+test('ensureReady runs on homeRun alone, without leaveResident', async () => {
+  const t = transports();
+  await t.actions.ensureReady('omz');
+  expect(t.names()).toEqual(['homeRun']);
+  const [script, opts] = t.calls[0].args;
+  expect(script).toBe(buildEnsureLocalShellScript('omz'));
+  expect(opts).toMatchObject({ cwd: '/work', env: { A: 'b' }, timeout: 120000 });
+  expect(opts.leaveResident).not.toBe(true);
+});
+
+test('the hooks, OpenCode plugin and OSC reporter pushers run on homeRunStdin alone, without leaveResident', async () => {
+  for (const [method, script] of [
+    ['installAgentHooks', buildAgentHooksInstallScript()],
+    ['installOpencodePlugin', buildOpencodePluginInstallScript()],
+    ['installOscReporter', buildOscReporterInstallScript()],
+  ]) {
+    const t = transports();
+    await t.actions[method]();
+    expect(t.names(), method).toEqual(['homeRunStdin']);
+    const [sent, , opts] = t.calls[0].args;
+    expect(sent, method).toBe(script);
+    expect(opts, method).toMatchObject({ cwd: '/work', env: { A: 'b' } });
+    expect(opts.leaveResident, method).not.toBe(true);
+  }
+});
+
+test('the voice-link installer runs on homeRunStdin with leaveResident: its silence feeder outlives the script', async () => {
+  const t = transports();
+  await t.actions.installVoiceLink();
+  expect(t.names()).toEqual(['homeRunStdin']);
+  const [script, input, opts] = t.calls[0].args;
+  expect(script).toBe(buildVoiceLinkInstallScript());
+  expect(input.length).toBe(0);
+  expect(opts).toMatchObject({ cwd: '/work', env: { A: 'b' }, leaveResident: true });
+});
+
+test('openAudioSink hands the writer script to homePipe with leaveResident and returns its handle', () => {
+  const t = transports();
+  expect(t.actions.openAudioSink()).toBe(t.handle);
+  expect(t.names()).toEqual(['homePipe']);
+  expect(t.calls[0].args).toEqual([buildVoiceWriterRemote(), { leaveResident: true }]);
+});
+
+test('without home transports the home actions use run and runStdin, as before', async () => {
+  const calls = [];
+  const actions = createLocalShellActions({
+    run: async (script, opts) => { calls.push(['run', opts]); return { code: 0, stdout: '', stderr: '' }; },
+    runStdin: async (script, input, opts) => { calls.push(['runStdin', opts]); return { code: 0, stdout: 'AGENTHOOKS: applied\nVOICELINK: applied settings=kept\n', stderr: '' }; },
+    readHookAsset: async () => Buffer.from('hook'),
+    cwd: '/work', env: { A: 'b' },
+  });
+  await actions.ensureReady('omb');
+  await actions.installAgentHooks();
+  await actions.installVoiceLink();
+  expect(calls.map(([name]) => name)).toEqual(['run', 'runStdin', 'runStdin']);
+  expect(calls.every(([, opts]) => opts.cwd === '/work' && opts.env.A === 'b')).toBe(true);
+  // openAudioSink, with no homePipe, is still `pipe` under /bin/sh with the factory env.
+  const pipeCalls = [];
+  const sink = createLocalShellActions({ env: { HOME: '/tmp/x' }, pipe: (argv, opts) => { pipeCalls.push({ argv, opts }); return {}; } });
+  sink.openAudioSink();
+  expect(pipeCalls).toEqual([{ argv: ['-c', buildVoiceWriterRemote()], opts: { cmd: '/bin/sh', env: { HOME: '/tmp/x' } } }]);
+});

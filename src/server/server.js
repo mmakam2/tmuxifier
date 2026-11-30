@@ -2508,7 +2508,9 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       if (localShellActions?.ensureReady) await localShellActions.ensureReady(shell);
     } catch (e) {
       const msg = e?.message || 'could not install local shell framework';
-      return reply.code(400).send({ error: msg });
+      // Under the user manager the install runs as the service user, who is
+      // not root: retrying cannot install a missing package, so say who must.
+      return reply.code(400).send({ error: config.hostRunner === 'user-manager' ? `${msg}. The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.` : msg });
     }
     try {
       upsertConfigFile(config.configPath, { localShell: shell });
