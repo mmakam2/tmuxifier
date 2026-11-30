@@ -80,6 +80,10 @@ describe('the sandbox', () => {
     expect(valuesOf('ReadWritePaths')).toHaveLength(2);
   });
 
+  test('ExecStart is exactly one line, the plain node command: no +, ! or !! prefix drops User= and the sandbox', () => {
+    expect(valuesOf('ExecStart')).toEqual(['/usr/bin/node /opt/tmuxifier/src/server/index.js']);
+  });
+
   test('MemoryDenyWriteExecute is never set (it kills Node at start)', () => {
     expect(service.some((e) => e.name === 'MemoryDenyWriteExecute')).toBe(false);
   });
@@ -168,6 +172,15 @@ describe('the sandbox', () => {
 describe('the environment', () => {
   test('selects the user-manager host runner', () => {
     expect(valuesOf('Environment')).toContain('TMUXIFIER_HOST_RUNNER=user-manager');
+  });
+
+  test('the Environment lines are exactly the three shipped values, in the unit order', () => {
+    // A second TMUXIFIER_HOST_RUNNER line (systemd keeps the last) would pass a toContain.
+    expect(valuesOf('Environment')).toEqual([
+      'HOME=/home/tmuxifier',
+      'TMUXIFIER_HOST_RUNNER=user-manager',
+      'XDG_RUNTIME_DIR=/run/user/1001',
+    ]);
   });
 
   test('holds nothing but HOME, the runner mode and XDG_RUNTIME_DIR (no secrets)', () => {
