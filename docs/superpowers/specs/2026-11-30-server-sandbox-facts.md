@@ -1,0 +1,168 @@
+# Server sandbox: measured facts
+
+Date: 2026-11-30. Companion to `2026-11-30-server-sandbox-design.md` (its U1–U6) and the plan's
+Task 1. Measured on one host: systemd 259, tmux 3.6, Node 26, OpenSSH from the distro.
+
+Method: a temporary user with lingering enabled; every proof is a transient system unit running
+as that user under the design's property set (`systemd-run --wait --pipe … -- <command>`), with
+private tmux sockets only. The user, its home, its data directory and its units were removed
+after each run and the removal was checked.
+
+## U1. A script's stdin, stdout, stderr and exit status through the user manager
+
+```
+printf payload | systemd-run --user --pipe --wait --collect --quiet -- \
+  /bin/sh -c 'cat > "$HOME/u1.out"; echo out; echo err >&2; exit 7'
+```
+
+From inside the sandbox: stdout `out`, stderr `err`, exit status 7, and outside the sandbox
+`~/u1.out` holds `payload`. **Pass.**
+
+**The manager's two sockets serve different call forms, and both are needed:**
+
+| Bound into the sandbox | start, no `--wait` | `systemctl --user stop/kill/is-active` | `--pipe --wait` |
+|---|---|---|---|
+| `/run/user/<uid>/systemd/private` only | works | works | fails |
+| `/run/user/<uid>/bus` only | fails | fails | works |
+| both | works | works | works |
+
+Every failure prints `Failed to connect to user scope bus via local transport: No such file or
+directory`, which is the line the host runner maps to its "not reachable" message.
+
+Stopping from inside works: `systemctl --user stop <unit>` ends a running unit, and
+`systemctl --user kill --kill-whom=main <unit>` kills only its main process.
+
+**Consequence:** the unit's host access block binds both sockets.
+
+## U5. A process left behind on purpose
+
+The script `setsid sleep N </dev/null >/dev/null 2>&1 & echo started`, run as a transient
+service of the user manager:
+
+- default: the sleep is killed when the script exits (the unit's cgroup goes with it);
+- with `-p KillMode=process`: the sleep is still running after the unit is gone.
+
+After `kill --kill-whom=main` on a `KillMode=process` unit, the resident it started survives.
+**Pass.** This is the form the voice-link installer and the audio writer use.
+
+## U3. The tmux socket directory missing at start
+
+With `/tmp/tmux-<uid>` removed first:
+
+| Unit has | Result |
+|---|---|
+| `BindPaths=/tmp/tmux-<uid>` | the unit fails to start: `status=226/NAMESPACE`, "Failed to set up mount namespacing" |
+| `BindPaths=-/tmp/tmux-<uid>` | starts; no socket directory inside, so a tmux server started outside is unreachable |
+| `ExecStartPre=+/usr/bin/install -d …` ahead of the plain bind | fails the same way: the bind is applied to the `ExecStartPre` command too, `+` or not |
+| a tmpfiles.d entry `d /tmp/tmux-<uid> 0700 <user> <user> -`, applied with `systemd-tmpfiles --create` | the directory exists; the plain bind works and the outside tmux server is reachable |
+
+**Consequence:** the deployment steps install a tmpfiles.d entry (it also runs at every boot,
+before services, and its `-` age keeps the periodic `/tmp` cleaner out of that directory). The
+unit binds with the `-` prefix so that a missing directory costs the Host Shell and not the
+whole service, and the server checks for the directory before it starts a Host Shell, so the
+operator reads the reason instead of a tmux connection error.
+
+## U2. The real server inside the sandbox
+
+A copy of the checkout (no `.env`, no `data/`) run as the temporary user under the full property
+set, on a spare loopback port, against one isolated box from `test/helpers/localBox.js` whose
+sshd also ran as that user. The server was the pre-change code, so this is `direct` mode.
+
+| Check | Result |
+|---|---|
+| process | non-root uid, `NoNewPrivs: 1`, `Seccomp: 2` |
+| password login, the static app (`GET /` 200) | pass |
+| add a box; `POST /api/boxes/:id/probe` | reachable, metrics read, over an ssh ControlMaster living in the unit (`data/cm/…`) |
+| `/term` WebSocket to the box | attaches and renders the box's tmux and shell prompt |
+| `/live` WebSocket | connects and stays open |
+| agent mail: enable send and receive, then read the status | forward state `up` (the `-O forward -R` round trip with its nonce check) |
+| files the server wrote | all under the data directory, mode 0600 |
+| journal | no permission, read-only-filesystem or seccomp errors |
+
+Not tested here: the whisper server (no vendored build in the copy), Proxmox, NetBox and the
+service-tile clients (no such systems on the test network), OIDC and passkey sign-in. They are in
+the live walk.
+
+### Address families
+
+`os.networkInterfaces()` under `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` throws
+(`uv_interface_addresses returned Unknown system error 97`). With `AF_NETLINK` added it answers.
+`deviceHostGuard.js` calls it on every device-token `POST /api/boxes` and fails closed.
+**Consequence:** the shipped set includes `AF_NETLINK`.
+
+### Watching a bound directory
+
+`fs.watch` inside the sandbox on the read-only bind of `~/.tmuxifier-agent` reports a file
+created from outside. **Pass.**
+
+When the directory is removed and recreated outside while the sandbox runs, the sandbox keeps
+the old directory: it lists as empty, a file written into the new directory never appears, and
+no event marks the replacement. **Consequence:** the server cannot detect this from inside. The
+limit is documented (restart the service after deleting that directory); the hook never deletes
+it, only `mkdir -p`s it.
+
+## U6. The cost of a transient unit
+
+Twenty runs of `systemd-run --user --pipe --wait --collect --quiet -- /bin/sh -c '…'` from
+inside the sandbox: mean 13 ms, worst 17 ms. Each call adds two or three lines to the user's
+journal; with `-p LogLevelMax=notice` on the transient unit it adds none.
+
+**Consequence:** the OSC reporter sweep goes through the host runner, throttled to once per
+30 s (the box probe's own cadence), and host-runner script units carry `LogLevelMax=notice`.
+
+## U4. The suites as a non-root user
+
+`tsc --noEmit` and `vitest run` in a copy of the checkout owned by the temporary user (login
+shell bash): 4954 of 4956 pass, one skipped, **one failure**:
+
+- `test/localShellActions.test.js > ensureReady against an isolated tmux socket …` times out at
+  20 s. It runs the real shell-framework script, whose last resort is
+  `chsh -s <shell> "$(whoami)"`. For root that just succeeds. For anyone else `chsh` asks for
+  the account password, and it waits for as long as stdin stays open.
+
+Measured separately, as the temporary user:
+
+| stdin | `chsh -s /bin/sh $(whoami)` |
+|---|---|
+| an open pipe | prints `Password:` and blocks until killed |
+| `/dev/null` | `PAM: Authentication failure`, exit 1, at once |
+| `/dev/null`, through `systemd-run --user --pipe --wait` from inside the sandbox | the same, at once; `sudo -n` also refuses at once |
+
+**Consequences:** the host runner gives a script an empty stdin unless the caller supplies one
+(otherwise changing the Host Shell's framework would hang for the route's two-minute timeout),
+and that one test gets inert `chsh`/`sudo` stubs on its `PATH`, the guard
+`test/helpers/localBox.js` already carries.
+
+Also observed: the isolated box's fixture prompt (`e2e`) comes from its `.zshrc`; with a bash
+login shell the box shows the distro prompt, because bash login shells skip `.bashrc`. No test
+failed on it.
+
+Not run here: the Playwright suite as a non-root user (it needs a build and a browser profile
+for the temporary user). It runs in the plan's Task 12 as the real service user, before the
+unit is swapped.
+
+## The final property set
+
+```
+User=<service user>   UMask=0077   NoNewPrivileges=true
+ProtectSystem=strict  ReadWritePaths=<repo>/data  ReadWritePaths=-<repo>/vendor/whisper
+ProtectHome=tmpfs
+BindPaths=<home>/.ssh   BindPaths=-<home>/.tmuxifier-uploads
+BindReadOnlyPaths=-<home>/.tmuxifier-agent   BindReadOnlyPaths=-<home>/.codex/auth.json
+PrivateTmp=true   PrivateDevices=true
+ProtectKernelTunables=true  ProtectKernelModules=true  ProtectKernelLogs=true
+ProtectControlGroups=true   ProtectClock=true          ProtectHostname=true
+RestrictSUIDSGID=true  LockPersonality=true  RestrictRealtime=true  RestrictNamespaces=true
+CapabilityBoundingSet=   AmbientCapabilities=
+SystemCallFilter=@system-service  SystemCallErrorNumber=EPERM  SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectProc=invisible
+
+# host access block
+Environment=XDG_RUNTIME_DIR=/run/user/<uid>
+BindReadOnlyPaths=/run/user/<uid>/bus
+BindReadOnlyPaths=/run/user/<uid>/systemd/private
+BindPaths=-/tmp/tmux-<uid>          (plus the tmpfiles.d entry)
+```
+
+`MemoryDenyWriteExecute` stays out: it kills Node at start (design fact F9).
