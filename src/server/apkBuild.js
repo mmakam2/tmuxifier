@@ -12,6 +12,15 @@ import { execFile } from 'node:child_process';
 // operator files exist (keystore.properties → assembleRelease, else
 // assembleDebug), and the argv is constant.
 //
+// Under the sandboxed unit (TMUXIFIER_HOST_RUNNER=user-manager) the server's own
+// children are confined to a read-only filesystem, and Gradle writes android/
+// and ~/.gradle. index.js then hands this manager a `run` that goes through
+// the host runner (hostRunner.js `apkRunVia`), so Gradle runs as a transient
+// service of the service user's own manager, outside the sandbox. Nothing else
+// here changes: the argv is the same constant, the output is read back from the
+// same place, and an unreachable user manager ends the job in `error` with the
+// one line that names the manual build.
+//
 // --no-daemon is deliberate: a resident Gradle daemon would hold ~1.5 GB on
 // a small host long after the build; a slower cold build with predictable
 // memory is the right trade under a live server.

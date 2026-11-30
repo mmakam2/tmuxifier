@@ -110,3 +110,17 @@ test('a running job from a dead process reloads as interrupted', () => {
   });
   expect(m.current().status).toBe('interrupted');
 });
+
+test('a run that rejects with the host-access line ends the job in error carrying that line', async () => {
+  const line = 'the APK build needs the unit\'s "host access" block. Build by hand: cd android && ./gradlew --no-daemon assembleRelease';
+  const fs = fakeFs();
+  const m = createApkBuildManager({
+    repoRoot: ROOT, dataDir: path.join(ROOT, 'data'), store: memStore(),
+    run: async () => { throw new Error(line); },
+    exists: fs.exists, copy: fs.copy, mkdir: fs.mkdir, now: () => 1000,
+  });
+  const done = await m.whenSettled((await m.start()).id);
+  expect(done.status).toBe('error');
+  expect(done.error).toBe(line);
+  expect(fs.copies).toEqual([]);
+});

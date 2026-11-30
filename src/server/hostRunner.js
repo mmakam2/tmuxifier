@@ -63,6 +63,42 @@ const START_CAPTURE = 64 * 1024;
 const PIPE_STDERR_CAP = 4096; // as sshPipe
 const ERROR_DETAIL_CHARS = 800; // as apkBuild's defaultRun
 
+// The line an APK build ends with when the user manager cannot be reached. The
+// Android build is the one caller that has a manual fallback worth naming: the
+// operator can run Gradle by hand, which HOST_RUNNER_DOWN's own wording (about
+// lingering) does not say.
+export const APK_HOST_RUNNER_DOWN =
+  'the APK build needs the unit\'s "host access" block. Build by hand: cd android && ./gradlew --no-daemon assembleRelease';
+
+// `fn` at most once per `ms`, measured from the start of the last call that was
+// let through; any call inside the window resolves at once, with undefined,
+// without calling. A call still in flight does not reopen the window, and a
+// failed one has used it up. The clock is injectable.
+export function throttle(fn, ms, now = Date.now) {
+  let last = null;
+  return async (...args) => {
+    const t = now();
+    if (last !== null && t - last < ms) return undefined;
+    last = t;
+    return fn(...args);
+  };
+}
+
+// apkBuild.js's `run(cmd, args, { cwd, env, timeoutMs })` over the host runner.
+// The runner's `exec` takes no env (the unit gets the user manager's own), so
+// it is not forwarded. An unreachable user manager becomes the one line that
+// names the manual step; any other rejection is exec's own and passes through.
+export function apkRunVia(hostRunner) {
+  return async (cmd, args, { cwd, timeoutMs } = {}) => {
+    try {
+      return await hostRunner.exec(cmd, args, { cwd, timeoutMs });
+    } catch (err) {
+      if (err?.message === HOST_RUNNER_DOWN) throw new Error(APK_HOST_RUNNER_DOWN);
+      throw err;
+    }
+  };
+}
+
 const defaultUnitName = () => `tmuxifier-host-${crypto.randomBytes(4).toString('hex')}`;
 
 function assertUnit(unit) {

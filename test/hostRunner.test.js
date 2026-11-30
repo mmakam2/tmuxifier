@@ -2,9 +2,11 @@ import { test, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
   HOST_RUNNER_DOWN,
+  apkRunVia,
   buildHostRunArgv,
   buildHostStopArgv,
   createHostRunner,
+  throttle,
 } from '../src/server/hostRunner.js';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -502,4 +504,127 @@ test('pipe: kill of a leaveResident pipe takes only the main process', async () 
   const { runner, calls } = runnerWith([{ hang: true }, {}]);
   runner.pipe('x', { leaveResident: true }).kill();
   expect(calls[1].pair).toEqual(['systemctl', ['--user', 'kill', '--kill-whom=main', unitOf(calls[0])]]);
+});
+
+// index.js hands `hostRunner.run`, `.runStdin`, `.pipe` and `.start` on as bare functions
+// (the Host Shell's transports), so none of them may depend on being called as a method.
+test('the transports index.js hands on work without their object', async () => {
+  const { runner, calls } = runnerWith([{ stdout: 'a' }, {}, { hang: true }, {}]);
+  const { run, runStdin, pipe, start } = runner;
+  expect(await run('true')).toEqual({ code: 0, stdout: 'a', stderr: '' });
+  expect((await runStdin('cat', 'x')).code).toBe(0);
+  const h = pipe('cat');
+  expect(typeof h.kill).toBe('function');
+  await start(['tmux', 'new-session', '-d'], { forking: true });
+  expect(calls).toHaveLength(4);
+});
+
+// ---------------------------------------------------------------- throttle
+
+test('throttle: the first call goes through, with its arguments and its result', async () => {
+  const seen = [];
+  const t = throttle(async (...a) => { seen.push(a); return 'ran'; }, 30000, () => 1000);
+  expect(await t('/home/u')).toBe('ran');
+  expect(seen).toEqual([['/home/u']]);
+});
+
+test('throttle: a call inside the window resolves at once without calling', async () => {
+  let clock = 1000;
+  let calls = 0;
+  const t = throttle(async () => { calls += 1; }, 30000, () => clock);
+  await t();
+  clock += 29999;
+  expect(await t()).toBeUndefined();
+  expect(calls).toBe(1);
+});
+
+test('throttle: once the window has passed the next call goes through again', async () => {
+  let clock = 1000;
+  let calls = 0;
+  const t = throttle(async () => { calls += 1; }, 30000, () => clock);
+  await t();
+  clock += 30000;
+  await t();
+  expect(calls).toBe(2);
+  clock += 29999;
+  await t();
+  expect(calls).toBe(2);
+  clock += 1;
+  await t();
+  expect(calls).toBe(3);
+});
+
+test('throttle: a call still in flight does not open the window to a second one', async () => {
+  let clock = 1000;
+  let calls = 0;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const t = throttle(async () => { calls += 1; await gate; }, 30000, () => clock);
+  const first = t();
+  clock += 5000;
+  await t();
+  expect(calls).toBe(1);
+  release();
+  await first;
+});
+
+test('throttle: a call that fails still uses up the window, and the failure reaches the caller', async () => {
+  let clock = 1000;
+  let calls = 0;
+  const t = throttle(async () => { calls += 1; throw new Error('boom'); }, 30000, () => clock);
+  await expect(t()).rejects.toThrow('boom');
+  clock += 1000;
+  expect(await t()).toBeUndefined();
+  expect(calls).toBe(1);
+});
+
+test('throttle: a synchronous throw is a rejection, not a throw', async () => {
+  const t = throttle(() => { throw new Error('sync'); }, 30000, () => 1000);
+  await expect(t()).rejects.toThrow('sync');
+});
+
+test('throttle: reads Date.now when no clock is given', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+  let calls = 0;
+  const t = throttle(async () => { calls += 1; }, 30000);
+  await t();
+  await t();
+  expect(calls).toBe(1);
+  vi.setSystemTime(new Date('2026-01-01T00:00:31Z'));
+  await t();
+  expect(calls).toBe(2);
+});
+
+// -------------------------------------------------------------- apkRunVia
+
+const APK_NEEDS_HOST_ACCESS =
+  'the APK build needs the unit\'s "host access" block. Build by hand: cd android && ./gradlew --no-daemon assembleRelease';
+
+test('apkRunVia: forwards the command, arguments, cwd and timeout to exec and returns its result', async () => {
+  const seen = [];
+  const run = apkRunVia({ exec: async (...a) => { seen.push(a); return { code: 0, stdout: 'BUILD SUCCESSFUL\n' }; } });
+  const r = await run('/repo/android/gradlew', ['--no-daemon', 'assembleRelease'], { cwd: '/repo/android', env: { A: 'b' }, timeoutMs: 5000 });
+  expect(r).toEqual({ code: 0, stdout: 'BUILD SUCCESSFUL\n' });
+  expect(seen).toEqual([['/repo/android/gradlew', ['--no-daemon', 'assembleRelease'], { cwd: '/repo/android', timeoutMs: 5000 }]]);
+});
+
+test('apkRunVia: an omitted cwd or timeout is left for exec to default', async () => {
+  const seen = [];
+  const run = apkRunVia({ exec: async (...a) => { seen.push(a); return { code: 0, stdout: '' }; } });
+  await run('gradlew', ['x']);
+  expect(seen[0][2]).toEqual({ cwd: undefined, timeoutMs: undefined });
+});
+
+test('apkRunVia: an unreachable user manager becomes the one line that names the manual step', async () => {
+  const run = apkRunVia({ exec: async () => { throw new Error(HOST_RUNNER_DOWN); } });
+  const err = await run('gradlew', []).catch((e) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(err.message).toBe(APK_NEEDS_HOST_ACCESS);
+});
+
+test('apkRunVia: any other rejection passes through untouched', async () => {
+  const failure = new Error('gradlew failed: compileReleaseKotlin FAILED');
+  const run = apkRunVia({ exec: async () => { throw failure; } });
+  await expect(run('gradlew', [])).rejects.toBe(failure);
 });

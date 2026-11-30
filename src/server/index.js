@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
-import { loadConfig, reportConfig } from './config.js';
+import { loadStartupConfig, reportConfig } from './config.js';
 import { createStore } from './store.js';
 import { createStatusChecker } from './status.js';
 import { createStatusPoller } from './statusPoller.js';
@@ -18,6 +18,7 @@ import { createUnifiRegistry } from './unifiRegistry.js';
 import { createImmichRegistry } from './immichRegistry.js';
 import { createSessionManager } from './sessions.js';
 import { createLocalTmuxScope } from './localTmuxScope.js';
+import { createHostRunner, throttle, apkRunVia } from './hostRunner.js';
 import { sshRun, sshRunStdin, sshStream, sshPipe } from './sshRun.js';
 import { createVoiceLinks } from './voiceLinks.js';
 import { createBoxActions, buildEnsureSessionRemote } from './boxActions.js';
@@ -72,7 +73,9 @@ import { createApkBuildManager } from './apkBuild.js';
 import { createVoiceInstallManager } from './voiceInstall.js';
 import { resolveVoicePaths } from './voicePaths.js';
 
-const config = loadConfig();
+// A config that refuses to load (an unknown TMUXIFIER_HOST_RUNNER) is one line, not a stack trace.
+const config = loadStartupConfig();
+if (!config) process.exit(1);
 config.configPath = path.resolve('config.json');
 const cfgError = reportConfig(config);
 if (cfgError) {
@@ -89,11 +92,33 @@ const store = createStore({ dataDir: config.dataDir });
 const localShellStore = createLocalShellStore({ dataDir: config.dataDir });
 config.localShell = initialShell(localShellStore, config.localShell);
 const sessions = createSessionManager({ hostKeyPolicy: config.hostKeyPolicy, graceSeconds: config.graceSeconds, sshConfigFile: config.sshConfigFile, controlDir: config.controlDir, controlPersist: config.controlPersist });
+// Where the server's own local work runs, decided here once from config.hostRunner (server.js
+// reads the same value for the Host Shell's attach-only form; nothing else decides it):
+//   direct (the default): everything below is constructed exactly as it always was.
+//     `hostWiring` is empty, so no construction site is handed a new argument.
+//   user-manager: the server runs under a sandboxed unit, and what must leave the sandbox goes
+//     through the host runner (hostRunner.js): the Host Shell's tmux session, the scripts that
+//     write the service user's home, the OSC reporter's sweep and the Android build. Nothing
+//     falls back to running confined: a failure is the runner's one line naming the manual step.
+// The sweep is a constant script (no request value reaches it), and runs at most once per 30 s.
+const OSC_SWEEP_SCRIPT = '[ -f "$HOME/.tmuxifier-osc/reporter.py" ] && exec python3 "$HOME/.tmuxifier-osc/reporter.py" sweep';
+const hostRunner = config.hostRunner === 'user-manager' ? createHostRunner() : null;
+const hostWiring = hostRunner
+  ? {
+    tmuxScope: { mode: config.hostRunner, hostRunner },
+    shellActions: { homeRun: hostRunner.run, homeRunStdin: hostRunner.runStdin, homePipe: hostRunner.pipe },
+    sampler: {
+      hasReporter: () => true,
+      runSweep: throttle(() => hostRunner.run(OSC_SWEEP_SCRIPT, { timeout: 5000 }), 30000),
+    },
+    apkBuild: { run: apkRunVia(hostRunner) },
+  }
+  : {};
 // Host Shell restart-survival: the local tmux server is created detached in
 // its own transient systemd scope, outside this service's cgroup (see
 // localTmuxScope.js). Best-effort — without systemd-run the old auto-start
 // path still opens terminals, they just die with the next service restart.
-const localTmuxScope = createLocalTmuxScope();
+const localTmuxScope = createLocalTmuxScope(hostWiring.tmuxScope);
 const boxActions = createBoxActions({
   run: (argv, opts) => sshRun(argv, opts),
   runStdin: (argv, input, opts) => sshRunStdin(argv, input, opts),
@@ -129,6 +154,7 @@ const apkBuildManager = createApkBuildManager({
   repoRoot,
   dataDir: config.dataDir,
   store: apkBuildStore,
+  ...hostWiring.apkBuild,
 });
 const resolveVoice = async () =>
   resolveVoicePaths({ repoRoot, config, settings: await voiceStore.read() });
@@ -373,7 +399,7 @@ const removeBox = createBoxRemoval({
     }
   },
 });
-const localShellActions = createLocalShellActions();
+const localShellActions = createLocalShellActions(hostWiring.shellActions);
 // Voice links: one box-side writer per linked box, fed by /voice-link. The
 // host's own shell gets the same writer spawned locally.
 const voiceLinks = createVoiceLinks({
@@ -547,7 +573,7 @@ const statusPoller = createStatusPoller({
   // The Host Shell has no SSH probe of its own, so the sampler reads this
   // host's tmux sessions and agent markers directly and rides the history
   // rails as a `__local__` pseudo-box — history only, never /api/status.
-  localAgent: createLocalAgentSampler(),
+  localAgent: createLocalAgentSampler(hostWiring.sampler),
   // Streams start and stop here and nowhere else, so their connection rate is
   // the sweep's: a box the sweep found up gets a watch, any other loses it.
   onCycle: (boxes, snapshot) => {

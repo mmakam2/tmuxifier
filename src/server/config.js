@@ -454,6 +454,18 @@ export function requiredConfigError(config) {
   return null;
 }
 
+// The entrypoint's load. A config that refuses to load (an unknown TMUXIFIER_HOST_RUNNER, a
+// config.json that is not JSON) is the operator's to fix, so it ends in one line with the
+// message and no stack trace; the caller exits. Returns the config, or null after printing.
+export function loadStartupConfig({ load = loadConfig, log = console.error } = {}) {
+  try {
+    return load();
+  } catch (err) {
+    log(err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
 // Startup check: OIDC warnings are logged first so they explain a fatal error.
 export function reportConfig(config, log = console.error) {
   for (const w of config.oidcConfigWarnings ?? []) log(`OIDC config: ${w}`);

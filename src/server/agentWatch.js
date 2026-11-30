@@ -279,6 +279,14 @@ export function createAgentWatch({
 // tells a directory that was removed and recreated — same path, different
 // directory, and a watch that will never fire again — from the one it is
 // watching: while the fd is open the old inode number cannot be reused.
+//
+// A limit of the sandboxed unit (TMUXIFIER_HOST_RUNNER=user-manager): there the
+// marker directory is a read-only bind made when the service starts. If the
+// operator deletes and recreates `~/.tmuxifier-agent`, the server keeps seeing
+// the old, now empty directory (no event, nothing to compare) and reads it
+// until the service is restarted. Nothing here can detect that, so there is no
+// callback for it. The hook itself never deletes the directory, it only
+// `mkdir -p`s it, so only an operator's own `rm -r` does this.
 export function createLocalMarkWatch({
   dir, onChange, debounceMs = 250, minGapMs = 1000, watch = fs.watch,
   now = () => Date.now(),
