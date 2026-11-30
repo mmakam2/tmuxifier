@@ -19,6 +19,7 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 | status poll interval (ms) | `TMUXIFIER_STATUS_POLL_MS` | `30000` |
 | real-time agent state (`on`/`off`) | `TMUXIFIER_AGENT_WATCH` | `on` |
 | agent messaging (`off`, `false`, `0` or `no` removes it entirely; see [Agent messaging](agent-messaging.md)) | `TMUXIFIER_AGENT_MAIL` | `on` |
+| where local execution runs (`direct` or `user-manager`; any other value refuses to start; the shipped systemd unit sets `user-manager`) | `TMUXIFIER_HOST_RUNNER` | `direct` |
 | service check sweep interval (ms, min 5000) | `TMUXIFIER_SERVICE_POLL_MS` | `30000` |
 | SSH ControlPersist seconds | `TMUXIFIER_CONTROL_PERSIST` | `600` |
 | terminal font family | `TMUXIFIER_TERM_FONT` | (bundled font) |

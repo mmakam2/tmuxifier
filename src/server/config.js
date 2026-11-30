@@ -11,6 +11,11 @@ const DEFAULTS = {
   passwordHash: '',
   cookieSecret: '',
   localShell: 'none',
+  // Where this server's own local execution (the Host Shell, local tmux, the status
+  // probe's local half) runs: `direct` in this process, as today; `user-manager` through
+  // the user's systemd manager, for a sandboxed non-root service. The shipped unit sets
+  // `user-manager`; the default keeps every other deployment as it was.
+  hostRunner: 'direct',
   // Terminal (xterm) font. termFont is undefined by default → the browser uses
   // the bundled font stack; a configured name is prepended to it client-side.
   // Validated/normalized below so an unsafe or out-of-range value falls back.
@@ -214,6 +219,7 @@ export function loadConfig(overrides = {}, { env = process.env, cwd = process.cw
     statusPollMs: e.TMUXIFIER_STATUS_POLL_MS ? Number(e.TMUXIFIER_STATUS_POLL_MS) : undefined,
     agentWatch: e.TMUXIFIER_AGENT_WATCH,
     agentMail: e.TMUXIFIER_AGENT_MAIL,
+    hostRunner: e.TMUXIFIER_HOST_RUNNER,
     servicePollMs: e.TMUXIFIER_SERVICE_POLL_MS ? Number(e.TMUXIFIER_SERVICE_POLL_MS) : undefined,
     controlPersist: e.TMUXIFIER_CONTROL_PERSIST ? Number(e.TMUXIFIER_CONTROL_PERSIST) : undefined,
     fleetConcurrency: e.TMUXIFIER_FLEET_CONCURRENCY ? Number(e.TMUXIFIER_FLEET_CONCURRENCY) : undefined,
@@ -386,6 +392,16 @@ export function loadConfig(overrides = {}, { env = process.env, cwd = process.cw
   // Normalize localShell so invalid env/file values are coerced to 'none'
   // rather than being passed through unvalidated to the WebSocket handler.
   merged.localShell = ['none', 'omz', 'omb'].includes(merged.localShell) ? merged.localShell : 'none';
+  // hostRunner is the opposite of localShell: an unknown value refuses to load rather than
+  // coercing. A typo must not silently run in a mode the operator did not choose (a sandboxed
+  // unit expecting `user-manager` would otherwise fall back to `direct`). Empty means unset.
+  {
+    const v = String(merged.hostRunner ?? '').trim().toLowerCase() || DEFAULTS.hostRunner;
+    if (v !== 'direct' && v !== 'user-manager') {
+      throw new Error('TMUXIFIER_HOST_RUNNER must be "direct" or "user-manager"');
+    }
+    merged.hostRunner = v;
+  }
   // Terminal font: a single family name on a CSS-injection-safe allowlist (no
   // quotes/commas/semicolons/braces). Anything else → undefined so the browser
   // keeps the bundled font. Size is clamped to a sane px range, default 12.

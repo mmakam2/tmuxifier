@@ -767,3 +767,26 @@ test('agentMail defaults on and TMUXIFIER_AGENT_MAIL=off turns it off', () => {
   expect(loadConfig({}, { env: { TMUXIFIER_AGENT_WATCH: 'off' }, cwd: '/app' }).agentMail).toBe(true);
   expect(loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL: 'off' }, cwd: '/app' }).agentWatch).toBe(true);
 });
+
+// Where local execution runs (the sandboxed split reads this; nothing does yet): `direct` is
+// today's behaviour. Unlike localShell it refuses a typo, which must not silently pick a mode.
+test('hostRunner defaults to direct', () => {
+  expect(loadConfig({}, { env: {}, cwd: '/app' }).hostRunner).toBe('direct');
+});
+test('TMUXIFIER_HOST_RUNNER=user-manager is accepted', () => {
+  expect(loadConfig({}, { env: { TMUXIFIER_HOST_RUNNER: 'user-manager' }, cwd: '/app' }).hostRunner).toBe('user-manager');
+});
+test('an unknown hostRunner refuses to load, naming both values', () => {
+  expect(() => loadConfig({}, { env: { TMUXIFIER_HOST_RUNNER: 'sandbox' }, cwd: '/app' }))
+    .toThrow('TMUXIFIER_HOST_RUNNER must be "direct" or "user-manager"');
+});
+test('hostRunner is trimmed and lower-cased, and an empty value is the default', () => {
+  const at = (env, over = {}) => loadConfig(over, { env, cwd: '/app' }).hostRunner;
+  expect(at({ TMUXIFIER_HOST_RUNNER: ' User-Manager ' })).toBe('user-manager');
+  expect(at({ TMUXIFIER_HOST_RUNNER: 'DIRECT' })).toBe('direct');
+  expect(at({ TMUXIFIER_HOST_RUNNER: '' })).toBe('direct');
+  expect(at({ TMUXIFIER_HOST_RUNNER: '   ' })).toBe('direct');
+  // config.json / overrides hand it through raw and get the same rule, including the refusal.
+  expect(at({}, { hostRunner: 'user-manager' })).toBe('user-manager');
+  expect(() => at({}, { hostRunner: 'sandbox' })).toThrow('TMUXIFIER_HOST_RUNNER must be "direct" or "user-manager"');
+});
