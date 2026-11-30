@@ -14,6 +14,8 @@ import { downloadVerified } from './voiceDownload.js';
 // whatever user the service runs as (root, in the documented deployment). Every
 // value below is a hardcoded constant or comes from voiceCatalog's allowlist.
 // The caller supplies only a model ID, validated before anything executes.
+// A server that is not root never runs apt-get: a missing cmake stops the job
+// with the command for the operator to run.
 const APT_PACKAGE = 'cmake';
 const BUILD_OVERHEAD_BYTES = 700 * 1024 * 1024; // source + build output, on top of the model
 
@@ -58,6 +60,7 @@ export function createVoiceInstallManager({
   totalMem = () => os.totalmem(),
   maxLogBytes = 64 * 1024,
   now = () => Date.now(),
+  isRoot = () => process.getuid?.() === 0,
 } = {}) {
   // Restart reconciliation: a job the process was running when it died can
   // never resume, so it must not sit as 'running' forever blocking new
@@ -107,6 +110,11 @@ export function createVoiceInstallManager({
     let haveCmake = true;
     try { await run('cmake', ['--version']); } catch { haveCmake = false; }
     if (!haveCmake) {
+      // apt-get only works as root. A service that is not root stops here with
+      // the exact command for the operator, instead of failing inside apt.
+      if (!isRoot()) {
+        throw new Error(`cmake is not installed. Install it as root, then retry: apt-get install -y ${APT_PACKAGE}`);
+      }
       append(j, `+ apt-get install -y ${APT_PACKAGE}\n`);
       const r = await run('apt-get', ['install', '-y', APT_PACKAGE], {
         env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' },

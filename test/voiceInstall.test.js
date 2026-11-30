@@ -77,6 +77,9 @@ function makeManager(over = {}) {
       download: async () => ({ ok: true }),
       freeBytes: async () => 50 * 1024 ** 3,
       totalMem: () => 16 * 1024 ** 3,
+      // Pinned so no test depends on the uid of whoever runs the suite; the
+      // tests that care about a non-root server pass `isRoot: () => false`.
+      isRoot: () => true,
       ...over,
     }),
   };
@@ -150,6 +153,47 @@ test('installs cmake when it is missing', async () => {
   const apt = run.calls.find((c) => c[0] === 'apt-get');
   // Hardcoded package name — never a caller-supplied value.
   expect(apt).toEqual(['apt-get', 'install', '-y', 'cmake']);
+});
+
+// A non-root service cannot apt-get, so a missing cmake must stop the job with
+// the operator's own command rather than a confusing permission error halfway
+// through. Every `run` here is the scripted fake: nothing reaches the host.
+const CMAKE_MISSING = async (cmd, args) => {
+  if (cmd === 'cmake' && args.includes('--version')) throw new Error('not found');
+};
+
+test('a non-root server never runs apt-get: a missing cmake stops the job with the command to run', async () => {
+  const run = fakeRun({}, CMAKE_MISSING);
+  const { mgr } = makeManager({ run, isRoot: () => false });
+  const settled = await mgr.whenSettled((await mgr.start('base.en')).id);
+  expect(settled.status).toBe('error');
+  expect(settled.error).toBe('cmake is not installed. Install it as root, then retry: apt-get install -y cmake');
+  expect(settled.log).toContain(`ERROR: ${settled.error}`);
+  expect(run.calls.some((c) => c[0] === 'apt-get')).toBe(false);
+  // It stops before the clone: nothing past the cmake phase ran.
+  expect(run.calls.some((c) => c[0] === 'git')).toBe(false);
+});
+
+test('a root server still installs a missing cmake with apt-get', async () => {
+  const run = fakeRun({}, async (cmd, args) => {
+    await CMAKE_MISSING(cmd, args);
+    if (cmd === 'cmake' && args.includes('--build')) await createBin(repoRoot);
+  });
+  const { mgr } = makeManager({ run, isRoot: () => true });
+  const settled = await mgr.whenSettled((await mgr.start('base.en')).id);
+  expect(settled.status).toBe('done');
+  expect(run.calls.find((c) => c[0] === 'apt-get')).toEqual(['apt-get', 'install', '-y', 'cmake']);
+});
+
+test('with cmake present a non-root server builds as usual and never asks for apt-get', async () => {
+  const run = fakeRun({}, async (cmd, args) => {
+    if (cmd === 'cmake' && args.includes('--build')) await createBin(repoRoot);
+  });
+  const { mgr } = makeManager({ run, isRoot: () => false });
+  const settled = await mgr.whenSettled((await mgr.start('base.en')).id);
+  expect(settled.status).toBe('done');
+  expect(settled.log).toContain('cmake already present');
+  expect(run.calls.some((c) => c[0] === 'apt-get')).toBe(false);
 });
 
 test('uses the pinned repo and tag, never a branch', async () => {
