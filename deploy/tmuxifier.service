@@ -1,32 +1,102 @@
-# Sample systemd unit for Tmuxifier.
+# Sample systemd unit for Tmuxifier: a non-root, sandboxed service.
 #
-# Install:
+# The placeholders below are `tmuxifier` (the service user), uid `1001`, the
+# install path `/opt/tmuxifier` and the home `/home/tmuxifier`. Substitute your
+# own user, uid, path and home everywhere they appear, and the node path if it
+# is not /usr/bin/node. The user's home needs an existing ~/.ssh (keys, config,
+# known_hosts); the user needs a systemd user manager that keeps running when
+# nobody is logged in (`loginctl enable-linger tmuxifier`), which is what the
+# host access block below talks to.
+#
+# Install (docs/DEPLOY.md has the full steps, including creating the user):
 #   sudo cp deploy/tmuxifier.service /etc/systemd/system/tmuxifier.service
+#   sudo cp deploy/tmuxifier.tmpfiles.conf /etc/tmpfiles.d/tmuxifier.conf
+#   sudo systemd-tmpfiles --create /etc/tmpfiles.d/tmuxifier.conf
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now tmuxifier
 #
-# Adjust User=, WorkingDirectory=, the HOME value, and the node path to match
-# your install. All app configuration comes from the repo-local .env (see
-# .env.example) — this unit intentionally holds no secrets.
+# All app configuration comes from the repo-local .env (see .env.example) -
+# this unit intentionally holds no secrets.
+#
+# systemd allows no comment after a value on the same line: every note is its
+# own line above the directive it explains.
 
 [Unit]
 Description=Tmuxifier - web dashboard for managing SSH/tmux boxes
-Documentation=file:/root/tmuxifier/README.md
+Documentation=file:/opt/tmuxifier/README.md
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=root
-WorkingDirectory=/root/tmuxifier
+User=tmuxifier
+WorkingDirectory=/opt/tmuxifier
 # Configuration is read from <WorkingDirectory>/.env. HOME must be set so the
-# ssh child processes can find ~/.ssh (keys, config, known_hosts); set it to the
-# home directory of User= above.
-Environment=HOME=/root
-ExecStart=/usr/bin/node /root/tmuxifier/src/server/index.js
+# ssh child processes can find ~/.ssh; set it to the home directory of User=.
+Environment=HOME=/home/tmuxifier
+# The Host Shell and the APK build run outside this sandbox, as transient units
+# of the user's own systemd manager (see the host access block).
+Environment=TMUXIFIER_HOST_RUNNER=user-manager
+ExecStart=/usr/bin/node /opt/tmuxifier/src/server/index.js
 Restart=on-failure
 RestartSec=2
+# Everything the server writes is private to the service user.
+UMask=0077
+
+# --- sandbox ---
 NoNewPrivileges=true
+# The whole file system is read-only except the two paths below; the second is
+# the optional whisper.cpp build and only has to exist when voice is installed.
+ProtectSystem=strict
+ReadWritePaths=/opt/tmuxifier/data
+ReadWritePaths=-/opt/tmuxifier/vendor/whisper
+# /home is an empty tmpfs; only what the server needs is bound back in. The ssh
+# directory is read-write for known_hosts; a missing optional path (a leading
+# "-") is skipped instead of stopping the service.
+ProtectHome=tmpfs
+BindPaths=/home/tmuxifier/.ssh
+BindPaths=-/home/tmuxifier/.tmuxifier-uploads
+BindReadOnlyPaths=-/home/tmuxifier/.tmuxifier-agent
+BindReadOnlyPaths=-/home/tmuxifier/.codex/auth.json
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+# AF_NETLINK is required: without it os.networkInterfaces() throws.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectProc=invisible
+# MemoryDenyWriteExecute is deliberately absent: it kills Node's JIT.
+
+# --- host access: BEGIN (delete through END for a server with no way out; the Host Shell and the APK build stop working) ---
+# The user's systemd manager, reached through its runtime directory.
+Environment=XDG_RUNTIME_DIR=/run/user/1001
+# Both sockets are needed: "private" serves start, stop and kill, "bus" serves
+# a run that waits for its script and returns its output. Either alone breaks it.
+BindReadOnlyPaths=/run/user/1001/bus
+BindReadOnlyPaths=/run/user/1001/systemd/private
+# The Host Shell's tmux server runs outside this service, so its socket
+# directory is bound in. It must exist before the service starts: the tmpfiles.d
+# entry in deploy/tmuxifier.tmpfiles.conf creates it (an ExecStartPre cannot,
+# the bind is applied to it too). The leading "-" means a missing directory
+# costs the Host Shell only, not the whole service.
+BindPaths=-/tmp/tmux-1001
+# Never set TMUX_TMPDIR here: the Host Shell's tmux server runs outside the
+# service and does not inherit this environment, so a relocated socket
+# directory would split the server's attach from the session.
+# --- host access: END ---
 
 [Install]
 WantedBy=multi-user.target
