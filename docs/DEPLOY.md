@@ -860,26 +860,47 @@ checkout), never as root (see [Limits to know](#limits-to-know)). The restart ne
 
 The installed unit is a copy of `deploy/tmuxifier.service`, and the tmpfiles entry a copy of
 `deploy/tmuxifier.tmpfiles.conf`. A later change to `deploy/` reaches a sandboxed install only
-when you repeat steps 6 and 7 of Install the service, then `sudo systemctl daemon-reload` and the
-restart. Those steps run as root and read the working-tree files of a checkout the service user
-can write, so before you run them, read exactly what they would install: the same `sed` recipes
-as steps 6 and 7, compared with the installed copies (reading those needs no root). Set the
-variables from step 6 first:
+when you install them again. Steps 6 and 7 read the working-tree files of a checkout the service
+user can write, so do not repeat them as they are. Generate each file once, as root, into a file
+only root can write; read the difference to the installed copy; then install that same file.
+Generating it once matters because the tree could change between your reading and the install.
+Git output is not this check: the history and the refs are the service user's to rewrite, and
+an uncommitted edit never shows in a diff between commits, so trust only the bytes you are about
+to install.
+
+Set the variables exactly as in step 6, with the same user, home, path and uid you substituted
+there, then generate both files and compare them:
 
 ```bash
-sed -e "s/tmux-1001/tmux-$SVC_UID/" -e "s/ tmuxifier tmuxifier -\$/ $SVC_USER $SVC_USER -/" \
-  "$REPO/deploy/tmuxifier.tmpfiles.conf" | diff /etc/tmpfiles.d/tmuxifier.conf -
-sed -e "s|^User=tmuxifier|User=$SVC_USER|" \
-    -e "s|/home/tmuxifier|$SVC_HOME|g" \
-    -e "s|/opt/tmuxifier|$REPO|g" \
-    -e "s/1001/$SVC_UID/g" \
-  "$REPO/deploy/tmuxifier.service" | diff /etc/systemd/system/tmuxifier.service -
+SVC_USER=tmuxifier; SVC_HOME=/home/tmuxifier; REPO=/opt/tmuxifier
+SVC_UID=$(id -u "$SVC_USER")
+
+NEW_UNIT=$(sudo mktemp /root/tmuxifier.service.XXXXXX)
+sudo sh -c 'sed -e "s|^User=tmuxifier|User=$1|" -e "s|/home/tmuxifier|$2|g" \
+  -e "s|/opt/tmuxifier|$3|g" -e "s/1001/$4/g" "$3/deploy/tmuxifier.service" > "$5"' \
+  _ "$SVC_USER" "$SVC_HOME" "$REPO" "$SVC_UID" "$NEW_UNIT"
+sudo diff /etc/systemd/system/tmuxifier.service "$NEW_UNIT"
+
+NEW_TMPF=$(sudo mktemp /root/tmuxifier.tmpfiles.XXXXXX)
+sudo sh -c 'sed -e "s/tmux-1001/tmux-$2/" -e "s/ tmuxifier tmuxifier -\$/ $1 $1 -/" \
+  "$3/deploy/tmuxifier.tmpfiles.conf" > "$4"' \
+  _ "$SVC_USER" "$SVC_UID" "$REPO" "$NEW_TMPF"
+sudo diff /etc/tmpfiles.d/tmuxifier.conf "$NEW_TMPF"
 ```
 
-Read every line of that output before you reinstall; an empty diff means there is nothing to
-reinstall. Git output is not this check: the history and the refs are the service user's to
-rewrite, and an uncommitted edit never shows in a diff between commits, so trust only the bytes
-you are about to install.
+Read every line of both outputs. An empty diff means that file has nothing to reinstall. A line
+you changed by hand after step 7 (a different node path in `ExecStart=`, say) shows up here too:
+make the same change in the staged file with `sudo nano "$NEW_UNIT"` and compare again. Then, in
+the same shell, install exactly the files you read, and remove them:
+
+```bash
+sudo install -m 644 -o root -g root "$NEW_UNIT" /etc/systemd/system/tmuxifier.service
+sudo install -m 644 -o root -g root "$NEW_TMPF" /etc/tmpfiles.d/tmuxifier.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/tmuxifier.conf
+sudo systemctl daemon-reload
+sudo systemctl restart tmuxifier
+sudo rm "$NEW_UNIT" "$NEW_TMPF"
+```
 
 `.env`, `tls/`, and `data/` are gitignored, so `git pull` never touches your secrets or state.
 

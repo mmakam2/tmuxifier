@@ -266,7 +266,7 @@ describe('the host access block', () => {
     expect(unitNames('Unit', 'Wants')).toContain(`user@${uid}.service`);
   });
 
-  test('is removable: without the block and the user@ lines the unit is still a sandboxed server with no way out', () => {
+  test('is removable: without the block and the user@ lines the unit is still a sandboxed server that cannot start anything outside the sandbox', () => {
     // The user@ lines belong to the block (they start the manager whose sockets it binds), so an
     // operator who deletes the block deletes them too.
     const managerLines = new Set(
