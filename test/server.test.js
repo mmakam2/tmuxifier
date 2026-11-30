@@ -5,6 +5,7 @@ import path from 'node:path';
 import { buildServer } from '../src/server/server.js';
 import { createStore } from '../src/server/store.js';
 import { createLocalShellStore } from '../src/server/localShellStore.js';
+import { HOST_RUNNER_DOWN } from '../src/server/hostRunner.js';
 import { hashPassword } from '../src/server/auth.js';
 
 function fleetStub(calls = []) {
@@ -811,6 +812,20 @@ test('PATCH /api/local-shell in user-manager mode appends the manual step to a f
   expect(patch.statusCode).toBe(400);
   expect(patch.json().error).toBe('zsh: not found. The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.');
   await expect(fs.stat(path.join(dir, 'config.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+// The host runner's own failure already names its manual step (enable lingering);
+// the not-root sentence would add a second, wrong one, so it is left off.
+test('PATCH /api/local-shell in user-manager mode answers an unreachable host runner with its own line, unchanged', async () => {
+  const localShellActions = { async ensureReady() { throw new Error(HOST_RUNNER_DOWN); } };
+  app = await makeApp({ localShellActions, config: { hostRunner: 'user-manager' } });
+  const cookie = await login();
+  const headers = { cookie: `${cookie.name}=${cookie.value}` };
+
+  const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omz' } });
+
+  expect(patch.statusCode).toBe(400);
+  expect(patch.json()).toEqual({ error: HOST_RUNNER_DOWN });
 });
 
 test('PATCH /api/local-shell in direct mode answers a failed framework install with the script\'s own words', async () => {

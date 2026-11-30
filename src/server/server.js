@@ -10,6 +10,7 @@ import { createLoginRateLimiter } from './rateLimit.js';
 import { createOidcClient, OidcError, pkcePair, randomState } from './oidcAuth.js';
 import { buildEnsureTmuxRemote, buildEnsureSessionRemote, buildSelectWindowRemote, buildSelectPaneRemote, buildKillSessionRemote, buildKillWindowRemote, resolveTools } from './boxActions.js';
 import { LOCAL_BOX_ID } from './localAgent.js';
+import { HOST_RUNNER_DOWN } from './hostRunner.js';
 import { assertBoxSafe, SESSION_NAME_RE, WINDOW_ID_RE, PANE_ID_RE } from './sshCommand.js';
 import { createDeviceHostGuard } from './deviceHostGuard.js';
 import { provisionKey, terminalKey, localKey, LOCAL_GROUP, TERM_RELEASE_CODE } from './sessions.js';
@@ -2509,7 +2510,9 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       const msg = e?.message || 'could not install local shell framework';
       // Under the user manager the install runs as the service user, who is
       // not root: retrying cannot install a missing package, so say who must.
-      return reply.code(400).send({ error: config.hostRunner === 'user-manager' ? `${msg}. The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.` : msg });
+      // Not for the host runner's own failure, which already names its manual step.
+      const notRoot = config.hostRunner === 'user-manager' && msg !== HOST_RUNNER_DOWN;
+      return reply.code(400).send({ error: notRoot ? `${msg}. The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.` : msg });
     }
     try {
       // data/local-shell.json, never config.json: under the server sandbox the repo
