@@ -18,7 +18,7 @@ import { createUnifiRegistry } from './unifiRegistry.js';
 import { createImmichRegistry } from './immichRegistry.js';
 import { createSessionManager } from './sessions.js';
 import { createLocalTmuxScope } from './localTmuxScope.js';
-import { createHostRunner, throttle, apkRunVia } from './hostRunner.js';
+import { createHostRunner, throttle, apkRunVia, SWEEP_SCRIPT } from './hostRunner.js';
 import { sshRun, sshRunStdin, sshStream, sshPipe } from './sshRun.js';
 import { createVoiceLinks } from './voiceLinks.js';
 import { createBoxActions, buildEnsureSessionRemote } from './boxActions.js';
@@ -100,8 +100,8 @@ const sessions = createSessionManager({ hostKeyPolicy: config.hostKeyPolicy, gra
 //     through the host runner (hostRunner.js): the Host Shell's tmux session, the scripts that
 //     write the service user's home, the OSC reporter's sweep and the Android build. Nothing
 //     falls back to running confined: a failure is the runner's one line naming the manual step.
-// The sweep is a constant script (no request value reaches it), and runs at most once per 30 s.
-const OSC_SWEEP_SCRIPT = '[ -f "$HOME/.tmuxifier-osc/reporter.py" ] && exec python3 "$HOME/.tmuxifier-osc/reporter.py" sweep';
+// The sweep is a constant script (hostRunner.js SWEEP_SCRIPT; no request value reaches it), and
+// runs at most once per 30 s.
 const hostRunner = config.hostRunner === 'user-manager' ? createHostRunner() : null;
 const hostWiring = hostRunner
   ? {
@@ -109,7 +109,7 @@ const hostWiring = hostRunner
     shellActions: { homeRun: hostRunner.run, homeRunStdin: hostRunner.runStdin, homePipe: hostRunner.pipe },
     sampler: {
       hasReporter: () => true,
-      runSweep: throttle(() => hostRunner.run(OSC_SWEEP_SCRIPT, { timeout: 5000 }), 30000),
+      runSweep: throttle(() => hostRunner.run(SWEEP_SCRIPT, { timeout: 5000 }), 30000),
     },
     apkBuild: { run: apkRunVia(hostRunner) },
   }

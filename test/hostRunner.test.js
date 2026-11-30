@@ -1,7 +1,12 @@
 import { test, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   HOST_RUNNER_DOWN,
+  SWEEP_SCRIPT,
   apkRunVia,
   buildHostRunArgv,
   buildHostStopArgv,
@@ -627,4 +632,50 @@ test('apkRunVia: any other rejection passes through untouched', async () => {
   const failure = new Error('gradlew failed: compileReleaseKotlin FAILED');
   const run = apkRunVia({ exec: async () => { throw failure; } });
   await expect(run('gradlew', [])).rejects.toBe(failure);
+});
+
+// ------------------------------------------------------------ SWEEP_SCRIPT
+
+// The one test here that runs a real shell, on the real script. It touches nothing of the
+// machine: HOME is a fresh temp directory, `python3` is a stub in a temp bin directory that
+// only records its arguments, and the environment is HOME and PATH alone.
+function runSweepScript({ reporter }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tmx-sweep-'));
+  try {
+    const home = path.join(root, 'home');
+    const bin = path.join(root, 'bin');
+    const record = path.join(root, 'python3-args');
+    fs.mkdirSync(home);
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'python3'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\nexit 0\n`, { mode: 0o755 });
+    if (reporter) {
+      fs.mkdirSync(path.join(home, '.tmuxifier-osc'));
+      fs.writeFileSync(path.join(home, '.tmuxifier-osc', 'reporter.py'), '');
+    }
+    const r = spawnSync('/bin/sh', ['-c', SWEEP_SCRIPT], {
+      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    return {
+      status: r.status,
+      stderr: r.stderr,
+      home,
+      args: fs.existsSync(record) ? fs.readFileSync(record, 'utf8').split('\n').filter(Boolean) : null,
+    };
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('SWEEP_SCRIPT: with no reporter installed it exits 0 and runs nothing', () => {
+  const r = runSweepScript({ reporter: false });
+  expect(r.status).toBe(0);
+  expect(r.args).toBeNull();
+});
+
+test('SWEEP_SCRIPT: with the reporter installed it runs `python3 <reporter> sweep` and exits 0', () => {
+  const r = runSweepScript({ reporter: true });
+  expect(r.status).toBe(0);
+  expect(r.args).toEqual([path.join(r.home, '.tmuxifier-osc', 'reporter.py'), 'sweep']);
 });

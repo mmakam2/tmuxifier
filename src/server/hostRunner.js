@@ -70,6 +70,14 @@ const ERROR_DETAIL_CHARS = 800; // as apkBuild's defaultRun
 export const APK_HOST_RUNNER_DOWN =
   'the APK build needs the unit\'s "host access" block. Build by hand: cd android && ./gradlew --no-daemon assembleRelease';
 
+// The Host Shell's OSC reporter sweep, run through the host runner. A constant:
+// no request value reaches it. An `if`, not `[ -f … ] && exec …`: with no reporter
+// installed the `&&` list exits 1, and systemd logs every such unit as a failure
+// at warning level (which LogLevelMax=notice does not hide), every 30 s forever.
+// Nothing to sweep is a success.
+export const SWEEP_SCRIPT =
+  'if [ -f "$HOME/.tmuxifier-osc/reporter.py" ]; then exec python3 "$HOME/.tmuxifier-osc/reporter.py" sweep; fi';
+
 // `fn` at most once per `ms`, measured from the start of the last call that was
 // let through; any call inside the window resolves at once, with undefined,
 // without calling. A call still in flight does not reopen the window, and a
