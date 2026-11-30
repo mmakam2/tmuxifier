@@ -66,8 +66,9 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 
 Under the sandboxed systemd unit ([DEPLOY.md](DEPLOY.md#install-the-service)) the server sees the
 repo folder and only a few parts of the service user's home (`~/.ssh` among them). A setting whose
-value is a path must therefore name a file **inside the repo folder**; a path elsewhere under a
-home directory is hidden from the server. These settings take a path:
+value is a path must therefore name a file the sandbox can see: one **inside the repo folder**, or
+under the service user's `~/.ssh` (the unit binds that directory); a path elsewhere under a home
+directory is hidden from the server. These settings take a path:
 
 - `TMUXIFIER_TLS_CERT` and `TMUXIFIER_TLS_KEY` (`tls/` is the usual place);
 - `TMUXIFIER_FCM_CREDENTIALS` and `TMUXIFIER_FCM_APP_CONFIG` (for example under `data/`);
@@ -76,8 +77,8 @@ home directory is hidden from the server. These settings take a path:
 
 Leave `TMUXIFIER_DATA_DIR` and `TMUXIFIER_CONTROL_DIR` at their defaults: the unit makes only
 `<repo>/data` writable. An install that runs as root without the sandbox is not limited by any of
-this. The self-contained principle already says the same thing: configuration, secrets and state
-live inside the repo folder.
+this. Inside the repo folder is also what the self-contained principle asks for: configuration,
+secrets and state live there.
 
 ## TLS and reverse proxies
 

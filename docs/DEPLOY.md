@@ -533,8 +533,9 @@ environment, so they are not inherited by the `ssh`/`tmux` children.
 **9. Check that the fleet key does not open this host.** The sandbox does not filter network
 traffic, and the server holds the fleet key. If any account on this host lists that key's public
 half in its `authorized_keys`, a compromised server can `ssh` to that account from inside the
-sandbox, whether or not the host access block is present; an account that can become root
-(root itself, or a member of the sudo group) makes that root. This is likely when the host was
+sandbox, whether or not the host access block is present. In root's own `authorized_keys` that
+is root; in the account of a sudo user whose `sudo` asks for a password, it is a shell as that
+user, a route to root rather than root. This is likely when the host was
 provisioned by Tmuxifier or cloned from a box: the default management key is injected into
 every guest Tmuxifier provisions. This prints the `authorized_keys` files that hold one of the
 service user's public keys, and nothing when the host is clean:
@@ -549,9 +550,9 @@ Remove that key's line from each file it names (if you log in with the same key 
 yourself another key first). Accounts whose home is not under `/home`, and an sshd
 `AuthorizedKeysFile` that points elsewhere, are not covered by the command; check those by hand.
 The command reads each key's public half (`~/.ssh/*.pub`): a private key with no `.pub` beside it
-is not checked, so recreate the public half first (see
-[SSH access](#ssh-access-to-your-boxes-passwordless)). For the same reason this host must not be in its own box list: no box whose host is this
-machine's name or one of its addresses.
+is not checked, so recreate the public half first (see [SSH
+access](#ssh-access-to-your-boxes-passwordless)). For the same reason this host must not be in
+its own box list: no box whose host is this machine's name or one of its addresses.
 
 ### Verify
 
@@ -640,17 +641,24 @@ Against *full* code execution in the server it changes the result on the host, n
 
 | A compromised server can… | Host access block present | Block removed |
 | --- | --- | --- |
-| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout | no |
-| run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, until someone runs `ssh` as the service user with a `~/.ssh/config` the server wrote (see [Limits to know](#limits-to-know)) |
-| change its own code or config | through the Host Shell, when the service user owns the checkout | no |
-| read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no |
+| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout | no, on two conditions |
+| run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, on two conditions |
+| change its own code or config | through the Host Shell, when the service user owns the checkout | no, on two conditions |
+| read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no, on two conditions |
 | use the fleet SSH key, the sealed secrets, the Proxmox token | yes | yes |
 
-The last row includes this host: any account on it that lists the fleet key in its
-`authorized_keys` is one the server can `ssh` into from inside the sandbox, with or without the
-block (step 9 checks for it). And code run unconfined as the service user, however it gets
-there, leads on to the first row: it can edit that user's rc files and wait for the sudo
-password.
+Every "no" in the right-hand column holds only on two conditions:
+
+- **The fleet key opens no account on this host** (the check in step 9). The last row includes
+  this host: an account that lists the fleet key in its `authorized_keys` is one the server can
+  `ssh` into from inside the sandbox, with or without the block.
+- **Nobody runs `ssh`, `scp` or git over ssh as the service user without first reading
+  `~/.ssh/config`.** The server can write that file, and what it puts there runs outside the
+  sandbox (see [Limits to know](#limits-to-know)).
+
+Break either one and the server runs code unconfined, as the service user or as the account the
+key opens, and from there the rows above follow as in the left-hand column: such code owns the
+checkout, reads the home, and can edit the rc files and wait for the sudo password.
 
 **Full code execution in the server is still the fleet.** The last row is why this is a first
 step and not the last one. Root on a box that hosts the Tmuxifier machine (a hypervisor in the
@@ -676,11 +684,10 @@ box list) is a way back to the host that no unit file can close.
 - **The server can write `~/.ssh`,** `authorized_keys` included. The `DenyUsers` rule from step 4
   is what stops that becoming a login to the host as the service user. It can also write
   `~/.ssh/config`, and a `ProxyCommand`, `Match exec` or `LocalCommand` there runs outside the
-  sandbox the next time anyone runs `ssh`, `scp` or git over ssh as the service user. So with
-  the host access block removed, the table's "no" for running code unconfined as the service
-  user holds only until someone next runs ssh as that user. Before you run ssh by hand as the
-  service user, look at `~/.ssh/config`; better, distribute box keys from another account. The
-  unit does not bind
+  sandbox the next time anyone runs `ssh`, `scp` or git over ssh as the service user: that is
+  the second of the conditions under the table. Before you run ssh by hand as the service user,
+  look at `~/.ssh/config`; better, distribute box keys from another account. The unit does not
+  bind
   `config` read-only, because a single-file bind goes stale when an editor replaces the file,
   which would hide new `Host` entries from the server until a restart. Making `~/.ssh` read-only,
   with `known_hosts` kept under `data/`, is the proper fix and is not in this release.
@@ -706,15 +713,17 @@ box list) is a way back to the host that no unit file can close.
 
 ### Settings that name a file
 
-A setting whose value is a path must name a file **inside the repo folder**. The sandbox shows
+A setting whose value is a path must name a file the sandbox can see: one **inside the repo
+folder**, or under the service user's `~/.ssh` (the unit binds that directory). The sandbox shows
 the server the repo folder and the few parts of the service user's home listed under
 [What lives where](#what-lives-where); a path anywhere else under a home directory is hidden.
 That covers `TMUXIFIER_TLS_CERT` and `TMUXIFIER_TLS_KEY` (`tls/` is the usual place),
 `TMUXIFIER_FCM_CREDENTIALS` and `TMUXIFIER_FCM_APP_CONFIG` (for example under `data/`),
 `TMUXIFIER_WHISPER_BIN` and `TMUXIFIER_WHISPER_MODEL`, `TMUXIFIER_SSH_CONFIG` and
 `TMUXIFIER_PVE_DEFAULT_PUBKEY`. Leave `TMUXIFIER_DATA_DIR` and `TMUXIFIER_CONTROL_DIR` at their
-defaults: the unit makes only `<repo>/data` writable. This is the rule the self-contained
-principle already states, and a root install without the sandbox is not limited by it.
+defaults: the unit makes only `<repo>/data` writable. Inside the repo folder is also what the
+self-contained principle asks for, and a root install without the sandbox is not limited by any
+of this.
 
 ## Running without host access
 
@@ -726,7 +735,7 @@ one that contains `host access: BEGIN` through the one that contains
 `host access: END`:
 
 ```text
-# --- host access: BEGIN (delete through END, and the two user@ lines of [Unit], for a server with no way out; the Host Shell and the APK build stop working) ---
+# --- host access: BEGIN (delete through END, and the two user@ lines of [Unit], for a server that cannot start anything outside the sandbox; the Host Shell and the APK build stop working) ---
 # --- host access: END ---
 ```
 
@@ -852,12 +861,25 @@ checkout), never as root (see [Limits to know](#limits-to-know)). The restart ne
 The installed unit is a copy of `deploy/tmuxifier.service`, and the tmpfiles entry a copy of
 `deploy/tmuxifier.tmpfiles.conf`. A later change to `deploy/` reaches a sandboxed install only
 when you repeat steps 6 and 7 of Install the service, then `sudo systemctl daemon-reload` and the
-restart. Those steps run as root and read files from a tree the service user can write, so read
-what changed first, as the service user, right after the pull:
+restart. Those steps run as root and read the working-tree files of a checkout the service user
+can write, so before you run them, read exactly what they would install: the same `sed` recipes
+as steps 6 and 7, compared with the installed copies (reading those needs no root). Set the
+variables from step 6 first:
 
 ```bash
-git diff ORIG_HEAD HEAD -- deploy/
+sed -e "s/tmux-1001/tmux-$SVC_UID/" -e "s/ tmuxifier tmuxifier -\$/ $SVC_USER $SVC_USER -/" \
+  "$REPO/deploy/tmuxifier.tmpfiles.conf" | diff /etc/tmpfiles.d/tmuxifier.conf -
+sed -e "s|^User=tmuxifier|User=$SVC_USER|" \
+    -e "s|/home/tmuxifier|$SVC_HOME|g" \
+    -e "s|/opt/tmuxifier|$REPO|g" \
+    -e "s/1001/$SVC_UID/g" \
+  "$REPO/deploy/tmuxifier.service" | diff /etc/systemd/system/tmuxifier.service -
 ```
+
+Read every line of that output before you reinstall; an empty diff means there is nothing to
+reinstall. Git output is not this check: the history and the refs are the service user's to
+rewrite, and an uncommitted edit never shows in a diff between commits, so trust only the bytes
+you are about to install.
 
 `.env`, `tls/`, and `data/` are gitignored, so `git pull` never touches your secrets or state.
 

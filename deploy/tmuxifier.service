@@ -99,7 +99,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectProc=invisible
 # MemoryDenyWriteExecute is deliberately absent: it kills Node's JIT.
 
-# --- host access: BEGIN (delete through END, and the two user@ lines of [Unit], for a server with no way out; the Host Shell and the APK build stop working) ---
+# --- host access: BEGIN (delete through END, and the two user@ lines of [Unit], for a server that cannot start anything outside the sandbox; the Host Shell and the APK build stop working) ---
 # The user's systemd manager, reached through its runtime directory.
 Environment=XDG_RUNTIME_DIR=/run/user/1001
 # Both sockets are needed: "private" serves start, stop and kill, "bus" serves

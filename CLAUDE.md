@@ -494,8 +494,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   "listing unknown", never "every session ended"; pane rows with no session rows leave `panes`
   out, as the box probe does. The OSC-reporter check is injectable (`hasReporter`, may be async):
   the sandboxed server cannot see the service user's home, so it sweeps through the host runner
-  (throttled to once per 30 s in `index.js`) and `SWEEP_SCRIPT` does nothing when no reporter is
-  installed.
+  (throttled to once per 30 s by `hostWiringFor` in `hostRunner.js`) and `SWEEP_SCRIPT` does
+  nothing when no reporter is installed.
 - `uploads.js` — paste/drag-drop uploads: filename allowlist, remote
   `~/.tmuxifier-uploads/` writer (24h self-prune). Route `POST /api/upload`
   (`TMUXIFIER_UPLOAD_MAX_MB`); it and `POST /api/voice` take `?session=` (the pane's own session —
@@ -1493,7 +1493,8 @@ unit does not bind `config` read-only: a single-file bind goes stale when an edi
 file). The server can write `~/.ssh`, so an sshd
 `DenyUsers` rule for the service user is part of the install. It can write `vendor/whisper`, a
 recreated `~/.tmuxifier-agent` goes unseen until a restart, and no network traffic is filtered. A
-config value that names a file must name one inside the repo folder. An existing root install keeps
+config value that names a file must name one the sandbox can see: inside the repo folder, or under
+the service user's `~/.ssh` (the unit binds that directory). An existing root install keeps
 working unchanged (`direct` is the default); moving to the sandboxed unit is opt-in.
 
 **Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
