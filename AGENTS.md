@@ -45,6 +45,7 @@ Configuration, secrets, and runtime state all live **inside the repo** (all giti
   | `agent-mail/` | agent messaging: one `t-*.json` per thread, plus `refusals.json` | message bodies **plaintext** by design |
   | `mail/` | the per-box agent-mail listener sockets, `<12 hex>.sock` (directory `0o700`, sockets `0o600`) | — |
   | `ui-settings.json` | theme + working-agent animation + sidebar graph flag | — |
+  | `local-shell.json` | the Host Shell's shell framework choice (`none`/`omz`/`omb`) | — |
   | `voice.json` | voice enable flag + model choice | — |
   | `icons/`, `app/`, `cm/` | scraped favicons; the published APK (served by `GET /api/devices/apk`, never committed); SSH ControlMaster sockets | — |
 
@@ -406,6 +407,12 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `installOpencodePlugin()` likewise, only on `opencodePlugin === true`. `installOscReporter()`
   (the OSC reporter, below) rides the same `claudeHooks === true` knob. `selectWindow({ windowId,
   paneId? })` runs the box route's select (pane form included) against `=local` only.
+- `localShellStore.js` — `data/local-shell.json`, the one place `PATCH /api/local-shell` saves the
+  framework choice (never `config.json`: the repo folder can be read-only). Synchronous, over
+  `jsonFile.js`'s sync helpers; a value outside the three is refused on write and reads as `null`.
+  `index.js` sets `config.localShell = initialShell(store, config.localShell)` at boot, so a
+  `localShell` still in `config.json` is the fallback until the first save. Test:
+  `test/localShellStore.test.js`.
 - `localTmuxScope.js` — creates the `=local` session under `systemd-run --scope` so service
   restarts (`KillMode=control-group`) don't kill the Host Shell's tmux; falls back without
   `systemd-run`.

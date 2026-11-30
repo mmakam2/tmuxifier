@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildServer } from '../src/server/server.js';
 import { createStore } from '../src/server/store.js';
+import { createLocalShellStore } from '../src/server/localShellStore.js';
 import { hashPassword } from '../src/server/auth.js';
 
 function fleetStub(calls = []) {
@@ -671,7 +672,7 @@ test('GET /api/local-shell requires auth', async () => {
   expect(res.statusCode).toBe(401);
 });
 
-test('PATCH /api/local-shell updates shell and persists to config.json', async () => {
+test('PATCH /api/local-shell updates the shell the next GET reports', async () => {
   const cookie = await login();
   const headers = { cookie: `${cookie.name}=${cookie.value}` };
 
@@ -689,18 +690,90 @@ test('PATCH /api/local-shell runs local setup before persisting shell framework'
   const calls = [];
   const localShellActions = {
     async ensureReady(shell) {
-      calls.push(shell);
+      calls.push(`ensureReady:${shell}`);
     },
   };
-  app = await makeApp({ localShellActions });
+  const localShellStore = { write(shell) { calls.push(`write:${shell}`); } };
+  app = await makeApp({ localShellActions, localShellStore });
   const cookie = await login();
   const headers = { cookie: `${cookie.name}=${cookie.value}` };
 
   const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omb' } });
 
   expect(patch.statusCode).toBe(200);
-  expect(calls).toEqual(['omb']);
-  await expect(fs.readFile(path.join(dir, 'config.json'), 'utf8')).resolves.toContain('"localShell": "omb"');
+  expect(calls).toEqual(['ensureReady:omb', 'write:omb']);
+});
+
+// The choice lives in data/local-shell.json now: under the server sandbox the
+// repo folder, config.json included, is read-only, so this route must never
+// write it, in any mode.
+test('PATCH /api/local-shell saves through the store, applies it to config and never writes config.json', async () => {
+  const written = [];
+  const localShellActions = { async ensureReady() {} };
+  const localShellStore = { write(shell) { written.push(shell); } };
+  app = await makeApp({ localShellActions, localShellStore });
+  const cookie = await login();
+  const headers = { cookie: `${cookie.name}=${cookie.value}` };
+
+  const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omb' } });
+
+  expect(patch.statusCode).toBe(200);
+  expect(patch.json()).toEqual({ ok: true });
+  expect(written).toEqual(['omb']);
+  const get = await app.inject({ method: 'GET', url: '/api/local-shell', headers });
+  expect(get.json()).toEqual({ shell: 'omb' });
+  await expect(fs.stat(path.join(dir, 'config.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('PATCH /api/local-shell with the real store writes data/local-shell.json (0o600) and not config.json', async () => {
+  const localShellActions = { async ensureReady() {} };
+  const storeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-srv-lshell-'));
+  try {
+    const localShellStore = createLocalShellStore({ dataDir: storeDir });
+    app = await makeApp({ localShellActions, localShellStore });
+    const cookie = await login();
+    const headers = { cookie: `${cookie.name}=${cookie.value}` };
+
+    const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omz' } });
+
+    expect(patch.statusCode).toBe(200);
+    expect(localShellStore.read()).toBe('omz');
+    expect((await fs.stat(path.join(storeDir, 'local-shell.json'))).mode & 0o777).toBe(0o600);
+    await expect(fs.stat(path.join(dir, 'config.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await fs.rm(storeDir, { recursive: true, force: true });
+  }
+});
+
+test('PATCH /api/local-shell answers 500 and keeps the old shell when the store cannot save', async () => {
+  const localShellActions = { async ensureReady() {} };
+  const localShellStore = { write() { throw new Error('EACCES: read-only file system'); } };
+  app = await makeApp({ localShellActions, localShellStore });
+  const cookie = await login();
+  const headers = { cookie: `${cookie.name}=${cookie.value}` };
+
+  const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omb' } });
+
+  expect(patch.statusCode).toBe(500);
+  expect(patch.json()).toEqual({ error: 'could not save config' });
+  expect(patch.body).not.toContain('EACCES');
+  const get = await app.inject({ method: 'GET', url: '/api/local-shell', headers });
+  expect(get.json()).toEqual({ shell: 'none' });
+  await expect(fs.stat(path.join(dir, 'config.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('PATCH /api/local-shell never reaches the store when the framework setup failed', async () => {
+  const written = [];
+  const localShellActions = { async ensureReady() { throw new Error('zsh: not found'); } };
+  const localShellStore = { write(shell) { written.push(shell); } };
+  app = await makeApp({ localShellActions, localShellStore });
+  const cookie = await login();
+  const headers = { cookie: `${cookie.name}=${cookie.value}` };
+
+  const patch = await app.inject({ method: 'PATCH', url: '/api/local-shell', headers, payload: { shell: 'omz' } });
+
+  expect(patch.statusCode).toBe(400);
+  expect(written).toEqual([]);
 });
 
 test('PATCH /api/local-shell does not persist shell framework when local setup fails', async () => {

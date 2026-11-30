@@ -86,8 +86,9 @@ As an alternative to `.env`, a `config.json` in the repo root works too, using c
 `controlDir`, `sshConfigFile`, `tlsCert`, `tlsKey`, `uploadMaxMb`, `claudeOauthToken`,
 `whisperBin`, `whisperModel`, `voiceIdleMs`, `voiceMaxMb`, `voiceMaxSeconds`, `voiceOff`).
 `config.json` is merged wholesale rather than filtered through an allowlist, so any documented
-setting works there under its camelCase name. The UI also persists `localShell` in
-`config.json`; it does not have an env key.
+setting works there under its camelCase name. The UI saves the Host Shell's `localShell` choice in
+`data/local-shell.json`; a `localShell` already in `config.json` (or the `none` default) applies
+until the first save, and it does not have an env key.
 `TMUXIFIER_SSH_CONFIG`/`sshConfigFile` is passed to `ssh` as `-F`, so it is an alternate config
 file for Tmuxifier's SSH commands, not an extra file merged with `~/.ssh/config`.
 Unlike the `.env` string form (`TMUXIFIER_PASSKEY_ONLY`, which additionally accepts `0`, `no` or

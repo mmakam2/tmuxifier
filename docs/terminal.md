@@ -274,8 +274,9 @@ The installed engine and model together take up roughly 1.2 GB under `vendor/`. 
 The **Host Shell** entry at the bottom of the sidebar opens a terminal on the Tmuxifier host
 itself, backed by a local tmux session (`local`) with the same reattach-on-reconnect behavior as
 a box. Its ✎ button picks an optional shell framework — None, Oh My Zsh, or Oh My Bash — which
-Tmuxifier installs locally when selected; the choice is persisted as `localShell` in
-`config.json` (set by the UI — there is no env key). Its ↻ button kills the local tmux session
+Tmuxifier installs locally when selected; the choice is saved in `data/local-shell.json` (set by
+the UI — there is no env key; a `localShell` already in `config.json` still applies until the first
+save). Its ↻ button kills the local tmux session
 and starts a fresh one with the current framework.
 
 On hosts with systemd, the Host Shell's tmux server is started in its own transient scope

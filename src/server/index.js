@@ -65,6 +65,7 @@ import { registerShutdownFlush } from './shutdown.js';
 import { createVoiceEngine } from './voiceEngine.js';
 import { createVoiceStore } from './voiceStore.js';
 import { createUiSettingsStore } from './uiSettingsStore.js';
+import { createLocalShellStore, initialShell } from './localShellStore.js';
 import { createVoiceInstallStore } from './voiceInstallStore.js';
 import { createApkBuildStore } from './apkBuildStore.js';
 import { createApkBuildManager } from './apkBuild.js';
@@ -82,6 +83,11 @@ if (cfgError) {
 fs.mkdirSync(config.controlDir, { recursive: true, mode: 0o700 });
 
 const store = createStore({ dataDir: config.dataDir });
+// The Host Shell's shell framework lives in data/local-shell.json (the repo folder,
+// config.json included, can be read-only). A `localShell` still in config.json, or
+// the default, is the fallback until the choice is saved once.
+const localShellStore = createLocalShellStore({ dataDir: config.dataDir });
+config.localShell = initialShell(localShellStore, config.localShell);
 const sessions = createSessionManager({ hostKeyPolicy: config.hostKeyPolicy, graceSeconds: config.graceSeconds, sshConfigFile: config.sshConfigFile, controlDir: config.controlDir, controlPersist: config.controlPersist });
 // Host Shell restart-survival: the local tmux server is created detached in
 // its own transient systemd scope, outside this service's cgroup (see
@@ -590,7 +596,7 @@ const iconStore = createIconStore({
   cacheDir: path.join(config.dataDir, 'icons'),
 });
 
-const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers });
+const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers });
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
 app.register(fastifyStatic, { root: dist, wildcard: false });
