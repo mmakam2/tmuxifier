@@ -42,9 +42,13 @@ import { HOST_RUNNER_DOWN } from './hostRunner.js';
 //     reduced by systemd-run to an exit code. The verdicts, in order:
 //       session visible                -> { created: false }
 //       start: runner unreachable      -> HOST_RUNNER_DOWN (no second look)
-//       start ok, still invisible      -> HOST_SHELL_SOCKET_DIR_MISSING
+//       start ok, still invisible      -> HOST_SHELL_SOCKET_DIR_MISSING (its shell
+//                                         exited at once, or the socket directory
+//                                         is not bound into the unit)
 //       start failed, still invisible  -> HOST_SHELL_START_FAILED (detail logged)
 //       start failed, now visible      -> { created: false } (another viewer won)
+//     Each has-session here carries a 5 s timeout: a hung tmux must not hold the
+//     shared flight (the host runner bounds the start itself).
 
 export function buildHasSessionArgv(session) {
   // `=` pins the target to an exact name; a bare name prefix-matches.
@@ -79,11 +83,17 @@ export function buildScopedNewSessionArgv(session, shell) {
   return ['systemd-run', args];
 }
 
+// "Started, not visible" has two causes the server cannot tell apart: a session
+// whose shell exits at once (`exec zsh` with zsh gone, a broken rc file) is gone
+// before the second has-session, and so is one created outside the directory the
+// sandbox shows.
 export const HOST_SHELL_SOCKET_DIR_MISSING =
-  'the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service';
+  'the Host Shell session was started but is not visible to the service: either its shell exited at once, or the tmux socket directory is not bound into the unit (docs/DEPLOY.md, "Install the service"); fix that and restart the service';
 
 export const HOST_SHELL_START_FAILED =
   'the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service';
+
+const HAS_SESSION_TIMEOUT_MS = 5000;
 
 const defaultExec = (cmd, args, opts) => new Promise((resolve, reject) => {
   execFile(cmd, args, opts, (err) => (err ? reject(err) : resolve()));
@@ -101,7 +111,7 @@ export function createLocalTmuxScope({
   async function hasSession() {
     const [hasCmd, hasArgs] = buildHasSessionArgv(session);
     try {
-      await exec(hasCmd, hasArgs, { env });
+      await exec(hasCmd, hasArgs, { env, timeout: HAS_SESSION_TIMEOUT_MS });
       return true;
     } catch {
       return false;

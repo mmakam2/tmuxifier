@@ -41,6 +41,9 @@ import { StringDecoder } from 'node:string_decoder';
 // user scope bus ..." and nothing falls back to a direct run: the failure is
 // the one HOST_RUNNER_DOWN line, which names the manual step.
 //
+// start() is bounded too (START_TIMEOUT_MS): on expiry the unit is stopped and
+// the client killed, as for run's timeout, and the start rejects.
+//
 // Every unit that runs a script or command (run, runStdin, exec, pipe) also
 // carries LogLevelMax=notice: each call otherwise writes two or three lines to
 // the user's journal, and one caller runs every 30 s. start() does not.
@@ -48,8 +51,11 @@ import { StringDecoder } from 'node:string_decoder';
 // prompt as a non-root user fails at once instead of blocking); runStdin and
 // pipe keep a writable one.
 
+// The restart is part of the step: the unit binds the manager's sockets when it
+// starts, and a "-" bind of a socket that was absent then (lingering off, or
+// the manager restarted since) stays absent inside until the service restarts.
 export const HOST_RUNNER_DOWN =
-  'the host runner is not reachable: enable lingering for the service user (loginctl enable-linger) and keep the "host access" block in the unit';
+  'the host runner is not reachable: enable lingering for the service user (loginctl enable-linger), keep the "host access" block in the unit, then restart the service';
 
 const BUS_DOWN_RE = /Failed to connect to (user scope )?bus/;
 const UNIT_RE = /^[a-z0-9-]{1,64}$/;
@@ -60,6 +66,10 @@ const EXEC_TIMEOUT_MS = 20 * 60 * 1000; // as apkBuild's STEP_TIMEOUT_MS
 const SCRIPT_CAPTURE = 1024 * 1024; // as execFile's maxBuffer in runLocalShellScript
 const EXEC_CAPTURE = 16 * 1024 * 1024; // as apkBuild's defaultRun
 const START_CAPTURE = 64 * 1024;
+// A hung user manager must not hold the Host Shell's shared ensure(), and every
+// open waiting on it, until systemd's own start timeout.
+const START_TIMEOUT_MS = 30000;
+const HOST_START_TIMED_OUT = 'the host runner did not start the unit within 30 s';
 const PIPE_STDERR_CAP = 4096; // as sshPipe
 const ERROR_DETAIL_CHARS = 800; // as apkBuild's defaultRun
 
@@ -104,6 +114,27 @@ export function apkRunVia(hostRunner) {
       if (err?.message === HOST_RUNNER_DOWN) throw new Error(APK_HOST_RUNNER_DOWN);
       throw err;
     }
+  };
+}
+
+// What index.js hands each construction site, decided once from config.hostRunner.
+// 'direct' (the default): nothing, so every site is built exactly as before and a
+// runner, if passed, is ignored. 'user-manager': the host runner reaches the Host
+// Shell's tmux scope, localShellActions' home transports, the local sampler (the
+// constant SWEEP_SCRIPT, at most once per 30 s) and the APK build. A pure
+// function, so the one security-relevant wiring block is tested without booting
+// the server. The clock is injectable for the sweep's throttle.
+export function hostWiringFor({ mode, hostRunner, now = Date.now } = {}) {
+  if (mode !== 'user-manager') return {};
+  if (!hostRunner) throw new Error('user-manager mode needs a host runner');
+  return {
+    tmuxScope: { mode, hostRunner },
+    shellActions: { homeRun: hostRunner.run, homeRunStdin: hostRunner.runStdin, homePipe: hostRunner.pipe },
+    sampler: {
+      hasReporter: () => true,
+      runSweep: throttle(() => hostRunner.run(SWEEP_SCRIPT, { timeout: 5000 }), 30000, now),
+    },
+    apkBuild: { run: apkRunVia(hostRunner) },
   };
 }
 
@@ -211,7 +242,8 @@ export function createHostRunner({ spawn = nodeSpawn, home = os.homedir(), newUn
 
   return {
     async start(argv, { forking = false, env } = {}) {
-      const r = await collect({ argv, forking, env }, { timeout: 0, cap: START_CAPTURE });
+      const r = await collect({ argv, forking, env }, { timeout: START_TIMEOUT_MS, cap: START_CAPTURE });
+      if (r.timedOut) throw new Error(HOST_START_TIMED_OUT);
       if (isDown(r)) throw new Error(HOST_RUNNER_DOWN);
       if (r.code !== 0) throw new Error(r.stderr.trim().slice(-ERROR_DETAIL_CHARS) || `systemd-run exited with code ${r.code}`);
     },

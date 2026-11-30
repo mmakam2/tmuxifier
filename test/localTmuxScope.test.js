@@ -117,7 +117,7 @@ function scriptedHasSession(answers, calls = []) {
 const HAS = ['tmux', ['has-session', '-t', '=local']];
 
 test('user-manager: the two export lines are exactly what the operator reads', () => {
-  expect(HOST_SHELL_SOCKET_DIR_MISSING).toBe('the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service');
+  expect(HOST_SHELL_SOCKET_DIR_MISSING).toBe('the Host Shell session was started but is not visible to the service: either its shell exited at once, or the tmux socket directory is not bound into the unit (docs/DEPLOY.md, "Install the service"); fix that and restart the service');
   expect(HOST_SHELL_START_FAILED).toBe('the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service');
 });
 
@@ -135,7 +135,7 @@ test('user-manager: a missing session is created through the host runner as a fo
   expect(calls).toEqual([HAS, HAS]);
 });
 
-test('user-manager: a start that resolves but whose session the service cannot see names the socket directory', async () => {
+test('user-manager: a start that resolves but whose session the service cannot see names both causes', async () => {
   const calls = [];
   const logged = [];
   const scope = createLocalTmuxScope({
@@ -223,6 +223,34 @@ test('user-manager: concurrent viewers share one flight', async () => {
   expect(b).toEqual({ created: true });
   expect(started).toBe(1);
   expect(calls).toEqual([HAS, HAS]);
+});
+
+// A hung tmux must not hold the shared flight either: in user-manager mode each has-session
+// carries a bound. The direct form's call is exactly as it was.
+test('user-manager: every has-session carries a 5 s timeout', async () => {
+  const env = { TMUX_TEST: '1' };
+  const seen = [];
+  let n = 0;
+  const scope = createLocalTmuxScope({
+    mode: 'user-manager',
+    env,
+    exec: async (cmd, args, opts) => { seen.push([cmd, args, opts]); n += 1; if (n === 1) throw new Error('no session'); },
+    hostRunner: { start: async () => {} },
+  });
+  expect(await scope.ensure('none')).toEqual({ created: true });
+  expect(seen).toEqual([[...HAS, { env, timeout: 5000 }], [...HAS, { env, timeout: 5000 }]]);
+});
+
+test('direct: no call carries a timeout', async () => {
+  const env = { TMUX_TEST: '1' };
+  const seen = [];
+  const scope = createLocalTmuxScope({
+    env,
+    exec: async (cmd, args, opts) => { seen.push([cmd, opts]); if (cmd === 'tmux') throw new Error('no session'); },
+  });
+  expect(await scope.ensure('none')).toEqual({ created: true });
+  expect(seen).toEqual([['tmux', { env }], ['systemd-run', { env }]]);
+  for (const [, opts] of seen) expect('timeout' in opts).toBe(false);
 });
 
 test('user-manager without a host runner refuses to be built', () => {

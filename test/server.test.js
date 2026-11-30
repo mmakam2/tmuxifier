@@ -749,7 +749,8 @@ test('PATCH /api/local-shell with the real store writes data/local-shell.json (0
 test('PATCH /api/local-shell answers 500 and keeps the old shell when the store cannot save', async () => {
   const localShellActions = { async ensureReady() {} };
   const localShellStore = { write() { throw new Error('EACCES: read-only file system'); } };
-  app = await makeApp({ localShellActions, localShellStore });
+  const logged = [];
+  app = await makeApp({ localShellActions, localShellStore, log: (m) => logged.push(m) });
   const cookie = await login();
   const headers = { cookie: `${cookie.name}=${cookie.value}` };
 
@@ -758,6 +759,10 @@ test('PATCH /api/local-shell answers 500 and keeps the old shell when the store 
   expect(patch.statusCode).toBe(500);
   expect(patch.json()).toEqual({ error: 'could not save config' });
   expect(patch.body).not.toContain('EACCES');
+  // Under the sandbox data/ is the only writable place: the reason reaches the journal, not the client.
+  expect(logged).toHaveLength(1);
+  expect(logged[0]).toContain('EACCES: read-only file system');
+  expect(logged[0]).not.toContain('\n');
   const get = await app.inject({ method: 'GET', url: '/api/local-shell', headers });
   expect(get.json()).toEqual({ shell: 'none' });
   await expect(fs.stat(path.join(dir, 'config.json'))).rejects.toMatchObject({ code: 'ENOENT' });

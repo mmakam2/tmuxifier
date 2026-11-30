@@ -5,12 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  APK_HOST_RUNNER_DOWN,
   HOST_RUNNER_DOWN,
   SWEEP_SCRIPT,
   apkRunVia,
   buildHostRunArgv,
   buildHostStopArgv,
   createHostRunner,
+  hostWiringFor,
   throttle,
 } from '../src/server/hostRunner.js';
 
@@ -101,7 +103,7 @@ test('buildHostStopArgv: refuses a unit name outside [a-z0-9-]', () => {
 
 test('HOST_RUNNER_DOWN names the manual step in one line', () => {
   expect(HOST_RUNNER_DOWN).toBe(
-    'the host runner is not reachable: enable lingering for the service user (loginctl enable-linger) and keep the "host access" block in the unit',
+    'the host runner is not reachable: enable lingering for the service user (loginctl enable-linger), keep the "host access" block in the unit, then restart the service',
   );
   expect(HOST_RUNNER_DOWN).not.toContain('\n');
 });
@@ -401,6 +403,39 @@ test('start: a spawn error event rejects', async () => {
   await expect(runner.start(['tmux'])).rejects.toThrow(/ENOENT/);
 });
 
+// A hung user manager must not hold the Host Shell's shared ensure() (and every open behind it)
+// until systemd's own start timeout.
+test('start: a unit that has not started within 30 s is stopped, its client killed, and the start rejects', async () => {
+  vi.useFakeTimers();
+  const { runner, calls } = runnerWith([{ hang: true }, {}]);
+  let err;
+  runner.start(['tmux', '-u', 'new-session', '-d', '-s', 'local'], { forking: true }).catch((e) => { err = e; });
+  await vi.advanceTimersByTimeAsync(29999);
+  expect(err).toBeUndefined();
+  expect(calls).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(err).toBeInstanceOf(Error);
+  expect(err.message).toBe('the host runner did not start the unit within 30 s');
+  expect(calls).toHaveLength(2);
+  expect(calls[1].pair).toEqual(buildHostStopArgv(unitOf(calls[0])));
+  expect(calls[1].pair).toEqual(['systemctl', ['--user', 'stop', unitOf(calls[0])]]);
+  expect(calls[0].child.signals).toEqual(['SIGKILL']);
+});
+
+test('start: a normal start leaves no timer armed', async () => {
+  vi.useFakeTimers();
+  const { runner } = runnerWith([{}]);
+  await runner.start(['tmux', '-u', 'new-session', '-d', '-s', 'local'], { forking: true });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('start: a failed start leaves no timer armed either', async () => {
+  vi.useFakeTimers();
+  const { runner } = runnerWith([{ code: 1, stderr: 'boom' }]);
+  await expect(runner.start(['tmux'])).rejects.toThrow('boom');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 // ------------------------------------------------------------------- exec
 
 test('exec: resolves { code: 0, stdout } with stderr appended', async () => {
@@ -632,6 +667,99 @@ test('apkRunVia: any other rejection passes through untouched', async () => {
   const failure = new Error('gradlew failed: compileReleaseKotlin FAILED');
   const run = apkRunVia({ exec: async () => { throw failure; } });
   await expect(run('gradlew', [])).rejects.toBe(failure);
+});
+
+// ---------------------------------------------------------- hostWiringFor
+//
+// The mode block index.js runs at boot: what each construction site is handed. A fake host
+// runner records every call, so each slice is shown to reach the runner method it should.
+
+function fakeHostRunner({ execThrows } = {}) {
+  const calls = [];
+  const record = (name, result) => async (...args) => { calls.push([name, ...args]); return result; };
+  return {
+    calls,
+    start: record('start'),
+    run: record('run', { code: 0, stdout: '', stderr: '' }),
+    runStdin: record('runStdin', { code: 0, stdout: '', stderr: '' }),
+    exec: async (...args) => {
+      calls.push(['exec', ...args]);
+      if (execThrows) throw execThrows;
+      return { code: 0, stdout: 'ok' };
+    },
+    pipe: (...args) => { calls.push(['pipe', ...args]); return { stdin: null, done: Promise.resolve({ code: 0, stderr: '' }), kill() {} }; },
+  };
+}
+
+test('hostWiringFor: direct hands no construction site anything, and ignores a runner', () => {
+  const fake = fakeHostRunner();
+  expect(hostWiringFor({ mode: 'direct', hostRunner: fake })).toEqual({});
+  expect(Object.keys(hostWiringFor({ mode: 'direct', hostRunner: fake }))).toHaveLength(0);
+  expect(hostWiringFor({ mode: 'direct', hostRunner: null })).toEqual({});
+  expect(fake.calls).toEqual([]);
+});
+
+test('hostWiringFor: user-manager yields the four slices', () => {
+  const w = hostWiringFor({ mode: 'user-manager', hostRunner: fakeHostRunner() });
+  expect(Object.keys(w).sort()).toEqual(['apkBuild', 'sampler', 'shellActions', 'tmuxScope']);
+  expect(Object.keys(w.shellActions).sort()).toEqual(['homePipe', 'homeRun', 'homeRunStdin']);
+  expect(Object.keys(w.sampler).sort()).toEqual(['hasReporter', 'runSweep']);
+  expect(Object.keys(w.apkBuild)).toEqual(['run']);
+});
+
+test('hostWiringFor: the tmux scope slice carries the mode and the runner itself', () => {
+  const fake = fakeHostRunner();
+  const w = hostWiringFor({ mode: 'user-manager', hostRunner: fake });
+  expect(w.tmuxScope).toEqual({ mode: 'user-manager', hostRunner: fake });
+  expect(w.tmuxScope.hostRunner).toBe(fake);
+});
+
+test('hostWiringFor: the shell actions slice reaches run, runStdin and pipe', async () => {
+  const fake = fakeHostRunner();
+  const { shellActions } = hostWiringFor({ mode: 'user-manager', hostRunner: fake });
+  await shellActions.homeRun('script-a', { timeout: 1000 });
+  await shellActions.homeRunStdin('script-b', 'input', { leaveResident: true });
+  shellActions.homePipe('script-c', { leaveResident: true });
+  expect(fake.calls).toEqual([
+    ['run', 'script-a', { timeout: 1000 }],
+    ['runStdin', 'script-b', 'input', { leaveResident: true }],
+    ['pipe', 'script-c', { leaveResident: true }],
+  ]);
+});
+
+test('hostWiringFor: the sampler slice always has a reporter and sweeps SWEEP_SCRIPT through run, at most once per 30 s', async () => {
+  const fake = fakeHostRunner();
+  let clock = 1000;
+  const { sampler } = hostWiringFor({ mode: 'user-manager', hostRunner: fake, now: () => clock });
+  expect(sampler.hasReporter()).toBe(true);
+  await sampler.runSweep();
+  expect(fake.calls).toEqual([['run', SWEEP_SCRIPT, { timeout: 5000 }]]);
+  clock += 29999;
+  expect(await sampler.runSweep()).toBeUndefined();
+  expect(fake.calls).toHaveLength(1);
+  clock += 1;
+  await sampler.runSweep();
+  expect(fake.calls).toEqual([['run', SWEEP_SCRIPT, { timeout: 5000 }], ['run', SWEEP_SCRIPT, { timeout: 5000 }]]);
+});
+
+test('hostWiringFor: the APK slice reaches exec', async () => {
+  const fake = fakeHostRunner();
+  const { apkBuild } = hostWiringFor({ mode: 'user-manager', hostRunner: fake });
+  expect(await apkBuild.run('/repo/android/gradlew', ['assembleRelease'], { cwd: '/repo/android', timeoutMs: 5000 })).toEqual({ code: 0, stdout: 'ok' });
+  expect(fake.calls).toEqual([['exec', '/repo/android/gradlew', ['assembleRelease'], { cwd: '/repo/android', timeoutMs: 5000 }]]);
+});
+
+test('hostWiringFor: the APK slice turns an unreachable user manager into the line that names the manual build', async () => {
+  const fake = fakeHostRunner({ execThrows: new Error(HOST_RUNNER_DOWN) });
+  const { apkBuild } = hostWiringFor({ mode: 'user-manager', hostRunner: fake });
+  const err = await apkBuild.run('gradlew', []).catch((e) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(err.message).toBe(APK_HOST_RUNNER_DOWN);
+});
+
+test('hostWiringFor: user-manager without a runner refuses to wire anything', () => {
+  expect(() => hostWiringFor({ mode: 'user-manager', hostRunner: null })).toThrow(/host runner/);
+  expect(() => hostWiringFor({ mode: 'user-manager' })).toThrow(/host runner/);
 });
 
 // ------------------------------------------------------------ SWEEP_SCRIPT

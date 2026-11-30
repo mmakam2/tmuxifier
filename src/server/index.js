@@ -18,7 +18,7 @@ import { createUnifiRegistry } from './unifiRegistry.js';
 import { createImmichRegistry } from './immichRegistry.js';
 import { createSessionManager } from './sessions.js';
 import { createLocalTmuxScope } from './localTmuxScope.js';
-import { createHostRunner, throttle, apkRunVia, SWEEP_SCRIPT } from './hostRunner.js';
+import { createHostRunner, hostWiringFor } from './hostRunner.js';
 import { sshRun, sshRunStdin, sshStream, sshPipe } from './sshRun.js';
 import { createVoiceLinks } from './voiceLinks.js';
 import { createBoxActions, buildEnsureSessionRemote } from './boxActions.js';
@@ -101,19 +101,9 @@ const sessions = createSessionManager({ hostKeyPolicy: config.hostKeyPolicy, gra
 //     write the service user's home, the OSC reporter's sweep and the Android build. Nothing
 //     falls back to running confined: a failure is the runner's one line naming the manual step.
 // The sweep is a constant script (hostRunner.js SWEEP_SCRIPT; no request value reaches it), and
-// runs at most once per 30 s.
+// runs at most once per 30 s. hostWiringFor (hostRunner.js, tested there) builds the slices.
 const hostRunner = config.hostRunner === 'user-manager' ? createHostRunner() : null;
-const hostWiring = hostRunner
-  ? {
-    tmuxScope: { mode: config.hostRunner, hostRunner },
-    shellActions: { homeRun: hostRunner.run, homeRunStdin: hostRunner.runStdin, homePipe: hostRunner.pipe },
-    sampler: {
-      hasReporter: () => true,
-      runSweep: throttle(() => hostRunner.run(SWEEP_SCRIPT, { timeout: 5000 }), 30000),
-    },
-    apkBuild: { run: apkRunVia(hostRunner) },
-  }
-  : {};
+const hostWiring = hostWiringFor({ mode: config.hostRunner, hostRunner });
 // Host Shell restart-survival: the local tmux server is created detached in
 // its own transient systemd scope, outside this service's cgroup (see
 // localTmuxScope.js). Best-effort — without systemd-run the old auto-start

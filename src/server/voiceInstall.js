@@ -11,7 +11,8 @@ import { downloadVerified } from './voiceDownload.js';
 // box setup is polled.
 //
 // SECURITY: this runs apt-get, a git clone, a compiler and a large download as
-// whatever user the service runs as (root, in the documented deployment). Every
+// whatever user the server runs as (the documented deployment is a non-root,
+// sandboxed service; an older install may still run as root). Every
 // value below is a hardcoded constant or comes from voiceCatalog's allowlist.
 // The caller supplies only a model ID, validated before anything executes.
 // A server that is not root never runs apt-get: a missing cmake stops the job

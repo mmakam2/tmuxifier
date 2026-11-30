@@ -2520,6 +2520,9 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       localShellStore?.write(shell);
       config.localShell = shell;
     } catch (e) {
+      // Under the sandbox data/ is the only writable place: an EACCES or ENOSPC
+      // there must reach the journal. The client keeps the generic line.
+      log(`[tmuxifier] could not save the Host Shell choice: ${String(e?.message || e).replace(/\s+/g, ' ')}`);
       return reply.code(500).send({ error: 'could not save config' });
     }
     // Opt-in Claude Code hook install on the host itself (spec 2026-08-02).
