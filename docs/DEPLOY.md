@@ -402,13 +402,16 @@ same reason use `sudo` for a single command where you can, and `exit` any root s
 with `sudo -i` when you are done: a root pane left open is root for the server. The one
 exception worth making is a sudoers line for exactly one command, so that you (or a deploy
 recipe) can restart the service without a password. A server restarting itself gains nothing.
-Check the path with `command -v systemctl`. Write the file, then check it, and remove it if the
-check fails:
+Check the path with `command -v systemctl`. Stage the line first in `/etc/sudoers.d/` under a
+name with a dot in it (sudo ignores files in that directory whose names contain a dot, so the
+staged file is not live yet). Check it, and only if the check passes move it to its final name
+(no dot), mode 0440 and owned by root; if the check fails, remove the staged file:
 
 ```bash
-echo 'tmuxifier ALL=(root) NOPASSWD: /usr/bin/systemctl restart tmuxifier' | sudo tee /etc/sudoers.d/tmuxifier-restart > /dev/null
-sudo chmod 440 /etc/sudoers.d/tmuxifier-restart
-sudo visudo -cf /etc/sudoers.d/tmuxifier-restart || sudo rm /etc/sudoers.d/tmuxifier-restart
+F=/etc/sudoers.d/tmuxifier-restart
+echo 'tmuxifier ALL=(root) NOPASSWD: /usr/bin/systemctl restart tmuxifier' | sudo tee "$F.new" > /dev/null
+sudo chown root:root "$F.new" && sudo chmod 440 "$F.new"
+if sudo visudo -cf "$F.new"; then sudo mv "$F.new" "$F"; else sudo rm "$F.new"; fi
 ```
 
 **2. Enable lingering.**
