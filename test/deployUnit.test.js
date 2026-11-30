@@ -43,10 +43,15 @@ function parseUnit(text) {
   return { lines, entries, begin, end };
 }
 
-const unit = parseUnit(readFileSync(UNIT_PATH, 'utf8'));
+const UNIT_TEXT = readFileSync(UNIT_PATH, 'utf8');
+const unit = parseUnit(UNIT_TEXT);
 const service = unit.entries.filter((e) => e.section === 'Service');
-const valuesOf = (name) => service.filter((e) => e.name === name).map((e) => e.value);
+const valuesIn = (section, name) =>
+  unit.entries.filter((e) => e.section === section && e.name === name).map((e) => e.value);
+const valuesOf = (name) => valuesIn('Service', name);
 const first = (name) => valuesOf(name)[0];
+// A dependency directive's value is a space-separated list of unit names.
+const unitNames = (section, name) => valuesIn(section, name).flatMap((v) => v.split(/\s+/).filter(Boolean));
 
 const blockStart = unit.begin[0];
 const blockEnd = unit.end[0];
@@ -84,10 +89,45 @@ describe('the sandbox', () => {
     expect(valuesOf('AmbientCapabilities')).toEqual(['']);
   });
 
-  test('the address families include AF_NETLINK (os.networkInterfaces throws without it)', () => {
-    const families = (first('RestrictAddressFamilies') ?? '').split(/\s+/);
+  test('the address families are exactly four, AF_NETLINK among them (os.networkInterfaces throws without it)', () => {
+    // A second RestrictAddressFamilies line is additive in systemd, so it must not exist.
+    expect(valuesOf('RestrictAddressFamilies')).toHaveLength(1);
+    const families = first('RestrictAddressFamilies').split(/\s+/);
     expect(families).toContain('AF_NETLINK');
+    expect(families).toHaveLength(4);
     expect(new Set(families)).toEqual(new Set(['AF_UNIX', 'AF_INET', 'AF_INET6', 'AF_NETLINK']));
+  });
+
+  test('the [Service] directive names are a closed list: adding or removing one is a deliberate test change', () => {
+    const names = [
+      'Type', 'User', 'WorkingDirectory', 'Environment', 'ExecStart', 'Restart', 'RestartSec', 'UMask',
+      'NoNewPrivileges', 'ProtectSystem', 'ReadWritePaths', 'ProtectHome', 'BindPaths', 'BindReadOnlyPaths',
+      'PrivateTmp', 'PrivateDevices', 'ProtectKernelTunables', 'ProtectKernelModules', 'ProtectKernelLogs',
+      'ProtectControlGroups', 'ProtectClock', 'ProtectHostname', 'RestrictSUIDSGID', 'LockPersonality',
+      'RestrictRealtime', 'RestrictNamespaces', 'CapabilityBoundingSet', 'AmbientCapabilities',
+      'SystemCallFilter', 'SystemCallErrorNumber', 'SystemCallArchitectures', 'RestrictAddressFamilies',
+      'ProtectProc',
+    ];
+    expect([...new Set(service.map((e) => e.name))].sort()).toEqual([...names].sort());
+  });
+
+  test('the binds are a closed set of seven: the four home binds, the two manager sockets, the tmux directory', () => {
+    const binds = unit.entries
+      .filter((e) => e.name === 'BindPaths' || e.name === 'BindReadOnlyPaths')
+      .map((e) => e.value);
+    // Neither an added bind (BindPaths=/etc) nor a duplicate gets through.
+    expect(binds).toHaveLength(7);
+    expect(new Set(binds)).toEqual(
+      new Set([
+        '/home/tmuxifier/.ssh',
+        '-/home/tmuxifier/.tmuxifier-uploads',
+        '-/home/tmuxifier/.tmuxifier-agent',
+        '-/home/tmuxifier/.codex/auth.json',
+        '-/run/user/1001/bus',
+        '-/run/user/1001/systemd/private',
+        '-/tmp/tmux-1001',
+      ]),
+    );
   });
 
   test('every other measured directive is present exactly as measured', () => {
@@ -151,11 +191,10 @@ describe('the file as systemd reads it', () => {
     expect(service.some((e) => e.name === 'ExecStartPre')).toBe(false);
   });
 
-  test('keeps the [Unit] and [Install] sections', () => {
-    expect(unit.entries.some((e) => e.section === 'Unit' && e.name === 'After')).toBe(true);
-    expect(unit.entries.some((e) => e.section === 'Install' && e.name === 'WantedBy' && e.value === 'multi-user.target')).toBe(
-      true,
-    );
+  test('keeps the [Unit] and [Install] sections, the network-online pair among them', () => {
+    expect(unitNames('Unit', 'After')).toContain('network-online.target');
+    expect(unitNames('Unit', 'Wants')).toContain('network-online.target');
+    expect(valuesIn('Install', 'WantedBy')).toEqual(['multi-user.target']);
   });
 });
 
@@ -179,14 +218,68 @@ describe('the host access block', () => {
     expect(inBlock(xdg[0])).toBe(true);
   });
 
-  test('binds both of the user manager sockets, each on its own line', () => {
+  test('binds both of the user manager sockets, each on its own line and with the - prefix', () => {
     const uid = /^XDG_RUNTIME_DIR=\/run\/user\/(\d+)$/.exec(
       valuesOf('Environment').find((v) => v.startsWith('XDG_RUNTIME_DIR=')) ?? '',
     )?.[1];
     expect(uid).toBeTruthy();
+    // Without the dash a manager that is not running fails the whole service (226/NAMESPACE)
+    // instead of costing the Host Shell only.
     const readOnly = service.filter((e) => e.name === 'BindReadOnlyPaths' && inBlock(e)).map((e) => e.value);
-    expect(readOnly).toContain(`/run/user/${uid}/bus`);
-    expect(readOnly).toContain(`/run/user/${uid}/systemd/private`);
+    expect(readOnly).toContain(`-/run/user/${uid}/bus`);
+    expect(readOnly).toContain(`-/run/user/${uid}/systemd/private`);
+  });
+
+  test('holds the XDG_RUNTIME_DIR line and the three binds, nothing else', () => {
+    const inside = service.filter(inBlock).map((e) => e.line);
+    expect(inside.sort()).toEqual(
+      [
+        'Environment=XDG_RUNTIME_DIR=/run/user/1001',
+        'BindReadOnlyPaths=-/run/user/1001/bus',
+        'BindReadOnlyPaths=-/run/user/1001/systemd/private',
+        'BindPaths=-/tmp/tmux-1001',
+      ].sort(),
+    );
+    // And no directive of another section falls between the markers.
+    expect(unit.entries.filter(inBlock).every((e) => e.section === 'Service')).toBe(true);
+  });
+
+  test('orders the service after the user manager and wants it, so its sockets exist at start', () => {
+    const uid = /^XDG_RUNTIME_DIR=\/run\/user\/(\d+)$/.exec(
+      valuesOf('Environment').find((v) => v.startsWith('XDG_RUNTIME_DIR=')) ?? '',
+    )?.[1];
+    expect(uid).toBeTruthy();
+    expect(unitNames('Unit', 'After')).toContain(`user@${uid}.service`);
+    expect(unitNames('Unit', 'Wants')).toContain(`user@${uid}.service`);
+  });
+
+  test('is removable: without the block and the user@ lines the unit is still a sandboxed server with no way out', () => {
+    // The user@ lines belong to the block (they start the manager whose sockets it binds), so an
+    // operator who deletes the block deletes them too.
+    const managerLines = new Set(
+      unit.entries
+        .filter((e) => e.section === 'Unit' && (e.name === 'After' || e.name === 'Wants') && e.value.includes('user@'))
+        .map((e) => e.index),
+    );
+    expect(managerLines.size).toBe(2);
+    const remainderText = unit.lines
+      .filter((_, i) => !(i >= blockStart && i <= blockEnd) && !managerLines.has(i))
+      .join('\n');
+    const rest = parseUnit(remainderText);
+    const names = (section) => rest.entries.filter((e) => e.section === section);
+    const has = (section, name, value) =>
+      names(section).some((e) => e.name === name && (value === undefined || e.value === value));
+
+    expect(has('Service', 'ExecStart')).toBe(true);
+    expect(has('Service', 'User')).toBe(true);
+    expect(has('Service', 'ProtectSystem', 'strict')).toBe(true);
+    expect(has('Service', 'NoNewPrivileges', 'true')).toBe(true);
+    expect(has('Install', 'WantedBy', 'multi-user.target')).toBe(true);
+    // Directive lines only: the header comment names these strings to explain the placeholders.
+    const directives = rest.entries.map((e) => e.line).join('\n');
+    for (const needle of ['/run/user/', '/tmp/tmux-', 'XDG_RUNTIME_DIR', 'user@']) {
+      expect(directives, needle).not.toContain(needle);
+    }
   });
 
   test('the tmux socket directory is bound with the - prefix, and the comment above names the tmpfiles file', () => {
@@ -224,11 +317,16 @@ describe('the tmpfiles.d entry and the unit agree', () => {
   test('one uid across the unit paths and the entry; entry user and group are the unit User', () => {
     const [entry] = tmpfilesEntries();
     const [, tmpPath, , user, group] = entry.split(/\s+/);
+    const lines = unit.entries.map((e) => e.line);
+    const managerUids = uidsIn(/user@(\d+)\.service/g, lines);
     const unitUids = new Set([
-      ...uidsIn(/\/run\/user\/(\d+)/g, unit.entries.map((e) => e.line)),
-      ...uidsIn(/\/tmp\/tmux-(\d+)/g, unit.entries.map((e) => e.line)),
+      ...managerUids,
+      ...uidsIn(/\/run\/user\/(\d+)/g, lines),
+      ...uidsIn(/\/tmp\/tmux-(\d+)/g, lines),
     ]);
     const entryUid = /^\/tmp\/tmux-(\d+)$/.exec(tmpPath)[1];
+    // The After= and Wants= lines of [Unit] carry the uid too.
+    expect(managerUids).toHaveLength(2);
     expect([...unitUids]).toEqual([entryUid]);
     expect(user).toBe(first('User'));
     expect(group).toBe(first('User'));

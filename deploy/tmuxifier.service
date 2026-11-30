@@ -1,12 +1,20 @@
 # Sample systemd unit for Tmuxifier: a non-root, sandboxed service.
 #
-# The placeholders below are `tmuxifier` (the service user), uid `1001`, the
-# install path `/opt/tmuxifier` and the home `/home/tmuxifier`. Substitute your
-# own user, uid, path and home everywhere they appear, and the node path if it
-# is not /usr/bin/node. The user's home needs an existing ~/.ssh (keys, config,
-# known_hosts); the user needs a systemd user manager that keeps running when
-# nobody is logged in (`loginctl enable-linger tmuxifier`), which is what the
-# host access block below talks to.
+# The placeholders are the service user `tmuxifier`, its uid `1001`, the install
+# path `/opt/tmuxifier` and the home `/home/tmuxifier`. `tmuxifier` is also part
+# of paths and file names (.tmuxifier-agent, tmuxifier.tmpfiles.conf), so a
+# blind search and replace corrupts them. Change exactly these places:
+#   - User=, the user name;
+#   - /home/tmuxifier, the user's home, in HOME= and in the four home binds;
+#   - /opt/tmuxifier, your install path, in WorkingDirectory=, ExecStart=,
+#     ReadWritePaths= and Documentation=;
+#   - 1001, the user's uid (`id -u`), in the two user@1001.service lines of
+#     [Unit], in the /run/user/1001 paths and in the /tmp/tmux-1001 path;
+#   - the same user name and uid in deploy/tmuxifier.tmpfiles.conf;
+#   - the node path in ExecStart=, if it is not /usr/bin/node.
+# The user's home needs an existing ~/.ssh (keys, config, known_hosts); the user
+# needs a systemd user manager that can run when nobody is logged in (`loginctl
+# enable-linger tmuxifier`), which is what the host access block below talks to.
 #
 # Install (docs/DEPLOY.md has the full steps, including creating the user):
 #   sudo cp deploy/tmuxifier.service /etc/systemd/system/tmuxifier.service
@@ -26,6 +34,13 @@ Description=Tmuxifier - web dashboard for managing SSH/tmux boxes
 Documentation=file:/opt/tmuxifier/README.md
 After=network-online.target
 Wants=network-online.target
+# These two lines belong to the host access block in [Service] and are deleted
+# with it. They start the service user's own systemd manager and order this
+# service after it, so the manager's sockets exist when the sandbox is built.
+# Lingering (`loginctl enable-linger`) must still be on: without it the manager
+# cannot be started this way.
+After=user@1001.service
+Wants=user@1001.service
 
 [Service]
 Type=simple
@@ -45,10 +60,14 @@ UMask=0077
 
 # --- sandbox ---
 NoNewPrivileges=true
-# The whole file system is read-only except the two paths below; the second is
-# the optional whisper.cpp build and only has to exist when voice is installed.
+# The file system is read-only except the two paths below, the home binds
+# further down that are not marked read-only, the Host Shell's tmux socket
+# directory (host access block) and the service's private /tmp.
 ProtectSystem=strict
 ReadWritePaths=/opt/tmuxifier/data
+# The optional whisper.cpp build. The "-" skips a missing directory, so it must
+# exist BEFORE the service starts for the bind to take effect: create it, then
+# restart the service, before using the in-app voice install.
 ReadWritePaths=-/opt/tmuxifier/vendor/whisper
 # /home is an empty tmpfs; only what the server needs is bound back in. The ssh
 # directory is read-write for known_hosts; a missing optional path (a leading
@@ -80,13 +99,16 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectProc=invisible
 # MemoryDenyWriteExecute is deliberately absent: it kills Node's JIT.
 
-# --- host access: BEGIN (delete through END for a server with no way out; the Host Shell and the APK build stop working) ---
+# --- host access: BEGIN (delete through END, and the two user@ lines of [Unit], for a server with no way out; the Host Shell and the APK build stop working) ---
 # The user's systemd manager, reached through its runtime directory.
 Environment=XDG_RUNTIME_DIR=/run/user/1001
 # Both sockets are needed: "private" serves start, stop and kill, "bus" serves
 # a run that waits for its script and returns its output. Either alone breaks it.
-BindReadOnlyPaths=/run/user/1001/bus
-BindReadOnlyPaths=/run/user/1001/systemd/private
+# The leading "-" means a manager that is not running costs the Host Shell
+# (which then says so) and not the whole service; without it the unit fails to
+# start with 226/NAMESPACE.
+BindReadOnlyPaths=-/run/user/1001/bus
+BindReadOnlyPaths=-/run/user/1001/systemd/private
 # The Host Shell's tmux server runs outside this service, so its socket
 # directory is bound in. It must exist before the service starts: the tmpfiles.d
 # entry in deploy/tmuxifier.tmpfiles.conf creates it (an ExecStartPre cannot,
