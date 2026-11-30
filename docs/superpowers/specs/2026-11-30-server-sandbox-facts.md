@@ -59,8 +59,9 @@ With `/tmp/tmux-<uid>` removed first:
 **Consequence:** the deployment steps install a tmpfiles.d entry (it also runs at every boot,
 before services, and its `-` age keeps the periodic `/tmp` cleaner out of that directory). The
 unit binds with the `-` prefix so that a missing directory costs the Host Shell and not the
-whole service, and the server checks for the directory before it starts a Host Shell, so the
-operator reads the reason instead of a tmux connection error.
+whole service, and the server checks that it can see the session it asked for, so the operator
+reads the reason instead of a tmux connection error (see "End to end" for why that check comes
+after the start, not before).
 
 ## U2. The real server inside the sandbox
 
@@ -141,6 +142,51 @@ Not run here: the Playwright suite as a non-root user (it needs a build and a br
 for the temporary user). It runs in the plan's Task 12 as the real service user, before the
 unit is swapped.
 
+## End to end: the finished code under the shipped unit
+
+Run after the code tasks, with `deploy/tmuxifier.service` and `deploy/tmuxifier.tmpfiles.conf`
+as committed, their placeholders substituted for the temporary user, installed as an ordinary
+system unit and started with `systemctl start`. One sudoers line allowed that user
+`sudo -n /usr/bin/id` for the test.
+
+**Normal start (lingering on).** The unit is `active`. The server process has a non-root uid,
+an empty capability bounding set, `NoNewPrivs: 1`, `Seccomp: 2`. `systemd-analyze security`
+rates the unit **1.6 OK**. Opening the Host Shell in a browser-equivalent client created the
+session through the host runner; inside it the user is the service user, `NoNewPrivs` is 0,
+`sudo -n /usr/bin/id -u` prints 0, and a file it wrote in its home appeared outside. The tmux
+server sits in `user@<uid>.service/app.slice/tmuxifier-host-<hex>.service`. Stopping the server
+unit left the session running. Saving the Host Shell's shell choice wrote `data/local-shell.json`
+and no `config.json`; choosing a framework ran its install script through the host runner.
+Across two sweep windows the user's journal gained no failed-unit line.
+
+**Fail closed.** Three ways of removing host access, each tried on the same server:
+
+| The unit lacks | Opening the Host Shell |
+|---|---|
+| the whole host access block | one line (the host runner is not reachable), close code 1008, no tmux server created |
+| the manager's sockets, tmux directory still bound | the same line and close, no session created |
+| only the tmux directory bind (the tmpfiles step forgotten) | first open: the "tmux socket directory is not visible" line; later opens: the "could not be started, or exists but is not visible" line; both close 1008, and the server's journal keeps the `systemd-run` detail |
+
+The third row is why the server judges the socket directory **after** asking for the session.
+A check before it can never fire: the server's own tmux calls create `/tmp/tmux-<uid>` inside
+the unit's private `/tmp`, so the directory always exists inside, bound or not. An earlier
+build with the check first showed a raw `no sessions` and then `systemd-run exited with code 1`.
+
+## Boot ordering against the user manager
+
+The Host Shell needs the service user's own systemd manager, whose sockets the unit binds.
+
+| State when the service starts | Unit has | Result |
+|---|---|---|
+| manager not running | plain binds of the two sockets, no ordering | `226/NAMESPACE`, restart loop: the dashboard is down |
+| manager not running, lingering **on** | `After=`/`Wants=user@<uid>.service` | the `Wants` starts the manager, the sockets are bound, the Host Shell works |
+| manager not running, lingering **off** | `After=`/`Wants=`, `-` on the two binds | the manager fails to start; the service starts anyway; the Host Shell refuses with the "enable lingering" line |
+| manager cannot be started at all | `-` on the two binds, no ordering | the service starts; the Host Shell refuses with the same line |
+
+**Consequence:** the shipped unit carries both: the ordering lines, so a boot with lingering on
+needs no luck, and the `-` prefix, so a manager that is not there costs the Host Shell and
+never the dashboard.
+
 ## The final property set
 
 ```
@@ -160,9 +206,13 @@ ProtectProc=invisible
 
 # host access block
 Environment=XDG_RUNTIME_DIR=/run/user/<uid>
-BindReadOnlyPaths=/run/user/<uid>/bus
-BindReadOnlyPaths=/run/user/<uid>/systemd/private
+BindReadOnlyPaths=-/run/user/<uid>/bus
+BindReadOnlyPaths=-/run/user/<uid>/systemd/private
 BindPaths=-/tmp/tmux-<uid>          (plus the tmpfiles.d entry)
+
+# [Unit], belonging to the block
+After=user@<uid>.service
+Wants=user@<uid>.service
 ```
 
 `MemoryDenyWriteExecute` stays out: it kills Node at start (design fact F9).
