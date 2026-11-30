@@ -238,6 +238,13 @@ server as a background job with a live log, so you can close the modal or naviga
 works; it takes roughly two minutes and about 1.2 GB of disk.
 The same tab has the on/off switch and the model picker, and both take effect immediately.
 
+The install runs `apt-get` for `cmake` only when the server is root. A server that is not root
+(the sandboxed install runs as one) never does: without `cmake` the job fails with
+`cmake is not installed. Install it as root, then retry: apt-get install -y cmake`. On the
+sandboxed unit the job also needs `vendor/whisper` to exist when the service starts (create it,
+then restart the service), because the unit makes that directory writable for the install and
+keeps the rest of the checkout (apart from `data/`) read-only. See [DEPLOY.md](DEPLOY.md#what-the-unit-lets-through).
+
 Microphone access no longer depends on this switch: the browser grants it to Tmuxifier's origin
 on every page load, since the same microphone also feeds the Claude Code voice link. The only
 tab that still needs a reload is one that's been open since before this host was upgraded to a
@@ -247,6 +254,9 @@ There is an equivalent command-line path for headless setups:
 ```bash
 npm run setup-voice           # or: npm run setup-voice -- <model-id>
 ```
+
+On the sandboxed install, run it as the service user from an ordinary shell
+(`sudo -iu tmuxifier`); it does not go through the server.
 
 Settings are stored in `data/voice.json` and read on every request, which is why changes apply
 without a restart. `TMUXIFIER_VOICE=off` in `.env` disables voice entirely regardless of what's
@@ -279,13 +289,44 @@ the UI — there is no env key; a `localShell` already in `config.json` still ap
 save). Its ↻ button kills the local tmux session
 and starts a fresh one with the current framework.
 
-On hosts with systemd, the Host Shell's tmux server is started in its own transient scope
-(via `systemd-run --scope`), outside the Tmuxifier service's control group. That makes the
-`local` session survive a Tmuxifier restart — including the restart in the deploy recipe —
-exactly as a box's remote tmux survives its dropped SSH connection; the browser simply
-reattaches afterwards. Without `systemd-run` the terminal still works identically, but the
-session dies with the service, because a tmux server auto-started from inside the service
-inherits its control group and systemd kills the whole group on restart.
+**As the service user.** On the sandboxed install ([DEPLOY.md](DEPLOY.md#install-the-service))
+the Host Shell is the service user's own shell, not root's, and it runs outside the server's
+sandbox, so ordinary tools work in it and `sudo -i` reaches root. `sudo` asks for that user's
+password, and that password is what stands between the server and root on the host: the server
+can type into this terminal, so do not make `sudo` passwordless for the service user (the one
+safe exception is `systemctl restart tmuxifier`, described in DEPLOY.md). A password you type into
+the browser's Host Shell passes through the server. Pasting a file into it writes to the service
+user's `~/.tmuxifier-uploads`, which has to exist when the service starts.
+
+On hosts with systemd, the Host Shell's tmux server is started outside the Tmuxifier service's
+control group. That makes the `local` session survive a Tmuxifier restart, including the restart
+in the deploy recipe, exactly as a box's remote tmux survives its dropped SSH connection; the
+browser simply reattaches afterwards. How it is started depends on the unit. Under a root unit
+(`TMUXIFIER_HOST_RUNNER=direct`, the default) it is a transient scope, `systemd-run --scope`.
+Without `systemd-run` the terminal still works identically, but the session dies with the
+service, because a tmux server auto-started from inside the service inherits its control group
+and systemd kills the whole group on restart. Under the sandboxed unit
+(`TMUXIFIER_HOST_RUNNER=user-manager`) a scope would leave the shell inside the sandbox, so the
+session is created by a transient service of the service user's own systemd manager and the
+server only attaches to it. That manager gives the shell, and the install actions in the ✎
+dialog, its own environment rather than the server's, so their `PATH` can differ from the one
+the dashboard runs with.
+
+Nothing falls back to a shell inside the sandbox, where the file system is read-only and `sudo`
+fails. If the session cannot be created, or the server cannot see it, the terminal prints one
+line and closes:
+
+- `the host runner is not reachable: enable lingering for the service user (loginctl enable-linger) and keep the "host access" block in the unit`
+- `the tmux socket directory is not visible to the service: create it (docs/DEPLOY.md, "Install the service") and restart the service`
+- `the Host Shell session could not be started, or exists but is not visible to the service: check the tmux socket directory bind and its tmpfiles entry (docs/DEPLOY.md, "Install the service"), then restart the service`
+
+[DEPLOY.md](DEPLOY.md#lines-you-may-meet) explains each. A deployment that removed the unit's
+host access block on purpose gets the first line every time: the unit, not a setting in the app,
+decides whether the Host Shell exists.
+
+Choosing a shell framework in the ✎ dialog can need a package the host lacks. As root, Tmuxifier
+installs it. The service user cannot, so the dialog says:
+`The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.`
 
 The same ✎ dialog carries an **Install Claude Code hooks and voice link** checkbox. Ticking it
 and saving installs on the Tmuxifier host itself the same two things a box gets from its setup
@@ -326,6 +367,14 @@ yourself; to remove the voice link, delete the `tmuxifier-voice` entry from the 
 `SessionStart` hooks, stop the silence feeder (`kill "$(cat ~/.tmuxifier-voice/writer.pid)"`),
 delete the host's `~/.asoundrc` (it carries a `# tmuxifier-voice-link` marker line) and
 `rm -rf ~/.tmuxifier-voice`.
+
+On the sandboxed install the host account in the last few paragraphs is the service user. If you
+moved from a root install, the hooks and the voice link you installed went into root's home, so
+tick the checkbox again to put them in the service user's. The Host Shell's agent state reaches
+the server through `~/.tmuxifier-agent`, which the unit binds read-only when the service starts.
+If you delete and recreate that directory, the server keeps reading the old, empty one, and the
+Host Shell's agent state goes stale until you restart the service. The hook never deletes the
+directory, so only an `rm -r` of your own does this.
 
 Every box row also has a ↻ **Reconnect** action. It tears down the box's SSH plumbing — shuts
 the ControlMaster down cleanly (removing its socket), drops the local PTY, best-effort kills the

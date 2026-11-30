@@ -50,7 +50,9 @@ Configuration, secrets, and runtime state all live **inside the repo** (all giti
   | `icons/`, `app/`, `cm/` | scraped favicons; the published APK (served by `GET /api/devices/apk`, never committed); SSH ControlMaster sockets | — |
 
 When adding a config knob or persisted file, keep it under the repo folder. Don't depend on
-`$HOME`-level state other than the user's existing SSH setup. Any file that must hold real
+`$HOME`-level state other than the user's existing SSH setup. A knob whose value is a path must
+name a file inside the repo folder: the sandboxed unit (`deploy/tmuxifier.service`) shows the
+server only the repo and a few binds of the service user's home. Any file that must hold real
 secrets or PII is gitignored **and ships with a placeholder counterpart** in the same change
 (`.env` → `.env.example`; `config.json` → camelCase keys in `.env.example`; `tls/` → steps in
 `docs/DEPLOY.md`; `data/*` → created at runtime).
@@ -197,6 +199,17 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   starts while the box's setup job runs. No persisted registry of workers is kept: the box's own
   tmux listing is the list (`worker-<project>-<n>`, counted by name **and** any of its panes
   running `claude`); the starter's 60 s memory of its own starts is the only addition (read its header).
+- **What leaves the sandbox goes through `hostRunner.js`, and nothing falls back.** Under the
+  sandboxed unit a direct child of the server is confined (read-only filesystem, `NoNewPrivs`, no
+  `sudo`), and `systemd-run --scope` only moves the cgroup: the shell it starts stays confined
+  (measured fact F4). The Host Shell's session and every script that writes the service user's
+  home therefore run as a transient *service* of that user's own manager (F5), built only by
+  `hostRunner.js` from fixed argv. An unreachable manager is one line naming the manual step,
+  never a confined shell that looks normal: `openLocal` attaches and never creates, and nothing
+  runs the same work directly instead. `leaveResident` (`KillMode=process`) has exactly two call
+  sites, the voice-link installer (its resident silence feeder, or the FIFO has no writer and
+  `snd_pcm_open` hangs) and the audio writer (it forks its successor); every other unit ends with
+  its main process. Measured facts: `docs/superpowers/specs/2026-11-30-server-sandbox-facts.md`.
 
 ## Architecture (`src/server/`)
 
@@ -206,9 +219,26 @@ injected as arguments — that is what makes them testable without mocks. Follow
 ### Core & persistence
 
 - `index.js` — entrypoint: loads config, fails fast on missing mode-specific auth config, wires
-  everything, serves `dist/`, listens.
+  everything, serves `dist/`, listens. `loadStartupConfig` turns a config that refuses to load
+  into one line and exit 1. One block reads `config.hostRunner` and decides local execution:
+  `direct` hands no construction site anything new; `user-manager` builds the host runner and
+  hands it to `localTmuxScope`, `localShellActions`' home transports, the local sampler (its
+  sweep throttled to once per 30 s) and the APK build.
 - `config.js` / `envFile.js` / `configFile.js` — config merge, `.env` parse/upsert (`0o600`),
-  `config.json` parsing.
+  `config.json` parsing. `hostRunner` is `direct` (the default, and what every root install keeps)
+  or `user-manager` (set by the shipped unit, not `.env`); any other value refuses to load rather
+  than coercing, because a sandboxed unit that expects the second must never silently run as the
+  first. The server never writes `config.json`.
+- `hostRunner.js`: the way out of the server's sandbox and the only builder of
+  `systemd-run --user` (never `--scope`; see the rule above). `createHostRunner()` offers `start`
+  (detached, `Type=forking`: the Host Shell's tmux), `run`/`runStdin` (a script), `exec` (a
+  command) and `pipe` (a long-lived script), over fixed argv with the unit name and env names
+  validated where used. Every script unit carries `LogLevelMax=notice`, `run`/`exec` give the
+  script an empty stdin (a non-root `chsh` prompt then fails at once), and a timeout stops the
+  unit, not only the client. Two forms: the default dies with its main process, `leaveResident`
+  stops with `kill --kill-whom=main`. An unreachable user manager is the one `HOST_RUNNER_DOWN`
+  line. Also `throttle`, `apkRunVia` (`APK_HOST_RUNNER_DOWN`) and `SWEEP_SCRIPT` (the Host
+  Shell's OSC sweep, exits 0 when no reporter is installed). Test: `test/hostRunner.test.js`.
 - `jsonFile.js` — atomic JSON persistence (temp + rename), quarantines an unparseable file to
   `<file>.corrupt-<ts>` instead of reading it as empty, writes `0o600`.
 - `debouncedJsonStore.js` — the debounced store behind the six job stores (`fleetStore`,
@@ -314,7 +344,10 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
 - **Devices.** `GET /api/devices/apk[/info]` (absent = `available: false`),
   `GET /api/devices/fcm-config`, `POST/GET /api/devices/apk/build` (`apkBuild.js`: single-flight
   Gradle build, browser-session only; overwrites `data/app/`, so on a server serving the
-  Play-signed build it swaps the signature).
+  Play-signed build it swaps the signature). In `user-manager` its `run` is `apkRunVia(hostRunner)`:
+  Gradle runs outside the sandbox with the service user's own environment (`android/local.properties`,
+  not `ANDROID_HOME` in the unit), and an unreachable manager ends the job with
+  `APK_HOST_RUNNER_DOWN`, the `gradlew` line to run by hand.
 - **Proxmox.** `PUT /api/boxes/:id/proxmox` writes `kind` from what the cluster reports.
   `GET /api/boxes/:id/proxmox/net` reads a linked container's live `net0`.
   `GET /api/proxmox/hosts/:id/nodes/:node/storage` answers `rootdir`/`vztmpl`/`images` groups
@@ -323,6 +356,13 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   dropped, never repaired) and `…/vm-templates/:vmid` (digits checked before PVE is asked; 404 when
   not a template; `cpu`, `cloudInit`, `agent`, `bootDisk` with `shared`), are browser session only
   (absent from `DEVICE_ALLOWED_ROUTES`).
+- **Host Shell.** `/term` for the local shell asks `localTmuxScope.ensure` first. In
+  `user-manager` an `error` from it is sent as the one line and the socket closes
+  `1008 'host shell unavailable'`; otherwise `sessions.openLocal` attaches only.
+  `PATCH /api/local-shell` runs `ensureReady`, then saves the choice to `data/local-shell.json`.
+  In `user-manager` a failed install gets "The Host Shell user is not root: install the missing
+  package as root (zsh, git, curl), then retry." appended, except `HOST_RUNNER_DOWN`, which names
+  its own step.
 - **Term close.** A `/term` close with code `4000` (`TERM_RELEASE_CODE`, `sessions.js`) drops the viewer's
   PTY at once via `closeIfUnwatched`; every other close keeps the grace window.
 - **Live.** `/live` (WebSocket, browser session + trusted Origin only, one-way) registers the tab
@@ -391,6 +431,9 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   re-announce modes: over ssh it usually collapses to no resize at all.
   `hasOutputForBox(boxId)` says whether any live PTY of a box has printed: ssh is silent while it
   connects, so a PTY with no output is no evidence of a login prompt (the status checker's question).
+  `openLocal` takes `attachOnly` (`user-manager`): it runs `attach-session -t '=local'` and never
+  `new-session -A`, because a session made inside the sandbox would be a confined shell that looks
+  normal.
 - `phoneZoom.js` — a split pane on a phone: while a sized viewer shows a session, the pane in
   front of its current window is zoomed (a split pane gets only its share of a phone-sized
   window), and the zoom is undone when the viewer's client exits. Pure `planZoom` + the stateful
@@ -406,23 +449,39 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   transport, triggered only by `claudeHooks === true` on `PATCH /api/local-shell`;
   `installOpencodePlugin()` likewise, only on `opencodePlugin === true`. `installOscReporter()`
   (the OSC reporter, below) rides the same `claudeHooks === true` knob. `selectWindow({ windowId,
-  paneId? })` runs the box route's select (pane form included) against `=local` only.
+  paneId? })` runs the box route's select (pane form included) against `=local` only. Two kinds
+  of transport: the actions that need only the tmux socket (`paneSnapshot`, `selectWindow`) are
+  direct children of the server, while everything that writes the service user's home
+  (`ensureReady`, the hook, voice-link, OpenCode-plugin and OSC-reporter installers, the audio
+  writer) goes through `homeRun`/`homeRunStdin`/`homePipe`, which default to the direct ones and
+  are the host runner's in `user-manager`. `leaveResident: true` marks the voice-link installer
+  and `openAudioSink`.
 - `localShellStore.js` — `data/local-shell.json`, the one place `PATCH /api/local-shell` saves the
   framework choice (never `config.json`: the repo folder can be read-only). Synchronous, over
   `jsonFile.js`'s sync helpers; a value outside the three is refused on write and reads as `null`.
   `index.js` sets `config.localShell = initialShell(store, config.localShell)` at boot, so a
   `localShell` still in `config.json` is the fallback until the first save. Test:
   `test/localShellStore.test.js`.
-- `localTmuxScope.js` — creates the `=local` session under `systemd-run --scope` so service
-  restarts (`KillMode=control-group`) don't kill the Host Shell's tmux; falls back without
-  `systemd-run`.
+- `localTmuxScope.js`: creates the `=local` session so a service restart
+  (`KillMode=control-group`) doesn't kill the Host Shell's tmux. Two modes (`config.hostRunner`).
+  `direct`: under `systemd-run --scope`, falling back without `systemd-run`. `user-manager`:
+  through the host runner (`Type=forking`), never falling back. There, whether the server can SEE
+  the session is judged AFTER the start, by a second `has-session`, never by looking for the tmux
+  socket directory first: the unit's private `/tmp` always holds a `tmux-<uid>` directory made by
+  the server's own tmux calls, so a pre-check can never fire. Verdicts: visible is
+  `{ created: false }`; runner unreachable is `HOST_RUNNER_DOWN`; started but invisible is
+  `HOST_SHELL_SOCKET_DIR_MISSING`; failed and invisible is `HOST_SHELL_START_FAILED`. The last two
+  send the reader to `docs/DEPLOY.md`, "Install the service" (the tmpfiles entry), so that heading
+  must stay.
 - `localAgent.js` — Host Shell stand-in for the status probe, shaped like a box probe and parsed
   by `status.js`'s own allowlisting parsers; it lists sessions, windows (≤200 rows, without which
   no pane could be placed) and panes. `LOCAL_BOX_ID` is declared here to keep node-pty
   out of the poller's import chain. `NO_SERVER_RE` reads only "no server running" or a socket
   that does not exist as an empty listing; any other tmux error (refused, permission denied) is
   "listing unknown", never "every session ended"; pane rows with no session rows leave `panes`
-  out, as the box probe does.
+  out, as the box probe does. The OSC-reporter check is injectable (`hasReporter`, may be async):
+  the sandboxed server cannot see the service user's home, so it sweeps through the host runner
+  every time and `SWEEP_SCRIPT` does nothing when no reporter is installed.
 - `uploads.js` — paste/drag-drop uploads: filename allowlist, remote
   `~/.tmuxifier-uploads/` writer (24h self-prune). Route `POST /api/upload`
   (`TMUXIFIER_UPLOAD_MAX_MB`); it and `POST /api/voice` take `?session=` (the pane's own session —
@@ -700,7 +759,11 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   stderr, or from the light probe via `yield`) the stream is dropped and held 5 min rather than
   left on the private connection ssh silently falls back to. `createLocalMarkWatch` is the Host
   Shell's `fs.watch` on `~/.tmuxifier-agent`, serialised, holding a directory fd so a
-  removed-and-recreated directory is noticed. `TMUXIFIER_AGENT_WATCH=off` removes both.
+  removed-and-recreated directory is noticed. `TMUXIFIER_AGENT_WATCH=off` removes both. Its
+  limit under the sandboxed unit: there the directory is a read-only bind made at service start,
+  so one deleted and recreated outside stays invisible (the server keeps reading the old, empty
+  one) until a restart, and nothing inside can detect it (measured). The hook only `mkdir -p`s it,
+  so only an operator's own `rm -r` does this; `docs/DEPLOY.md` and `docs/terminal.md` say so.
 - `liveHub.js` — real-time, server → browser: the `/live` clients (≤32), pinged every 25 s,
   closed for renewal after 15 min so a stream is re-authenticated. `publish(boxId)` sends
   `{"box":id}`. A WebSocket, not SSE: an EventSource would hold one of the six HTTP/1.1
@@ -1045,7 +1108,11 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
 - `voiceStore.js` / `voiceInstall.js` / `voiceInstallStore.js` / `voiceDownload.js` /
   `voicePaths.js` — `data/voice.json` is authoritative and read per request. Single-flight install
   job; downloads hash incrementally to a temp path and rename only on a pinned SHA-256 match.
-  `TMUXIFIER_WHISPER_BIN`/`MODEL` win when set and show as pinned in the UI.
+  `TMUXIFIER_WHISPER_BIN`/`MODEL` win when set and show as pinned in the UI. `voiceInstall.js`
+  takes `isRoot`: a server that is not root never runs `apt-get`, and a missing `cmake` fails the
+  job with `apt-get install -y cmake` for the operator. It runs confined (the sandboxed unit
+  makes `vendor/whisper`, if it existed at start, writable for it); `npm run setup-voice` is the
+  by-hand route.
 - `voiceText.js` / `voiceCatalog.js` / `voiceEngine.js` — transcript normalization (newline
   collapse is load-bearing: a newline through `send-keys` is Enter), the pinned model allowlist,
   and the lazily spawned whisper.cpp server. `POST /api/voice` transcribes and injects via the
@@ -1390,6 +1457,22 @@ files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
 - Seeding a box with `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and/or `~/.codex/auth.json` hands it your
   subscription identity — seed only boxes you trust.
 
+**The server sandbox.** `deploy/tmuxifier.service` runs the server as a dedicated non-root user
+under a systemd sandbox (`ProtectSystem=strict`; writable are `data/`, `vendor/whisper` when it
+existed at start, `~/.ssh`, `~/.tmuxifier-uploads`, the Host Shell's tmux socket directory and the
+unit's private `/tmp`; `systemd-analyze security` measured 1.6 against 9.4 for the old root unit)
+with `TMUXIFIER_HOST_RUNNER=user-manager`. The Host Shell is that user's shell, outside the
+sandbox: `sudo` asks for its password, and no sudo rule beyond exactly
+`systemctl restart tmuxifier` is documented, because the server can type into that shell. The limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up. A fully
+compromised server still has the fleet SSH key, the key that opens every sealed secret and the
+Proxmox token. With the host access block it can type into the Host Shell, so root on the host
+needs only the sudo password as the operator types it (or a pane that is already root); without
+the block it cannot run anything outside the sandbox. The server can write `~/.ssh`, so an sshd
+`DenyUsers` rule for the service user is part of the install. It can write `vendor/whisper`, a
+recreated `~/.tmuxifier-agent` goes unseen until a restart, and no network traffic is filtered. A
+config value that names a file must name one inside the repo folder. An existing root install keeps
+working unchanged (`direct` is the default); moving to the sandboxed unit is opt-in.
+
 **Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
 legacy `TMUXIFIER_WHISPER_BIN`/`MODEL` pin them); `TMUXIFIER_VOICE=off` hard-disables. Transcripts
 are control-stripped before `send-keys`. Dictation audio stays on the host. A **linked** Claude
@@ -1404,8 +1487,11 @@ Claude login (`docs/terminal.md#voice-dictation`).
   `dashboard.md`, `fleet-and-health.md`, `agent-messaging.md`, `proxmox.md`, `android-app.md`,
   `mcp.md`, `privacy.md` —
   living user-facing guides; a feature change updates the matching guide.
-- `docs/DEPLOY.md` + `deploy/tmuxifier.service` — systemd deployment (no secrets in the unit;
-  `HOME` set so ssh children find `~/.ssh`).
+- `docs/DEPLOY.md` + `deploy/tmuxifier.service` + `deploy/tmuxifier.tmpfiles.conf`: the systemd
+  deployment. A non-root sandboxed unit (no secrets in it; `HOME` set so ssh children find
+  `~/.ssh`; a marked, removable host access block), its tmux socket directory entry, and the
+  guide's install, verify, move-from-root steps and the sandbox's limits. The unit is pinned by
+  `test/deployUnit.test.js`.
 - `DESIGN.md` — visual authority for the Instrument (root) theme and the themes engine's token
   contract. Read it before changing anything the operator looks at.
 - `PRODUCT.md` — what Tmuxifier is for and who it is for.

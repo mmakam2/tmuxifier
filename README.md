@@ -222,7 +222,7 @@ stream per box. The full per-module map lives in [AGENTS.md](AGENTS.md).
 | [Status, health & Fleet Command](docs/fleet-and-health.md) | rate-limit-safe probing, health and agent events, fleet jobs, themes |
 | [Proxmox](docs/proxmox.md) | Container and VM provisioning, VM templates, guest lifecycle, re-address, deprovision |
 | [Standby dashboard](docs/dashboard.md) | agents board, service tiles, icons, Pi-hole/TrueNAS/UniFi/Immich cards |
-| [Deployment](docs/DEPLOY.md) | systemd, passwordless SSH keys, TLS, OIDC behind a tunnel |
+| [Deployment](docs/DEPLOY.md) | the sandboxed systemd unit, moving a root install, passwordless SSH keys, TLS, OIDC behind a tunnel |
 
 ## Agent supervision
 Every agent on every box reports one of four states — **working**, **needs you** (a
@@ -383,13 +383,22 @@ encrypted like the files above; it is still written `0600`. A self-signed cert g
 address takes one `openssl` command — see
 [docs/DEPLOY.md](docs/DEPLOY.md#tls-recommended-whenever-you-bind-off-loopback).
 
+The sample systemd unit runs the server as a dedicated non-root user inside a systemd sandbox, so
+a partial compromise (an arbitrary file read or write, a path traversal, an argument injected into
+a child process, a hostile build step or dependency script) is stopped at `data/` and `~/.ssh`,
+and the Host Shell is that user's shell, where `sudo -i` asks for a password. It does not hide the
+fleet's SSH key from a server whose code is fully compromised: [docs/DEPLOY.md](docs/DEPLOY.md#what-the-sandbox-protects)
+says what the sandbox stops and what it leaves open.
+
 ## Deployment
 Run Tmuxifier as a long-lived **systemd** service. A deployment is just a checkout of the repo
-plus the sample unit at [deploy/tmuxifier.service](deploy/tmuxifier.service) — config (`.env`),
-certs (`tls/`), and state (`data/`) all stay inside the repo folder, so `git pull` never touches
-your secrets. The full guide — the unit walkthrough, passwordless SSH key setup for the service
-user, TLS certs, OIDC behind a Cloudflare tunnel, the file-layout table, and password
-rotation — is [docs/DEPLOY.md](docs/DEPLOY.md).
+plus the sample unit at [deploy/tmuxifier.service](deploy/tmuxifier.service), which runs the
+server as a non-root user inside a systemd sandbox. Config (`.env`), certs (`tls/`), and state
+(`data/`) all stay inside the repo folder, so `git pull` never touches your secrets. An install
+that already runs as root keeps working unchanged; moving to the sandboxed unit is opt-in. The
+full guide (the unit walkthrough, what the sandbox does and does not protect, passwordless SSH
+key setup for the service user, TLS certs, OIDC behind a Cloudflare tunnel, the file-layout
+table, and password rotation) is [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Attributions
 

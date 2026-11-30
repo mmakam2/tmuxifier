@@ -19,7 +19,7 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 | status poll interval (ms) | `TMUXIFIER_STATUS_POLL_MS` | `30000` |
 | real-time agent state (`on`/`off`) | `TMUXIFIER_AGENT_WATCH` | `on` |
 | agent messaging (`off`, `false`, `0` or `no` removes it entirely; see [Agent messaging](agent-messaging.md)) | `TMUXIFIER_AGENT_MAIL` | `on` |
-| where local execution runs (`direct` or `user-manager`; any other value refuses to start; the shipped systemd unit sets `user-manager`) | `TMUXIFIER_HOST_RUNNER` | `direct` |
+| where local execution runs (`direct`: in the server process, as before; `user-manager`: through the service user's systemd manager, for the sandboxed unit; any other value refuses to start; the shipped systemd unit sets `user-manager`, so set it there, not in `.env`) | `TMUXIFIER_HOST_RUNNER` | `direct` |
 | service check sweep interval (ms, min 5000) | `TMUXIFIER_SERVICE_POLL_MS` | `30000` |
 | SSH ControlPersist seconds | `TMUXIFIER_CONTROL_PERSIST` | `600` |
 | terminal font family | `TMUXIFIER_TERM_FONT` | (bundled font) |
@@ -61,6 +61,23 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 | whisper idle shutdown (ms) | `TMUXIFIER_VOICE_IDLE_MS` | `600000` |
 | voice upload size limit (MB) | `TMUXIFIER_VOICE_MAX_MB` | `8` |
 | voice dictation max length (s) | `TMUXIFIER_VOICE_MAX_SECONDS` | `120` |
+
+## Settings that name a file
+
+Under the sandboxed systemd unit ([DEPLOY.md](DEPLOY.md#install-the-service)) the server sees the
+repo folder and only a few parts of the service user's home (`~/.ssh` among them). A setting whose
+value is a path must therefore name a file **inside the repo folder**; a path elsewhere under a
+home directory is hidden from the server. These settings take a path:
+
+- `TMUXIFIER_TLS_CERT` and `TMUXIFIER_TLS_KEY` (`tls/` is the usual place);
+- `TMUXIFIER_FCM_CREDENTIALS` and `TMUXIFIER_FCM_APP_CONFIG` (for example under `data/`);
+- `TMUXIFIER_WHISPER_BIN` and `TMUXIFIER_WHISPER_MODEL` (a pinned build or model);
+- `TMUXIFIER_SSH_CONFIG` and `TMUXIFIER_PVE_DEFAULT_PUBKEY`.
+
+Leave `TMUXIFIER_DATA_DIR` and `TMUXIFIER_CONTROL_DIR` at their defaults: the unit makes only
+`<repo>/data` writable. An install that runs as root without the sandbox is not limited by any of
+this. The self-contained principle already says the same thing: configuration, secrets and state
+live inside the repo folder.
 
 ## TLS and reverse proxies
 
