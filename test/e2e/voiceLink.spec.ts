@@ -22,16 +22,25 @@ async function openLocalhostBox(page: Page) {
 // foreground process group leader's cmdline). A subshell keeps the pane's
 // shell alive for the specs that run after this one; Ctrl+C ends it.
 async function runFakeClaude(page: Page) {
-  // Clear whatever unsubmitted line a previous spec left sitting at the
-  // prompt — voice.spec.ts's own dictation tests deliberately never press
-  // Enter (see its "never submitted" test), and this pane/session is shared
-  // across every spec file in the run (one fixture box, one tmux session,
-  // workers: 1). Without this, typing the stand-in command appends it to
-  // whatever text is already there and the shell never runs it.
+  // Start from an empty input line and an empty screen. This pane/session is
+  // shared across every spec file in the run (one fixture box, one tmux
+  // session, workers: 1), and voice.spec.ts's dictation tests deliberately
+  // leave their transcripts unsubmitted at the prompt (see its "never
+  // submitted" test). Ctrl+U empties readline's line, so the command below
+  // runs on its own, but it erases only the rows readline believes the line
+  // holds: once tmux has re-wrapped the line for a client of another width
+  // that belief is wrong, and part of the old transcript stayed on screen for
+  // the "no transcript" check below to read (#36). `clear` removes it.
+  // (Not Ctrl+C: typing straight after it at a bash prompt is unreliable, and
+  // the old line was then run with this command appended.)
   await page.keyboard.press('Control+U');
-  await page.keyboard.type('( exec -a claude sleep 300 )');
+  // The subshell prints the marker itself, right before it becomes `claude`,
+  // and the typed line spells it as $((…)), so seeing the marker means the
+  // stand-in is running. A nonce keeps a retry from matching an earlier copy.
+  const marker = `FAKE_CLAUDE_${Date.now().toString(36)}_`;
+  await page.keyboard.type(`clear; ( echo ${marker}$((40+2)); exec -a claude sleep 300 )`);
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(800);
+  await expect(page.locator('.xterm-rows').first()).toContainText(`${marker}42`, { timeout: 10000 });
 }
 
 test('pressing the mic on a Claude pane links and paints live; pressing again unlinks', async ({ page }) => {

@@ -40,9 +40,21 @@ test('a dropped socket reconnects to a clean, working terminal', async ({ page }
   const screen = page.locator('.xterm-rows').first();
   await expect(screen).toContainText(/[#$%>]/, { timeout: 15000 });
 
-  await page.keyboard.type('echo RECONNECT_BEFORE\n');
-  await expect(screen).toContainText('RECONNECT_BEFORE', { timeout: 15000 });
-  const countBefore = ((await screen.textContent()) ?? '').split('RECONNECT_BEFORE').length - 1;
+  // Markers no earlier run can have left on the screen. Every spec attaches the
+  // same tmux session, so with a fixed string a retry or a --repeat-each run
+  // found the previous run's copies already there, the wait below passed before
+  // this run's command had even echoed, and the count after the reconnect came
+  // out two higher (#36).
+  const nonce = Date.now().toString(36);
+  const before = `RECONNECT_BEFORE_${nonce}`;
+  const after = `RECONNECT_AFTER_${nonce}`;
+  const copies = async (marker: string) => ((await screen.textContent()) ?? '').split(marker).length - 1;
+
+  // Two copies once the command has run: the tty's echo of the typed line, and
+  // the command's own output a moment later. Counting at the first sight of the
+  // marker could catch the echo alone.
+  await page.keyboard.type(`echo ${before}\n`);
+  await expect.poll(() => copies(before), { timeout: 15000 }).toBe(2);
 
   // Drop the socket the way a network blip does; the client's own backoff
   // reconnects it into the still-live PTY.
@@ -55,14 +67,16 @@ test('a dropped socket reconnects to a clean, working terminal', async ({ page }
     return socks.length > 1 && socks[socks.length - 1].readyState === WebSocket.OPEN;
   }, null, { timeout: 20000 });
 
-  // The rebuilt screen carries neither the client's own reconnect chrome nor a
-  // second copy of what was already on it.
+  // The rebuilt screen carries none of the client's own reconnect chrome…
   await expect(screen).not.toContainText('disconnected', { timeout: 15000 });
   await expect(screen).not.toContainText('connecting to');
-  const countAfter = ((await screen.textContent()) ?? '').split('RECONNECT_BEFORE').length - 1;
-  expect(countAfter).toBe(countBefore);
 
   // And it is still a working terminal.
-  await page.keyboard.type('echo RECONNECT_AFTER\n');
-  await expect(screen).toContainText('RECONNECT_AFTER', { timeout: 15000 });
+  await page.keyboard.type(`echo ${after}\n`);
+  await expect.poll(() => copies(after), { timeout: 15000 }).toBe(2);
+  // …and no second copy of what was already on it. Counted only now: the server
+  // sends the replay before it adds the socket as a listener (sessions.js
+  // attach), so once this command's output is on screen the whole replay has
+  // been rendered, and a duplicate it carried would show here.
+  expect(await copies(before)).toBe(2);
 });

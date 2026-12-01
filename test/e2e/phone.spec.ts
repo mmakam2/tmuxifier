@@ -214,14 +214,20 @@ test('phone chrome is media-query gated: invisible at desktop width', async ({ p
 test('touch drag on the terminal scrolls the pty instead of panning the page', async ({ page }) => {
   await login(page);
   const pane = await openLocalhost(page);
-  // cat -v echoes control bytes: an upward drag must arrive as down-arrows
-  // (ESC [ B → ^[[B) — the same sequences a desktop wheel produces at
-  // scrollback 0 — and the touchmove must be cancelled, because an
-  // unconsumed pan at page top is the browser's pull-to-refresh gesture.
+  // cat -v echoes control bytes: an upward drag must arrive as down-arrows —
+  // the same sequences a desktop wheel produces at scrollback 0 — and the
+  // touchmove must be cancelled, because an unconsumed pan at page top is the
+  // browser's pull-to-refresh gesture.
+  //
+  // `clear` first: the seeded session persists across runs and repeats, so an
+  // earlier run's arrows would satisfy the assertion before this drag. The
+  // marker is printed after the clear, so the drag cannot land before it and
+  // have its echo wiped.
   await pane.click();
-  await page.keyboard.type('cat -v');
+  await page.keyboard.type("clear; echo DRAG''_READY; cat -v");
   await page.keyboard.press('Enter');
   try {
+    await expect(pane).toContainText('DRAG_READY', { timeout: 10000 });
     const cancelled = await page.evaluate(() => {
       const screen = document.querySelector('.stage-pane .xterm-screen') as HTMLElement;
       const rect = screen.getBoundingClientRect();
@@ -236,7 +242,14 @@ test('touch drag on the terminal scrolls the pty instead of panning the page', a
       screen.dispatchEvent(move);
       return move.defaultPrevented;
     });
-    await expect(page.locator('.stage-pane .xterm-rows')).toContainText('^[[B', { timeout: 10000 });
+    // A down-arrow in either encoding (#36). xterm sends ESC O B, because tmux
+    // keeps every attached terminal in keypad-transmit mode, and tmux
+    // re-encodes it as ESC [ B for this pane only when it takes the bytes as
+    // typed keys. Input it reads faster than assume-paste-time (1 ms) counts
+    // as a paste and goes through raw: a server busy with the viewers earlier
+    // specs left attached reads the command and the drag in one go, and cat
+    // shows ^[OB. Either way it is the down-arrow; an up-arrow still fails.
+    await expect(page.locator('.stage-pane .xterm-rows')).toContainText(/\^\[[[O]B/, { timeout: 10000 });
     expect(cancelled, 'touchmove must be cancelled or the browser pans (pull-to-refresh)').toBe(true);
   } finally {
     // End cat so the shared session is at a prompt for whatever runs next.
