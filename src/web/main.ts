@@ -4,7 +4,7 @@ import { AGENT_LABEL, AGENT_PRECEDENCE, agentChipText, agentCounts, agentRows, l
 import { createSeenHold, jumpTargetOf, needsSelect, sidebarAgents, sidebarSeries, type JumpTarget } from './agentJump';
 import { openTerminal, openProvisionTerminal, setTerminalFont, setTerminalUploads } from './terminal';
 import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal } from './setupStatus';
-import { dotClassFor, dotTitleFor, metaSegmentsFor } from './statusDot';
+import { dotClassFor, dotTitleFor, metaSegmentsFor, metaSeparator } from './statusDot';
 import { buildClawd, setClawdVariant, hasStoredClawdPref, loadClawdVariant, clawdMigrationPatch } from './clawd';
 import { applyTheme, currentTheme, themedLogo } from './theme';
 import { sparkline } from './sparkline';
@@ -439,8 +439,8 @@ function applyRowStatus(li: HTMLElement, _id: string, st: Status | undefined) {
   const metaEl = li.querySelector('.box-meta') as HTMLElement | null;
   if (metaEl) {
     const nodes: Node[] = [];
-    metaSegmentsFor(st).forEach((s, i) => {
-      if (i) nodes.push(document.createTextNode(' · '));
+    metaSegmentsFor(st).forEach((s, i, all) => {
+      if (i) nodes.push(document.createTextNode(metaSeparator(all[i - 1])));
       const span = document.createElement('span');
       if (s.level) span.classList.add(`lvl-${s.level}`);
       // Tag metric segments so the active sparkline metric can highlight its
@@ -3664,7 +3664,9 @@ function buildBoxDialog(box?: Box) {
     hostWrap,
     field('label', 'Label (optional)', { placeholder: 'defaults to host' }),
     field('tag', 'Tag', { placeholder: 'prod, staging, db', list: tagListId }),
-    field('user', 'User', { value: 'root' }),
+    // An empty User is a real value: ssh then takes the ssh config's `User`,
+    // else this server's own account. Root is only the Add form's starting point.
+    field('user', 'User', { value: 'root', placeholder: 'ssh default' }),
     field('port', 'Port (optional)', { placeholder: '22', type: 'number' }),
     field('proxyJump', 'ProxyJump (optional)', { placeholder: 'jump host this server can reach' }),
   );
@@ -3729,7 +3731,10 @@ function buildBoxDialog(box?: Box) {
   if (isEdit) {
     fields.label.value = box!.label !== box!.host ? box!.label : '';
     fields.tag.value = primaryTag(box!);
-    if (box!.user) fields.user.value = box!.user;
+    // What is stored, including nothing: the Add form's `root` left in place for
+    // a box with no user made the ⟳ probe connect as root and Save write
+    // `user: root` into it (#38).
+    fields.user.value = box!.user ?? '';
     if (box!.port) fields.port.value = String(box!.port);
     if (box!.proxyJump) fields.proxyJump.value = box!.proxyJump;
   }

@@ -1,13 +1,16 @@
 import { test, expect } from 'vitest';
 import {
   dotClassFor, dotTitleFor, classifyError, metaSegmentsFor, CPU_ICON, MEM_ICON, DISK_ICON,
-  cpuLoadPct, cpuLevel,
+  cpuLoadPct, cpuLevel, metaSeparator,
 } from '../src/web/statusDot.ts';
 
-// Local plain-text join of the segments (value + icon, ' · ' separated) — the
-// production metaLineFor export was dead code and removed; the formatting
-// assertions below still cover metaSegmentsFor through the same join.
-const metaLine = (st) => metaSegmentsFor(st).map((s) => (s.icon ? `${s.text} ${s.icon}` : s.text)).join(' · ');
+// Local plain-text join of the segments (value + icon, separated by
+// metaSeparator, as main.ts paints them) — the production metaLineFor export was
+// dead code and removed; the formatting assertions below still cover
+// metaSegmentsFor through the same join.
+const metaLine = (st) => metaSegmentsFor(st)
+  .map((s, i, all) => (i ? metaSeparator(all[i - 1]) : '') + (s.icon ? `${s.text} ${s.icon}` : s.text))
+  .join('');
 
 test('dotClassFor: unknown status is gray', () => {
   expect(dotClassFor(undefined)).toBe('gray');
@@ -72,9 +75,19 @@ test('classifyError: an unrecognized error passes through trimmed; empty is gene
   expect(classifyError(undefined)).toBe('Unreachable');
 });
 
-test('meta line: formats present metrics as load · mem% · disk% (raw load when cpus unknown)', () => {
+test('meta line: formats present metrics as load, mem%, disk% (raw load when cpus unknown)', () => {
   const st = { reachable: true, tmux: true, metrics: { load1: 0.42, memTotalKb: 1000, memAvailKb: 620, diskPct: 61 } };
-  expect(metaLine(st)).toBe(`0.42 ${CPU_ICON} · 38% ${MEM_ICON} · 61% ${DISK_ICON}`);
+  expect(metaLine(st)).toBe(`0.42 ${CPU_ICON} 38% ${MEM_ICON} 61% ${DISK_ICON}`);
+});
+
+// A metric's icon already closes its segment, so the next one follows after a
+// space; a dot there read as clutter. A text-only segment (a Proxmox warning)
+// has no icon to end on, so the dot still sets it apart from the first figure.
+test('meta line: no dot after a metric, a dot after a text-only warning', () => {
+  expect(metaSeparator({ text: '5%', icon: CPU_ICON })).toBe(' ');
+  expect(metaSeparator({ text: 'PVE link missing', level: 'warn' })).toBe(' · ');
+  const st = { reachable: true, tmux: true, proxmoxState: 'missing', metrics: { load1: 0.5, memTotalKb: 1000, memAvailKb: 620, diskPct: 61 } };
+  expect(metaLine(st)).toBe(`PVE link missing · 0.50 ${CPU_ICON} 38% ${MEM_ICON} 61% ${DISK_ICON}`);
 });
 
 test('cpuLoadPct: normalizes load by core count to a percent', () => {
@@ -95,7 +108,7 @@ test('cpuLevel: <70 ok, 70..100 warn, >100 crit', () => {
 
 test('meta line: shows "% cpu" (load ÷ cores) when the core count is known', () => {
   const st = { reachable: true, tmux: true, metrics: { load1: 4.25, cpus: 4, memTotalKb: 1000, memAvailKb: 920, diskPct: 58 } };
-  expect(metaLine(st)).toBe(`106% ${CPU_ICON} · 8% ${MEM_ICON} · 58% ${DISK_ICON}`);
+  expect(metaLine(st)).toBe(`106% ${CPU_ICON} 8% ${MEM_ICON} 58% ${DISK_ICON}`);
 });
 
 test('metaSegmentsFor: colors only the cpu segment by severity, leaves mem/disk plain', () => {

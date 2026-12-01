@@ -75,6 +75,24 @@ test('killing a session from the modal picker removes it from the list', async (
   }
 });
 
+// The fixture boxes are stored with no `user`: ssh takes it from the fixture's
+// ssh config (`User` = whoever runs the suite). Edit Box used to show such a
+// box as `root`, so the ⟳ probe above connected as root (refused unless the
+// suite runs as root, #38) and Save wrote `user: root` into a box that had
+// none. An unset user must read as unset, whoever runs this.
+test('a box with no stored user opens with an empty User field and probes without one', async ({ page }) => {
+  await login(page);
+  const modal = await openEditModal(page);
+  await expect(modal.getByLabel('User', { exact: true })).toHaveValue('');
+
+  const probe = page.waitForRequest((r) => r.url().endsWith('/api/boxes/probe-sessions'));
+  await modal.locator('[title="Fetch live tmux sessions from the host"]').click();
+  expect((await probe).postDataJSON()).not.toHaveProperty('user');
+
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('heading', { name: 'Edit box' })).toHaveCount(0);
+});
+
 test('picking Create New Session… leaves focus in the name field', async ({ page }) => {
   await login(page);
 

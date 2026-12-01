@@ -96,6 +96,14 @@ export const DISK_ICON = '\uF0A0';
 // segment it is currently graphing (the line itself is otherwise anonymous).
 export interface MetaSegment { text: string; icon?: string; iconClass?: string; level?: Level; title?: string; metric?: 'cpu' | 'mem' | 'disk'; }
 
+// What goes between a segment and the next one on the line. A segment that ends
+// on its icon is already closed by it, so a space; a dot there read as clutter.
+// A text-only segment (a Proxmox warning ahead of the metrics) has no icon to
+// end on, so it keeps the dot that sets it apart from the first figure.
+export function metaSeparator(prev: MetaSegment): string {
+  return prev.icon ? ' ' : ' · ';
+}
+
 // Metric-only segments: `[cpu, mem, disk]` from the metrics piggybacked on the
 // status probe; only the cpu segment is colored (by load severity). Empty when
 // no metrics were collected (a box you have a terminal open to, or a non-Linux

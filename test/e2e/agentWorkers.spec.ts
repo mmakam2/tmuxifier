@@ -20,9 +20,9 @@ import { writeWorkerRcFiles } from '../helpers/workerBench.js';
 // rc file put back as it was, in afterAll: later specs share the fixture home.
 //
 // Three facts of the server shape the tests:
-// - Saving the Edit Box modal also saves the box (its User field writes `root` onto a seeded
-//   box with no user) and always starts a setup job on it, which gates a start
-//   (`setup-running`). A test that saves puts the box record back and waits for that job.
+// - Saving the Edit Box modal also saves the box and always starts a setup job on it, which
+//   gates a start (`setup-running`). A test that saves puts the box record back and waits for
+//   that job.
 // - The starter counts what the server's listing of the box shows; a name it started counts
 //   on its own, whatever the listing says, only until two status reads of the box have been
 //   applied since (agentWorkers.js). So every start here is followed by a wait for the listing

@@ -1,4 +1,22 @@
 import { test, expect, type Route } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BUNDLED_FONT_STACK } from '../../src/web/termFont.ts';
+
+const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+// The fallback xterm measures while the webfonts are held, planted by the test
+// rather than left to the runner's fontconfig. The stack's system names resolve
+// to whatever the host has installed, and on a host whose `monospace` is
+// WenQuanYi Zen Hei Mono that cell is 16px tall at 12px, exactly Meslo's, so
+// the two fits had the same row count and this test could not run (#38).
+// SFMono-Regular is the first system name in the stack that Chromium on Linux
+// resolves by family name (it does not resolve `ui-monospace` there), so a face
+// added under that name is the one the fallback uses. It is Geist Mono, from the
+// repo, with its line metrics overridden: ascent 75% + descent 25% + no line gap
+// is a 12px cell at 12px, against Meslo's 16px.
+const FALLBACK_FAMILY = 'SFMono-Regular';
 
 // The hard-refresh case. On a cold cache the terminal's webfonts are still in
 // flight when the pane opens, so xterm measures its cell with the FALLBACK
@@ -12,9 +30,12 @@ import { test, expect, type Route } from '@playwright/test';
 // which is why the bug only ever showed after a hard refresh.
 //
 // Holding the .woff2 responses until after the socket has spoken reproduces
-// that ordering deterministically; measured here, the fallback cell is 14px
-// tall against Meslo's 16px at 12px, so the two fits differ by several rows.
+// that ordering deterministically, and the planted fallback above (a 12px cell
+// against Meslo's 16px) makes the two fits differ by many rows on any host.
 test('the size tmux ends up with is the one xterm settled on after the webfonts loaded', async ({ page }) => {
+  expect(BUNDLED_FONT_STACK, 'the planted fallback must be a name the terminal stack reaches').toContain(`${FALLBACK_FAMILY},`);
+  const fallbackFont = fs.readFileSync(path.join(repoRoot, 'src/web/assets/fonts/GeistMono-Regular.woff2')).toString('base64');
+
   let released = false;
   const held: Route[] = [];
   // Only the TERMINAL faces are held — the chrome's Geist must flow, since a
@@ -39,6 +60,12 @@ test('the size tmux ends up with is the one xterm settled on after the webfonts 
   await page.click('button:has-text("Unlock")');
   const localhost = page.locator('.box .name', { hasText: 'localhost' });
   await expect(localhost).toBeVisible({ timeout: 10000 });
+  // Loaded before the terminal opens, so it is the fallback xterm measures.
+  await page.evaluate(async ({ family, b64 }) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const face = new FontFace(family, bytes, { ascentOverride: '75%', descentOverride: '25%', lineGapOverride: '0%' });
+    document.fonts.add(await face.load());
+  }, { family: FALLBACK_FAMILY, b64: fallbackFont });
   await localhost.click();
   const screen = page.locator('.xterm-rows').first();
   await expect(screen).toContainText(/[#$%>]/, { timeout: 15000 });

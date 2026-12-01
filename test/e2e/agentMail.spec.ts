@@ -220,10 +220,9 @@ test('the Edit Box section saves a policy with its counterpart and shows the pai
   // login above, with no reload, the Messages key and the modal section are both there.
   await expect(page.locator('#messages')).toBeVisible();
   const ids = await boxIds(page);
-  // Saving the Edit Box modal also saves the box itself, and its User field shows `root` for a
-  // box with no user (main.ts field('user', …, { value: 'root' })), so Save writes user: root
-  // onto the seeded box. Later specs read the box's target as `tmuxifierlocal`, so the box record
-  // is put back as it was.
+  // Saving the Edit Box modal also saves the box itself. Later specs read the box's target as
+  // `tmuxifierlocal`, so the record must come out of the save as it went in (it once came out
+  // with user: root, #38), and it is put back regardless.
   const boxBefore = await boxRecord(page, ids.localhost);
   try {
     await resetMail(page, ids);
@@ -240,6 +239,7 @@ test('the Edit Box section saves a policy with its counterpart and shows the pai
     await expect(section.getByRole('button', { name: 'Remove db-primary from the send list' })).toBeVisible();
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByRole('heading', { name: 'Edit box' })).toHaveCount(0, { timeout: 10000 });
+    expect(await boxRecord(page, ids.localhost)).toEqual(boxBefore);
 
     // Saved: this box's send switch and list, and the counterpart on db-primary (its receive
     // list, never its switch).
@@ -259,7 +259,7 @@ test('the Edit Box section saves a policy with its counterpart and shows the pai
     await expect.poll(() => textOf(page, '.box-mail .mail-pair')).toBe('db-primary   send ✓');
     await cancelModal(page);
   } finally {
-    // The box record first: a resetMail timeout must not leave user: root on the seeded box.
+    // The box record first: a resetMail timeout must not leave the seeded box changed.
     try {
       await page.request.patch(`/api/boxes/${ids.localhost}`, { data: { user: boxBefore.user ?? null } });
       expect(await boxRecord(page, ids.localhost)).toEqual(boxBefore);

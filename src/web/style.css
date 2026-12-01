@@ -611,7 +611,10 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
    literally rather than riding var(--face) — a theme with a sans chrome face
    (Original) would otherwise render them as fallback tofu. Same rule as the
    script editor's .cm-scroller. */
-.box-meta .nf { font-family: 'MesloLGMDZ Nerd Font', 'MesloLGSDZ Nerd Font', ui-monospace, SFMono-Regular, Menlo, monospace; font-style: normal; color: var(--dim); }
+/* The glyphs ink wider than their advance and spill into the space after them,
+   so the margin is what keeps a real gap before the next figure; with no dot
+   between the figures, that gap is what groups each figure with its icon. */
+.box-meta .nf { font-family: 'MesloLGMDZ Nerd Font', 'MesloLGSDZ Nerd Font', ui-monospace, SFMono-Regular, Menlo, monospace; font-style: normal; color: var(--dim); margin-right: 0.5em; }
 .box-badges { display: flex; gap: 4px; }
 .box-badges:empty { display: none; }
 /* Mode chips: small machined tags, lit or dark. */
