@@ -131,8 +131,20 @@ export async function setupLocalBox() {
     '',
   ].join('\n'), { mode: 0o600 });
 
+  // sshd logs to stderr (-e) and its stderr is this file, opened here: never
+  // `-E <path>`. Since OpenSSH 9.8 every connection gets its own sshd-session
+  // (and sshd-auth) process, each handed -E's PATH, and each REOPENS it with
+  // O_CREAT as it starts. A test that closes a PTY at once leaves a connection
+  // whose ssh client is already dead, and its child can start after cleanup has
+  // begun; detached by setsid and reparented, it is beyond anything cleanup can
+  // wait for. It recreated sshd.log (one line, "Connection closed by …") in the
+  // middle of cleanup's recursive remove: ENOTEMPTY (#42). Waiting for sshd
+  // itself to exit did not help, measured. An inherited descriptor never creates
+  // a directory entry, whenever it is used.
   const sshdLog = path.join(tmp, 'sshd.log');
-  const sshd = spawn(sshdBin, ['-D', '-f', sshdConfig, '-E', sshdLog], { stdio: 'ignore' });
+  const logHandle = await fs.open(sshdLog, 'a', 0o600);
+  const sshd = spawn(sshdBin, ['-D', '-e', '-f', sshdConfig], { stdio: ['ignore', 'ignore', logHandle.fd] });
+  await logHandle.close(); // sshd holds its own copy
   let sshdExit = null;
   sshd.on('exit', (code) => { sshdExit = code; });
   try {

@@ -201,7 +201,9 @@ test('openLocal reuses existing entry within grace period', async () => {
 // collapses: ssh reads the final size once, the box's kernel sees no change,
 // and tmux never redraws — so nothing re-announces mouse tracking to a freshly
 // reloaded page. The replay itself has to carry it (sessions.test.js has the
-// unit shape; this pins it against the real transport).
+// unit shape; this pins it against the real transport). Whether the box's own
+// announcement actually leaves the buffer is up to tmux (see the redraw below),
+// so the assertion is on the replay's mode prefix.
 test('a reattach after mouse mode scrolled out of the replay buffer still restores mouse tracking', async () => {
   const { box, session, env, sshConfigFile, cleanup } = await setupLocalBox();
   active = cleanup;
@@ -213,15 +215,26 @@ test('a reattach after mouse mode scrolled out of the replay buffer still restor
   await sshRun(buildProbeArgv(box, `tmux set -g mouse on`, { sshConfigFile }), { env });
   await waitFor(() => first.includes('\x1b[?1000h'));
   mgr.write(e, `for i in $(seq 1 3000); do echo line-$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done; echo FLOOD_""DONE\n`);
-  await waitFor(() => /FLOOD_DONE\r?\n/.test(first.slice(-4096)), 20000);
+  // Only the output can hold FLOOD_DONE (the typed command has the quotes), and
+  // nothing after it is matched. tmux draws a flood this size two ways: line by
+  // line (`FLOOD_DONE\r\n`), or, when the client falls behind, it drops output
+  // and redraws the screen, which writes `FLOOD_DONE\x1b[K\r\n`. A wait for the
+  // line ending timed out in about half the runs with the output already in (#42).
+  await waitFor(() => first.includes('FLOOD_DONE'), 20000);
   off();
   mgr.detach(e);                                   // reload: WS gone, PTY kept
 
   let replay = null;
   mgr.attach(e, (d) => { if (replay === null) replay = d; });
   expect(replay).not.toBeNull();
+  // The modes ride ahead of the replay's clear, re-encoded by the session
+  // manager. Assert on that part: tmux's redraw re-announces mouse tracking, so
+  // the box's own `?1000h` can still be inside the 64KB buffer after the flood,
+  // and a replay that carried no modes at all would then pass a whole-replay check.
+  const clearAt = replay.indexOf('\x1b[0m\x1b[H\x1b[2J');
+  expect(clearAt).toBeGreaterThanOrEqual(0);
+  expect(replay.slice(0, clearAt)).toContain('\x1b[?1000h');
   const lastSet = replay.lastIndexOf('\x1b[?1000h');
-  expect(lastSet).toBeGreaterThanOrEqual(0);
   expect(replay.indexOf('\x1b[?1000l', lastSet)).toBe(-1); // nothing turns it back off
   mgr.close(e);
 }, 40000);
