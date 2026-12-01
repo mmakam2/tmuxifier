@@ -10,10 +10,10 @@ import { startFakePve } from '../helpers/fakePve.js';
 // Everything is the real server and the real store; the only stand-in is the Proxmox
 // API itself (helpers/fakePve.js), whose request log is what the clone test reads.
 //
-// The static address is TEST-NET-1 (RFC 5737), never one a real network could answer:
-// the e2e server runs with the operator's HOME, so the link phase's known_hosts forget
-// and the setup job's ssh wait both act as the operator. Nothing at 192.0.2.50 can
-// answer, so no host key is learned, no key is offered, and the forget finds no entry.
+// The static address is TEST-NET-1 (RFC 5737), never one a real network could answer,
+// so the setup job's ssh wait reaches nothing. That wait and the link phase's
+// known_hosts forget use the suite's own known_hosts and key (test/helpers/e2eHost.js),
+// never the runner's.
 
 const TEMPLATES = [
   {

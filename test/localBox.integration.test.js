@@ -80,6 +80,27 @@ test('the box runs its own tmux server, not the operator\'s', async () => {
   expect(Number(sockets)).toBeGreaterThan(0);
 });
 
+test('cleanup ends the box\'s tmux server, not just one of its sessions', async () => {
+  const lb = await setupLocalBox();
+  teardown = lb.cleanup;
+
+  // Two sessions, as the e2e suite leaves (it makes several): killing the
+  // configured one alone leaves the server running, and removing its socket
+  // directory does not stop it either. A leftover server holds its panes'
+  // processes until someone notices.
+  await runOnBox(lb, `tmux new-session -d -s ${lb.session}`);
+  await runOnBox(lb, `tmux new-session -d -s ${lb.session}-b`);
+  const pid = Number(await runOnBox(lb, `tmux display -p -t '=${lb.session}' '#{pid}'`));
+  expect(pid).toBeGreaterThan(0);
+
+  await lb.cleanup();
+  teardown = null;
+  const deadline = Date.now() + 5000;
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  while (alive() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  expect(alive()).toBe(false);
+});
+
 test('chsh on the box cannot repoint the operator\'s login shell', async () => {
   const lb = await setupLocalBox();
   teardown = lb.cleanup;

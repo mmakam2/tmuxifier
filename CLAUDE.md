@@ -1357,6 +1357,13 @@ untrusted data. Full-stack test: `test/helpers/mcpStdio.js`'s `spawnMcp`.
   HOME/ZDOTDIR/TMUX_TMPDIR` into a fixture home). It never reads the operator's shell config or
   touches `~/.ssh/authorized_keys`, and `TMUX_TMPDIR` keeps it off the operator's tmux server.
   Pinned by `test/localBox.integration.test.js`; a missing `sshd` fails loudly, never falls back.
+  The e2e **server** gets a private host too (`test/helpers/e2eHost.js`): its own HOME and
+  `TMUX_TMPDIR` with `TMUX`/`TMUX_PANE` removed (with `TMUX` set, tmux ignores `TMUX_TMPDIR`), so
+  its Host Shell never opens the runner's `local` session; and, because OpenSSH reads the passwd
+  home rather than `$HOME`, a `Host *` block in the suite's ssh config and an `ssh-keygen` shim
+  that keep its ssh off the runner's `known_hosts` and keys. The teardown stops the server and
+  ends every tmux server, ssh master and sshd the suite started, then fails the run if the
+  runner's `~/.ssh` or tmux servers changed. Pinned by `test/e2eHost.integration.test.js`.
 - Conventional-commit messages (`fix(pty): …`, `feat(ui): …`).
 
 ## Shipping (contributing changes back)

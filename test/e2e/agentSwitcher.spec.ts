@@ -13,12 +13,11 @@ import { buildAgentPanes, resetAgentPanes, writePaneMarker, type AgentPaneLayout
 //    aliases of ONE tmux server, so every fixture pane is a row under each
 //    box. Rows are targeted by data-box + data-pane (the tmux pane id, the
 //    same on every alias), never by index/count.
-//  - The e2e Host Shell reads this host's REAL tmux, so Host Shell rows may be
-//    in the list. No test may ever commit to a row it did not pick, and none
-//    ever commits a Host Shell row (its window route would move the operator's
-//    own windows): a test that releases onto "whatever is highlighted" first
-//    seeds the MRU so the highlight is a fixture row, and the rest end on
-//    Escape / blur / logout.
+//  - Host Shell rows are not part of the fixture (the e2e Host Shell is a
+//    private tmux server, test/helpers/e2eHost.js, normally with no agents).
+//    No test may ever commit to a row it did not pick: a test that releases
+//    onto "whatever is highlighted" first seeds the MRU so the highlight is a
+//    fixture row, and the rest end on Escape / blur / logout.
 //  - The client's health series arrives at boot and then every 30 s (plus the
 //    /live nudges), so arrival is forced with reloads (rowsReady).
 //  - A pane made to look like Claude: `exec -a claude sleep` reads as `claude`
@@ -618,7 +617,7 @@ test('a secondary click on a row commits to it (Ctrl+click on macOS)', async ({ 
 // under the switcher; on macOS a missed Ctrl+click raising the native menu,
 // which eats the modifiers' keyups and leaves the overlay stuck open).
 // Each test seeds the MRU so a release that wrongly commits lands on sw-b, a
-// fixture row, never on the real Host Shell.
+// fixture row, never on a row the test did not set up.
 async function seedOnA(page: Page): Promise<Locator> {
   const loc = await boxIdOf(page, 'localhost');
   const pane = await dock(page, 'localhost');

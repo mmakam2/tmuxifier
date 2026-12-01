@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
 import { setupLocalBox } from '../helpers/localBox.js';
+import { createE2eHost, snapshotHostState, hostStateChanges, stopControlMasters } from '../helpers/e2eHost.js';
 import { hashPassword } from '../../src/server/auth.js';
 import { createStore } from '../../src/server/store.js';
 import { createVoiceStore } from '../../src/server/voiceStore.js';
@@ -14,7 +15,13 @@ import { createVoiceStore } from '../../src/server/voiceStore.js';
 const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
 export default async function globalSetup() {
+  // The runner's own ~/.ssh and tmux servers, compared again once the suite has
+  // torn down: the server below must have reached neither.
+  const hostBefore = snapshotHostState();
   const lb = await setupLocalBox();
+  // The server's own private host (test/helpers/e2eHost.js): HOME, tmux socket
+  // directory, and the known_hosts its ssh and ssh-keygen use.
+  const host = await createE2eHost({ identityFile: lb.keyPath });
   // Fixture handles for specs that drive the box directly (agentStates.spec.ts
   // writes hook markers and fakes a claude pane). Playwright hands globalSetup's
   // process.env to the workers.
@@ -46,9 +53,13 @@ export default async function globalSetup() {
   // adds its own box against it through the UI, and box hosts must be unique
   // (store.js rejects a duplicate host), so it needs a host string none of
   // the three seeded boxes below are already using.
+  // The `Host *` block goes last: ssh keeps the first value it finds, so the
+  // fixture aliases keep their own, and any other host (proxmoxVmPreset.spec.ts's
+  // TEST-NET address) uses the fixture's known_hosts and key, not the runner's.
   await fs.appendFile(
     lb.sshConfigFile,
-    `\nHost tmuxifierlocal-db\n${aliasOptions}\n\nHost tmuxifierlocal-worker\n${aliasOptions}\n\nHost tmuxifierlocal-setupjob\n${aliasOptions}\n`,
+    `\nHost tmuxifierlocal-db\n${aliasOptions}\n\nHost tmuxifierlocal-worker\n${aliasOptions}\n\nHost tmuxifierlocal-setupjob\n${aliasOptions}\n`
+      + host.sshConfigBlock(),
   );
 
   // Seed the box into a temp inventory so no UI prompt is needed
@@ -69,10 +80,17 @@ export default async function globalSetup() {
   await createVoiceStore({ dataDir }).update({ enabled: true });
 
   const hash = await hashPassword('e2e');
+  const controlDir = path.join(dataDir, 'cm');
 
   const server = spawn('node', ['src/server/index.js'], {
     env: {
-      ...process.env,
+      // The runner's env without its tmux, agent or HOME: the Host Shell opens
+      // on a private tmux server, never the runner's `local` session.
+      ...host.env(process.env),
+      // `direct`, whatever the runner's env says: `user-manager` would start the
+      // Host Shell through the runner's own systemd manager, outside all of this.
+      TMUXIFIER_HOST_RUNNER: 'direct',
+      TMUXIFIER_CONTROL_DIR: controlDir,
       TMUXIFIER_PASSWORD_HASH: hash,
       TMUXIFIER_COOKIE_SECRET: 'e2e-secret',
       TMUXIFIER_AUTH_MODE: 'password',
@@ -99,6 +117,36 @@ export default async function globalSetup() {
     stdio: 'inherit',
   });
 
+  // Ends everything the suite started, in dependency order, then checks the
+  // runner's own state. Also run when the server never becomes ready: a setup
+  // that throws gets no teardown from Playwright, and a server left on :7438
+  // makes the next run talk to it.
+  async function teardown() {
+    await stopServer(server);
+    // A finished voice link leaves a resident feeder holding the fixture's
+    // FIFO; stop it the way a shutdown would before the home is removed.
+    try {
+      const pid = Number(fsSync.readFileSync(path.join(vdir, 'writer.pid'), 'utf8').trim()) || 0;
+      if (pid > 0) { process.kill(pid, 'SIGTERM'); await new Promise((r) => setTimeout(r, 500)); }
+    } catch { /* no feeder */ }
+    // The server's ssh masters persist past it (ControlPersist), each holding
+    // a session on the fixture sshd.
+    stopControlMasters(controlDir);
+    await host.cleanup(); // the Host Shell's private tmux server
+    await lb.cleanup(); // the box's tmux servers and its sshd
+    await fs.rm(dataDir, { recursive: true, force: true });
+
+    const changes = hostStateChanges(hostBefore, snapshotHostState());
+    if (changes.length) {
+      throw new Error([
+        'The e2e run changed the runner\'s own SSH files or tmux servers:',
+        ...changes.map((c) => `  - ${c}`),
+        'If you (or the live service) did this during the run, ignore it. Otherwise a spec reached past the',
+        'suite\'s isolation (test/helpers/e2eHost.js): find which, before running the suite again.',
+      ].join('\n'));
+    }
+  }
+
   // Poll for server readiness instead of a fixed sleep (up to ~10s)
   const deadline = Date.now() + 10000;
   let ready = false;
@@ -114,17 +162,22 @@ export default async function globalSetup() {
     }
     await new Promise((r) => setTimeout(r, 200));
   }
-  if (!ready) throw new Error('Tmuxifier server did not become ready within 10 seconds');
+  if (!ready) {
+    try { await teardown(); } catch (e) { console.error(String(e?.message || e)); }
+    throw new Error('Tmuxifier server did not become ready within 10 seconds');
+  }
 
-  return async () => {
-    server.kill();
-    // A finished voice link leaves a resident feeder holding the fixture's
-    // FIFO; stop it the way a shutdown would before the home is removed.
-    try {
-      const pid = Number(fsSync.readFileSync(path.join(vdir, 'writer.pid'), 'utf8').trim()) || 0;
-      if (pid > 0) { process.kill(pid, 'SIGTERM'); await new Promise((r) => setTimeout(r, 500)); }
-    } catch { /* no feeder */ }
-    await lb.cleanup();
-    await fs.rm(dataDir, { recursive: true, force: true });
-  };
+  return teardown;
+}
+
+// SIGTERM runs the server's own shutdown (store flushes); SIGKILL if it hangs.
+async function stopServer(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  const timer = new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000));
+  if (await Promise.race([exited, timer]) === 'timeout') {
+    child.kill('SIGKILL');
+    await exited;
+  }
 }

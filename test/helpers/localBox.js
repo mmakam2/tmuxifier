@@ -4,8 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { sshRun } from '../../src/server/sshRun.js';
-import { buildProbeArgv } from '../../src/server/sshCommand.js';
+import { killPrivateTmuxServers } from './e2eHost.js';
 
 // A throwaway "box" for the integration and e2e suites: a dedicated sshd, on an
 // ephemeral port, that logs the current user into a FIXTURE home directory.
@@ -157,13 +156,13 @@ export async function setupLocalBox() {
   const session = `tmuxifiertest-${randomUUID().slice(0, 8)}`;
 
   async function cleanup() {
-    // Kill the session first: it runs against the fixture's own tmux server, so
-    // this is best-effort tidiness rather than a requirement — killing sshd and
-    // removing TMUX_TMPDIR takes the server with it either way.
-    try { await sshRun(buildProbeArgv(box, `tmux kill-session -t ${session}`, { sshConfigFile }), { env }); } catch {}
+    // End the box's tmux servers by their own sockets (TMUX_TMPDIR is `tmp`).
+    // Killing sshd and removing the directory does not: a tmux server outlives
+    // its socket, and the suites leave several sessions on it.
+    killPrivateTmuxServers(tmp);
     try { sshd.kill('SIGTERM'); } catch {}
     await fs.rm(tmp, { recursive: true, force: true });
   }
 
-  return { tmp, home, port, env, box, session, sshConfigFile, cleanup };
+  return { tmp, home, port, env, box, session, sshConfigFile, keyPath, cleanup };
 }

@@ -26,12 +26,11 @@ import { buildAgentPanes, resetAgentPanes, writePaneMarker, type AgentPaneLayout
 //    the checks that are about live polling (seen ack exactly once, focus
 //    surviving a repaint, done → idle without a reload) wait on observed
 //    /api/health/series responses instead, never on fixed sleeps.
-//  - The e2e server runs on the operator's host, and its Host Shell sampler
-//    (localAgent.js) reads the host's REAL tmux server and ~/.tmuxifier-agent.
-//    The strip counts Host Shell panes too, so whatever the operator's own
-//    Claude is doing right now is in the totals. stripReads() adds the Host
+//  - The strip counts Host Shell panes too. The e2e server's Host Shell is a
+//    private tmux server with a fixture HOME (test/helpers/e2eHost.js), so it
+//    has no agents unless a spec starts one; stripReads() still adds the Host
 //    Shell's per-state row count (read in the same DOM pass as the strip) to
-//    the fixture's expected count.
+//    the fixture's expected count, so one that does stays countable.
 
 const cfg = process.env.E2E_SSH_CONFIG!;
 const host = process.env.E2E_BOX_HOST!;
@@ -374,8 +373,8 @@ test('sidebar: one row per agent pane, per-pane seen, and a row click jumps to t
 // What the sidebar-row tests below share: the fixture, the requests the page
 // sends, and a wait on the page's own health reads (a fleet-wide poll or a
 // nudged single-box read), never on wall-clock time. None of them touches a
-// Host Shell row: the e2e server's Host Shell is this machine's real `local`
-// session, and a jump there would move the operator's own windows.
+// Host Shell row: the Host Shell (a private tmux server, test/helpers/e2eHost.js)
+// is not part of this fixture.
 async function rowsFixture(page: Page, states: [one: string, twoA: string, twoB: string], prepare?: (layout: AgentPaneLayout) => void) {
   const layout = buildAgentPanes(session);
   prepare?.(layout); // on the box, before the page reads anything
@@ -735,8 +734,8 @@ test('header chip is the visible window\'s worst; picker rows carry each window\
 // Spec 2026-11-26 §7.2: the standby board is one card per agent pane (the box,
 // then the pane's row name), in its state's column; the fleet card keeps a
 // single chip, the worst of the box. A card click is the sidebar row's jump.
-// Nothing here touches a Host Shell card: that is this machine's real `local`
-// session, and a jump there would move the operator's own windows.
+// Nothing here touches a Host Shell card: the Host Shell (a private tmux server,
+// test/helpers/e2eHost.js) is not part of this fixture.
 test('board: one card per agent pane, named as its row; a card click jumps to the pane', async ({ page }) => {
   test.setTimeout(240000);
   let layout: AgentPaneLayout | null = null;

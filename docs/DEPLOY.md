@@ -714,11 +714,11 @@ box list) is a way back to the host that no unit file can close.
 - **The Host Shell uses a `local` session it finds.** If the service user already has a tmux
   server running with a session called `local` when the Host Shell is opened, the server attaches
   to that one and starts nothing: it cannot tell who started the tmux server underneath. A tmux
-  server started from a restricted context (a session that sets "no new privileges", a test run)
+  server started from a restricted context (a session that sets "no new privileges", for one)
   then gives a Host Shell where `sudo` is refused. So do not start tmux as the service user
-  before the first Host Shell is opened, and do not run the repo's browser suite
-  (`npm run test:e2e`) as the service user on the host: the server it starts opens its own Host
-  Shell on that user's tmux server. The fix is under [Lines you may meet](#lines-you-may-meet).
+  before the first Host Shell is opened. (The repo's browser suite, `npm run test:e2e`, keeps
+  its own Host Shell on a private tmux server and ends it afterwards, so running the suite as the
+  service user does not cause this.) The fix is under [Lines you may meet](#lines-you-may-meet).
 
 ### Settings that name a file
 
