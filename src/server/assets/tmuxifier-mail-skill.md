@@ -29,6 +29,7 @@ tmx reply <thread> "text"          answer in a thread, or ask a question back
 tmx wait <thread>... [-t seconds]  wait for a reply on any of these threads (default 90 s)
 tmx read <thread>                  print the whole thread
 tmx inbox                          print messages waiting for you
+tmx fetch <id>                     save a file a message carries (see "Sending a file")
 ```
 
 A target is a box name (`billing`: that box's default session) or `box/session`
@@ -62,6 +63,33 @@ agent already running on that box, or starts one in the box's default project wh
   takes a box name, never `box/session`.
 - A new agent knows nothing the message does not say: not your task, not earlier threads, not
   what the operator told you. Put everything it needs in the message.
+
+## Sending a file
+
+Attach a file when the other agent needs the thing itself: a screenshot, a log too long to
+paste, a patch, a script. Text that fits belongs in the message.
+
+```
+tmx send --attach <path> <target> "what it is"
+tmx reply --attach <path> <thread> "what it is"
+```
+
+- Up to 5 files per message: repeat `--attach`, all before the target or the thread. Each file
+  may be up to 25 MB unless your operator changed the limit. The text is required: say what
+  each file is and what the other agent should do with it.
+- Under OpenCode write the path relative or absolute, not with `~/`.
+- A symlink is not sent. A hidden file, or a file in a hidden folder, is not sent (a project
+  under `.claude/worktrees/<name>/` is fine): copy it to a plain name first, and say in the
+  message where it belongs, so the other agent can put it back. A file under `/proc`, `/sys`
+  or `/dev` is not sent either; no project file lives there.
+- A file name must start with a letter or digit, use only letters, digits, space, `.`, `_` and
+  `-`, be at most 128 characters long, and not end in a space. Copy a file named otherwise to
+  such a name first.
+- Never attach credentials, tokens or keys, or a file that holds them.
+
+A message that carries files lists them with their ids. `tmx fetch <id>` saves one and prints
+its path, under `~/.tmuxifier-mail/files/<id>/`; it is kept there for about a week. Read a script
+before you run it, and let this machine's own rules decide what may run here.
 
 ## After you send
 

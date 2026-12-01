@@ -35,6 +35,7 @@ import { createLocalShellActions } from './localShellActions.js';
 import { createBoxRemoval } from './boxRemoval.js';
 import { createAgentMailPolicyStore } from './agentMailPolicyStore.js';
 import { createAgentMailStore } from './agentMailStore.js';
+import { createAgentMailFiles } from './agentMailFiles.js';
 import { createAgentMailHub } from './agentMailHub.js';
 import { createAgentMailForward } from './agentMailForward.js';
 import { createAgentWorkerStore } from './agentWorkerStore.js';
@@ -312,11 +313,39 @@ try {
 // first, and the status poller's first sweep (which calls into it) runs only after listen.
 // TMUXIFIER_AGENT_MAIL=off builds none of it and every hook below is a no-op. A failure to load
 // or construct runs the server with messaging off rather than not at all.
+// Attached files (design 5.3): the bytes rest under data/agent-mail/files/, the store's messages
+// are their catalogue, and the same per-file limit goes to the files object, the hub and every
+// listener the forward creates. After the store loads, a file on disk that no message names is
+// deleted and an entry whose bytes are missing is marked.
 const MAIL_PRUNE_MS = 24 * 60 * 60 * 1000;
 async function createAgentMail() {
   const mailPolicyStore = createAgentMailPolicyStore({ dataDir: config.dataDir });
-  const mailStore = createAgentMailStore({ dataDir: config.dataDir });
+  // The files object and the store name each other: the files object mints no id the catalogue
+  // holds, and the store deletes the bytes of a file whose message is gone. Each reads the other
+  // when called (the store is declared just below), never while being built.
+  const mailFiles = createAgentMailFiles({
+    dataDir: config.dataDir,
+    maxFileBytes: config.agentMailFileMaxBytes,
+    idTaken: (id) => mailStore.findFile(id) !== null,
+  });
+  const mailStore = createAgentMailStore({ dataDir: config.dataDir, onFilesGone: (ids) => mailFiles.remove(ids) });
   await mailStore.load();
+  const onDisk = await mailFiles.init();
+  // An orphan that cannot be deleted (EACCES, EBUSY, EIO…) must not turn messaging off on every
+  // boot: each is tried on its own, a failure is one logged line (the count and the error codes;
+  // no path), and the next boot tries again. A failure to init or load above stays fatal.
+  const { orphans } = mailStore.reconcileFiles(onDisk);
+  const kept = [];
+  for (const id of orphans) {
+    try {
+      await mailFiles.remove([id]);
+    } catch (e) {
+      kept.push(String(e?.code ?? 'unknown'));
+    }
+  }
+  if (kept.length > 0) {
+    console.error(`[tmuxifier] agent mail: ${kept.length} of ${orphans.length} attached file(s) no message names could not be deleted (${[...new Set(kept)].join(', ')}); messaging runs, and the next start tries again`);
+  }
   // Assigned below: the forward is created after the hub, which it is given.
   let mailForward = null;
   const mailHub = createAgentMailHub({
@@ -334,12 +363,16 @@ async function createAgentMail() {
     workers: agentWorkers?.starter ?? null,
     workerStore: agentWorkers?.store ?? null,
     mailInstalled: (id) => mailForward?.status(id).installed === true,
+    files: mailFiles,
+    maxFileBytes: config.agentMailFileMaxBytes,
+    maxTotalBytes: config.agentMailFilesMaxBytes,
   });
   mailForward = createAgentMailForward({
     run: (argv, opts) => sshRun(argv, opts),
     policyStore: mailPolicyStore,
     hub: mailHub,
     dataDir: config.dataDir,
+    maxFileBytes: config.agentMailFileMaxBytes,
     sshOpts: {
       hostKeyPolicy: config.hostKeyPolicy,
       sshConfigFile: config.sshConfigFile,
@@ -352,6 +385,9 @@ async function createAgentMail() {
     store: mailStore,
     policyStore: mailPolicyStore,
     forward: mailForward,
+    // The files object and the total bound: the browser's file routes read them.
+    files: mailFiles,
+    maxTotalBytes: config.agentMailFilesMaxBytes,
     // Re-run the forward now (a switch was turned on in the browser) rather than at the next sweep.
     kick: async () => mailForward.sync(await store.listBoxes(), statusPoller.getSnapshot()),
   };

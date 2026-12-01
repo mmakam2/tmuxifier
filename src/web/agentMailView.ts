@@ -7,8 +7,9 @@
 // removed since reads "removed box". Server phrases (a thread's status, a
 // refusal's reason) are already worded for people and pass through unchanged,
 // except that a status says `waiting` where agents read `queued` (operatorStatus).
+import { mailFileHref } from './agentMail';
 import type {
-  MailMessage, MailPair, MailPairResult, MailParticipant, MailPolicy, MailRefusal, MailStatus,
+  MailFile, MailFileEntry, MailMessage, MailPair, MailPairResult, MailParticipant, MailPolicy, MailRefusal, MailStatus,
   MailMirror, MailThread, MailThreadSummary,
 } from './agentMail';
 
@@ -137,6 +138,7 @@ export function threadHead(t: Pick<MailThread, 'starter' | 'peer' | 'state' | 'r
 // The Messages drawer's empty states and its one-line failures.
 export const MAIL_NO_THREADS = 'No messages yet.';
 export const MAIL_NO_REFUSALS = 'Nothing refused.';
+export const MAIL_NO_FILES = 'No files shared yet.';
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 export function messagesLoadError(message: string): string { return `Messages could not be loaded: ${oneLine(message)}`; }
 export function stopFailedLine(message: string): string { return `Could not stop this thread: ${oneLine(message)}`; }
@@ -166,6 +168,107 @@ export interface MailRefusalRow { when: string; who: string; target: string; rea
 
 export function refusalRow(r: MailRefusal, boxes: readonly MailBoxRef[], now: number): MailRefusalRow {
   return { when: relAge(r.at, now), who: participant(r.from, boxes), target: r.target, reason: r.reason };
+}
+
+// --- Attached files (attachments design 5.7) ---
+// A file's name, type and digest come from the box that sent it (the name passed the host's
+// file name rule, the type is the host's own label): shown as they are, as text. A removed
+// file keeps its row and says why; only a file whose bytes are still held, and whose id has
+// the shape of a file id, offers a download. The thread view also says who fetched each file
+// and when (the store keeps the newest 20 fetches and counts them all).
+
+/** The mail store's file id: `f-` and 8 characters of its look-alike-free alphabet. */
+const FILE_ID_RE = /^f-[a-hj-km-np-z2-9]{8}$/;
+
+/** The download link for a file id, or null for anything that is not one (no link is built). */
+export function fileHref(id: string): string | null {
+  return FILE_ID_RE.test(id) ? mailFileHref(id) : null;
+}
+
+/** The status line's tone: removed bytes, at least one fetch, or neither (''). */
+export type MailFileTone = '' | 'fetched' | 'removed';
+function fileTone(e: { removed?: string | null; fetchCount: number }): MailFileTone {
+  if (e.removed) return 'removed';
+  return Number(e.fetchCount) > 0 ? 'fetched' : '';
+}
+
+/** A file size as the agents read it: the server's `fmtSize` (agentMailText.js), the same rule
+ *  in both runtimes, pinned equal by test/agentMailView.test.js. */
+export function fmtSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${Math.ceil(bytes / 1024)} KB`;
+  const mb = bytes / 1048576;
+  const tenths = Math.round(mb * 10) / 10;
+  return tenths < 10 ? `${tenths.toFixed(1)} MB` : `${Math.round(mb)} MB`;
+}
+
+const GIB = 1024 * 1024 * 1024;
+/** Attached bytes held against the bound (a whole number of GB by config): below 1 GB the used
+ *  part reads as a file size does (`48 KB of 5 GB`, `0 B of 5 GB`), so a few small files never
+ *  read as `0.0 GB`; from 1 GB, in GB with one decimal (`1.2 GB of 5 GB`). */
+export function usageLine(used: number, limit: number): string {
+  const part = used < GIB ? fmtSize(used) : `${(used / GIB).toFixed(1)} GB`;
+  return `${part} of ${Math.round(limit / GIB)} GB`;
+}
+
+/** `removed: storage limit`, `not fetched`, or `fetched 2026-12-01 14:02` (the newest fetch). */
+export function fileStatus(e: { removed: string | null; fetchCount: number; lastFetchAt: number | null }): string {
+  if (e.removed) return `removed: ${e.removed}`;
+  if (!(Number(e.fetchCount) > 0)) return 'not fetched';
+  return e.lastFetchAt == null ? 'fetched' : `fetched ${clock(e.lastFetchAt)}`;
+}
+
+export interface MailFileRow { name: string; size: string; type: string; route: string; thread: string; status: string; tone: MailFileTone; canDownload: boolean }
+
+/** A row of the Files tab: `route` is the message's sender → its recipient, `thread` its thread id. */
+export function fileRow(e: MailFileEntry, boxes: readonly MailBoxRef[]): MailFileRow {
+  return {
+    name: e.name,
+    size: fmtSize(e.size),
+    type: e.type,
+    route: `${participant(e.from, boxes)} → ${participant(e.to, boxes)}`,
+    thread: e.threadId,
+    status: fileStatus(e),
+    tone: fileTone(e),
+    canDownload: !e.removed && FILE_ID_RE.test(e.id),
+  };
+}
+
+export interface MailMessageFile {
+  id: string; name: string; size: string; type: string; sha256: string; status: string; tone: MailFileTone;
+  /** `fetched by <box>/<session> <YYYY-MM-DD HH:MM>`, newest first, then `and <n> earlier` when
+   *  the store counted more fetches than it keeps. None for a file never fetched. */
+  fetches: string[];
+  canDownload: boolean;
+}
+
+// Who fetched a file and when, newest first. The store appends, so its list is oldest first;
+// it is sorted by time anyway (equal times keep the later entry first). A removed file keeps
+// these lines: they are the trace of who took it before the bytes went.
+function fetchLines(f: MailFile, boxes: readonly MailBoxRef[]): string[] {
+  const kept = (f.fetches ?? []).map((x, i) => ({ x, i })).sort((a, b) => b.x.at - a.x.at || b.i - a.i);
+  const lines = kept.map(({ x }) => `fetched by ${participant(x, boxes)} ${clock(x.at)}`);
+  const earlier = (Number(f.fetchCount) || 0) - kept.length;
+  if (earlier > 0) lines.push(`and ${earlier} earlier`);
+  return lines;
+}
+
+/** The files listed under a message's text in the thread view; none for a message without files. */
+export function messageFiles(m: MailMessage, boxes: readonly MailBoxRef[]): MailMessageFile[] {
+  return (m.files ?? []).map((f) => {
+    const lastFetchAt = (f.fetches ?? []).reduce<number | null>((n, x) => (n === null || x.at > n ? x.at : n), null);
+    return {
+      id: f.id,
+      name: f.name,
+      size: fmtSize(f.size),
+      type: f.type,
+      sha256: f.sha256,
+      status: fileStatus({ removed: f.removed ?? null, fetchCount: f.fetchCount, lastFetchAt }),
+      tone: fileTone(f),
+      fetches: fetchLines(f, boxes),
+      canDownload: !f.removed && FILE_ID_RE.test(f.id),
+    };
+  });
 }
 
 const sameSet = (a: readonly string[], b: readonly string[]) => {

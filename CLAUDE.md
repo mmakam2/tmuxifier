@@ -42,7 +42,7 @@ Configuration, secrets, and runtime state all live **inside the repo** (all giti
   | `agent-seen.json` | per box, per tmux pane id (`%N`): marker ts of the newest finished turn the operator has seen | — |
   | `agent-mail-policy.json` | per box: agent-messaging send/receive switches and their box lists | — |
   | `agent-workers.json` | per box: worker projects (name, directory, trust tick), the "messages may start an agent" switch and the cap | nothing sealed |
-  | `agent-mail/` | agent messaging: one `t-*.json` per thread, plus `refusals.json` | message bodies **plaintext** by design |
+  | `agent-mail/` | agent messaging: one `t-*.json` per thread, plus `refusals.json`; `files/` holds the bytes of attached files, one per file id (folder `0o700`), catalogued in their messages | message bodies and attached files **plaintext** by design |
   | `mail/` | the per-box agent-mail listener sockets, `<12 hex>.sock` (directory `0o700`, sockets `0o600`) | — |
   | `ui-settings.json` | theme + working-agent animation + sidebar graph flag | — |
   | `local-shell.json` | the Host Shell's shell framework choice (`none`/`omz`/`omb`) | — |
@@ -199,6 +199,19 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   starts while the box's setup job runs. No persisted registry of workers is kept: the box's own
   tmux listing is the list (`worker-<project>-<n>`, counted by name **and** any of its panes
   running `claude`); the starter's 60 s memory of its own starts is the only addition (read its header).
+- **A file moves only when an agent asks, and `tmx` reads and writes only where it may.** Nothing
+  pushes a file onto a box: it lands only when that box's agent runs `tmx fetch <id>`, and only
+  as `~/.tmuxifier-mail/files/<id>/<name>` (`0600`, never executable; the id is the one typed,
+  the answer's name is re-checked against the file name rule and is `file` when it fails, no
+  variable but `HOME` moves the folder). Setup lets agents run `tmx` with no prompt, so before
+  any request `tmx --attach` refuses a symlink, a hidden file, a file with a hidden folder
+  anywhere in its real path (the pair `.claude/worktrees` excepted; every other component, before
+  and after it, still counts) and any real path under `/proc`, `/sys` or `/dev`. That is a fence
+  against a prompt-free read, not a boundary: never loosen it, nor describe it as more. The host
+  never runs, parses or renders a file, names it on disk by id only, and serves it to the browser
+  only as an attachment (`application/octet-stream`, `nosniff`). A file removed for space keeps
+  its catalogue line (`removed: storage limit`), never vanishes while its message is kept, and a
+  fetch is logged only once the socket has confirmed every byte.
 - **What leaves the sandbox goes through `hostRunner.js`, and nothing falls back.** Under the
   sandboxed unit a direct child of the server is confined (read-only filesystem, `NoNewPrivs`, no
   `sudo`), and `systemd-run --scope` only moves the cgroup: the shell it starts stays confined
@@ -387,8 +400,14 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `hub.threadStatus(t, 'operator')`. Browser session only: absent from
   `DEVICE_ALLOWED_ROUTES` **and** 403 for a device id inside the handler; 404 when messaging is off.
   `GET /api/ui-config` carries `agentMail`. The boxes never reach these: their interface is the
-  per-box listener (`agentMailListener.js`), never mounted on the web listener. Test:
-  `test/agentMailRoutes.test.js`.
+  per-box listener (`agentMailListener.js`), never mounted on the web listener. Attached files:
+  `GET /api/mail/threads/:id` carries each message's `files`; `GET /api/mail/files` answers
+  `{ used, limit, files }` (every catalogue entry, newest message first, with its sender and
+  recipient, fetch count and newest fetch); `GET /api/mail/files/:id` sends the bytes only as
+  `application/octet-stream` with `Content-Disposition: attachment` and `nosniff`, the name
+  re-checked before it becomes a header, the file opened and its size matched before any header
+  (404 for a bad, unknown, removed or missing id), and never records a fetch. Same gates as the
+  other mail routes. Test: `test/agentMailRoutes.test.js`.
 - **Agent workers.** `GET`/`PUT /api/boxes/:id/workers` (the record; `PUT` takes only
   `projects`, `mailStart`, `max`, a rule failure is 400 with the rule's message; `GET` also
   answers `mail`, whether messaging is on) and `POST /api/boxes/:id/workers/start` `{ project? }`
@@ -643,7 +662,9 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `TMUXIFIER_MAIL_PANE` on each shell command to the calling session's target pane (a subagent
   speaks for its root), else `none`, because the shared server's `TMUX_PANE` is the first TUI's.
   A **permission handler** (`permission.evaluate`) sets `allow` only for one plain `tmx` command
-  (`isPlainTmx`, an argument allowlist) and never denies; it does nothing when
+  (`isPlainTmx`: `PLAIN_TMX_RE`'s closed subcommand list `who`, `send`, `reply`, `wait`, `read`,
+  `inbox`, `fetch`, then `TMX_ARGS_RE`, an argument allowlist that passes `--attach` with a
+  relative or absolute path and refuses a `~/` one) and never denies; it does nothing when
   `createOperatorRules` finds any shell/bash permission rule (`/etc/opencode`, global and
   project configs up the tree, agent markdown, env), unreadable files counting as rules. OpenCode runs those hooks only
   in the instance owning the session's directory, so the entry point keeps every live `ctx`,
@@ -834,7 +855,14 @@ the worker store and starter below are built either way, and the hub gets them, 
 `onCycle` and `hub.boxChanged` from `onAgents`; runs `hub.prune()` daily (the hub prunes once itself when it is created, which is boot); tells
 the forward `markInstalled(box.id)` when the `agent-mail` setup phase reports `ok`; and on
 shutdown stops the forward (closing every listener) **before** flushing the mail store, so
-nothing is posted after the final write.
+nothing is posted after the final write. Attached files (operator guide "Sending files"; design
+`docs/superpowers/specs/2026-12-01-agent-mail-attachments-design.md`, measured facts M2-M6 in
+`…-attachments-facts.md`): `index.js` builds the files object beside the store (each names the
+other: `idTaken`, `onFilesGone`), after `store.load()` runs `files.init()` and deletes what
+`store.reconcileFiles` calls orphans (one it cannot delete is one logged line and is left for the
+next start: never a reason to run with messaging off), and hands the one per-file limit
+(`config.agentMailFileMaxBytes`) to the files object, the hub and, through the forward, every
+listener.
 
 - `agentMailPolicy.js` — pure: `EMPTY_POLICY`, `normalizePolicy` (refuses an unknown box id,
   drops the box's own), `isEnabled`, `mayStart(policies, fromId, toId)`. A thread between two boxes
@@ -857,9 +885,42 @@ nothing is posted after the final write.
   ones, each closed `storage limit` through `close` first, never one active within the last hour
   (`STORAGE_KEEP_MS`); `hasRoom(close)` is what a new thread asks. The store never prunes on its
   own: the hub calls both. Ids `t-`/`m-` + 8 chars of a look-alike-free alphabet (`THREAD_ID_RE`,
-  `MSG_ID_RE`). Close reasons: `operator`, `permission withdrawn`, `box removed`, `storage limit`,
+  `MSG_ID_RE`, `FILE_ID_RE` for `f-`; `mintMailId` mints all three). Close reasons: `operator`,
+  `permission withdrawn`, `box removed`, `storage limit`,
   `worker did not start` (`WORKER_FAILED_REASON`). Not a debounced store: flushed through its own
-  `whenIdle()`. Test: `test/agentMailStore.test.js`.
+  `whenIdle()`. **Files**: the store is the catalogue and holds no bytes. A message may carry
+  `files` (1-5 entries: `id`, `name`, `size`, `type`, `sha256`, `fetches` (newest 20),
+  `fetchCount`, `removed?`), validated strictly on load (a failing thread file is quarantined)
+  and on `addMessage`; `fileRows()` is the Files list, a fold over the threads. A message trimmed
+  past 500, or a deleted thread, reports its files' ids to `onFilesGone` (whose failure is logged,
+  never thrown), and the owner deletes the bytes. `makeFileRoom(bytes, limit)` is the total bound,
+  all or nothing: the oldest messages' files first, never one whose message is `FILE_KEEP_MS`
+  (1 h) old or less, each kept as an entry marked `removed: storage limit`. `reconcileFiles` (boot)
+  marks `removed: missing` and returns the orphans; `noteFetch` logs a fetch, onto a removed
+  entry too (a download granted before the removal had the file open, so its bytes went out). The
+  files object never mints an id a catalogue entry still names, removed ones included (`idTaken`,
+  wired in `index.js`).
+  Test: `test/agentMailStore.test.js`.
+- `agentMailFiles.js` — `data/agent-mail/files/`: the bytes of attached files, one file per id
+  (`0o600`, folder `0o700`), and the short-lived **staged** uploads that precede a send. Knows
+  nothing of threads or HTTP; a path is built from a file id and nothing else (`pathOf` throws
+  otherwise), so the sender's name never reaches the disk. `stage` decides, before a byte is
+  read (`check` is the same verdict alone, called only by its tests): the file name rule
+  (`isFileName` = `uploads.js`'s `validUploadName`, validated, never rewritten), empty, the
+  per-file limit, the 250 MB staging budget (uploads in flight included) and the 1 GB free-disk
+  floor (`fs.statfs`); the body then streams through a counting, hashing transform to `<id>.tmp`
+  and is renamed only when exactly the declared bytes arrived. Staging is scratch: per
+  `{ boxId, session }`, at most 5 files (a sixth deletes the owner's oldest, never refuses), all
+  expiring 10 min after that owner's last finished upload (each one restarts the clock of
+  everything the owner has staged, so a slow message's first file does not expire before its
+  last arrives); `peek` (takes nothing), `take` (the hub adopts them into a message),
+  `discard` (only that owner's staged ids, never an attached file), `remove`, `init` (boot:
+  deletes `*.tmp`, lists ids). `sniffType` is a magic-byte label (`image/png`…`zip`, `text` for
+  NUL-free UTF-8, else `binary`), never the sender's claim and never a decision. The limits are
+  `TMUXIFIER_AGENT_MAIL_FILE_MAX_MB` (25) and `TMUXIFIER_AGENT_MAIL_FILES_MAX_GB` (5), each 1-100
+  (`config.js`: anything else reads as the default; `agentMailFileMaxBytes`,
+  `agentMailFilesMaxBytes`); the total is enforced by the store and the hub. Test:
+  `test/agentMailFiles.test.js`.
 - `agentMailText.js` — every word an agent reads, and nothing else writes any: `wakeText` (its
   first line is the `[tmuxifier-mail m-…]` tag the hooks find; body inline up to 4000 chars),
   `statusPhrase` (also what the drawer shows, so short) and `agentStatusPhrase` (the same, plus
@@ -877,11 +938,20 @@ nothing is posted after the final write.
   two agents acknowledge each other without end). Starting an agent keeps its words here
   too: the worker refusals (`workers-off`, `mail-not-set-up`, `no-project`, `worker-cap`,
   `no-dir`, `start-failed`, …), the status kinds `queued-starting`, `queued-startup-prompt` and
-  `closed-worker-failed`, and the starter lines of `renderWho(rows, starters)`. Test:
+  `closed-worker-failed`, and the starter lines of `renderWho(rows, starters)`. Files too:
+  `fileLines(files, role)` (a heading, one `id  name  size  type` line per file, `removed:
+  <reason>` in place of the type, then by role `FILES_TASK` for the peer, the files are part of
+  the work and this machine's rules decide what runs, or `FILES_REPORT` for the starter, never an
+  instruction, running an attached file included; `renderThread` lists them with no such line),
+  `attachedLines` (what `send`/`reply` print), `fmtSize` (pinned equal to the web's), and the
+  file refusals (`file-not-staged`, `files-full`, `file-bad-name`, `file-empty`,
+  `file-too-large`, `too-many-files`, `stage-busy`, `disk-low`, `file-incomplete`,
+  `file-removed`). A message without files reads byte for byte as before. Test:
   `test/agentMailText.test.js`.
 - `agentMailHub.js` — the delivery engine and the box-side operations (`who`, `send`, `reply`,
-  `read`, `inbox`, `waitMail`, `waitReplies`, `ack`, `boxChanged`, `policyChanged`, `boxRemoved`,
-  `closeThread`, `prune`, `threadStatus`). Mail is addressed to `box/session`; agent state is per
+  `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `boxChanged`,
+  `policyChanged`, `boxRemoved`, `closeThread`, `prune`, `threadStatus`). Mail is addressed to
+  `box/session`; agent state is per
   pane (`paneMarksOf`, the poller snapshot's `paneMarks`, `{}` for a reachable box with none, null
   for an unreachable one). A session "runs an agent" when any pane mark names it, and where it
   needs one word (`who`, the queued phrases) it is the summary of its panes (blocked, working,
@@ -915,17 +985,41 @@ nothing is posted after the final write.
   `boxChanged` runs at most once per applied status read (index.js: after each sweep and each
   applied refresh). Start refusals name the box by its label (the log keeps the typed target);
   a `workerStore.get` that rejects reads as a box that starts none. `who` lists the boxes a send
-  can start an agent on. `createAgentMailHub`'s signature must stay on one line:
-  `test/opencodeAgentMailClient.test.js` regex-matches it in the source. Tests:
-  `test/agentMailHub.test.js`, `test/agentMailHubDelivery.test.js`, `test/agentMailHubWorkers.test.js`.
+  can start an agent on. **Files** (read the header's Files block before changing them):
+  `stageFile` asks `agentCheck` (only a session running an agent uploads), then `files.stage`
+  (refusals logged with the target `file <name>`, except the transient `stage-busy`).
+  `send`/`reply` take `{ files }` (staged ids); `send` peeks them before a worker could start,
+  and the stretch from `store.hasRoom` (send) or `files.take` (reply) to `addMessage` (take,
+  `store.makeFileRoom` against `maxTotalBytes`, else `files-full`, then add) is **synchronous**
+  and must stay so: an await there could store a message with only some of its files. A refusal
+  that named ids deletes what the caller still had staged and what it had taken. `fetchFile` asks
+  `agentCheck`, then the file must be on a message the caller can see (every miss, an unknown id
+  and a dropped message of the other side included, is the one `not-a-participant`), the thread
+  open and still permitted (`keepIfPermitted`: after Stop, no new fetch), the bytes held
+  (`file-removed`); its `done()` records the fetch once, also when the file was removed for space
+  after the listener opened it. `viewFor` withholds a dropped message's
+  files from the side it never reached, as its body. `createAgentMailHub`'s signature must stay
+  on one line: `test/opencodeAgentMailClient.test.js` regex-matches it in the source. Tests:
+  `test/agentMailHub.test.js`, `test/agentMailHubDelivery.test.js`, `test/agentMailHubWorkers.test.js`,
+  `test/agentMailHubFiles.test.js`.
 - `agentMailListener.js` — per-box `node:http` on a unix socket `data/mail/<12 hex>.sock` (the
   forward keeper names it from the box id and its connection fields). **The socket is the
   identity**: `caller.boxId` is the listener's own. `close()` destroys every connection and ends
   every held request. The wire format
   table is its header (GET params in the query, POST params only as form fields, a repeated
   parameter refused); every parameter is allowlisted before any hub call (`POST /v1/threads`'s
-  optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400); 64 open / 32 held
-  requests, then 503. Test: `test/agentMailListener.test.js` (real socket, real hub).
+  optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400; `files` on a send or reply is
+  1-5 distinct `FILE_ID_RE` ids, else 400); 64 open / 32 held
+  requests, then 503. Files: `POST /v1/files` is dispatched before any body is read and streams
+  the raw body to `hub.stageFile`, never buffered; its parameters are headers (`X-Mail-Session`,
+  `X-Mail-Name`, a required digits-only `Content-Length`, no `Transfer-Encoding`, none given
+  twice); a length over `maxFileBytes` is a 413 before a byte is read, more than 2 uploads at
+  once a 503, and no byte for 60 s ends the upload. Every upload refused unread goes through
+  `refuseUnread` (answer written, then the socket destroyed on `finish`, the body never drained:
+  measured fact M6, through a real ControlMaster forward too). `GET /v1/files/<id>` streams a
+  granted file (each header value re-checked before it is written) and calls the grant's
+  `done()` only once the socket has confirmed every byte, on `finish` or `close`. Tests:
+  `test/agentMailListener.test.js`, `test/agentMailListenerFiles.test.js` (real socket, real hub).
 - `agentMailForward.js` — puts each enabled box's listener on the box as
   `~/.tmuxifier-mail/sock` with `-O forward -R` on its ControlMaster, from `sync(boxes, snapshot)`
   after each sweep (and a `kick` after a policy save). The ensure is mkdir + `rm` + print `$HOME`,
@@ -938,10 +1032,12 @@ nothing is posted after the final write.
   box's `$HOME` is box output (`HOME_RE`, ≤ 80 chars). `status(boxId)` feeds the Edit Box line;
   `installed` comes from the tools line the ensure and every verify print, from
   `markInstalled(boxId)` (setup's `agent-mail` phase reported `ok`), and is never reported
-  `false` while a session of the box is listening. Tests: `test/agentMailForward.test.js`
+  `false` while a session of the box is listening. It only hands `maxFileBytes` on to every
+  listener it makes. Tests: `test/agentMailForward.test.js`
   (a scripted model of what OpenSSH was measured to do) and
   `test/agentMailForward.integration.test.js` (real sshd and masters via `localBox.js`: two box
-  records on one master, master kill and keeper restart, a re-address to a second master).
+  records on one master, master kill and keeper restart, a re-address to a second master, and
+  attachments facts M4 and M6: a 25 MB file up and down, and an early 413, through a real forward).
 - `claudeAgentMail.js` + `src/server/assets/tmuxifier-mail.sh` + `src/server/assets/tmuxifier-mail-skill.md`
   — the `agent-mail` setup phase, structural twin of `claudeAgentHooks.js`: both files on stdin
   (split at `SKILL_SEPARATOR`, each landed by rename), nothing interpolated but the ticked
@@ -956,9 +1052,14 @@ nothing is posted after the final write.
   or a `~/.local/bin/tmx` that is not exactly its symlink; an OpenCode-only run prints
   `opencode-only` and the ok result's `note` says OpenCode's half arrives with the plugin. One `settings.json` rewrite (jq → node → python3) merges `MAIL_HOOKS` (`SessionStart` + `Stop`:
   `hook-wait` with `asyncRewake`; `UserPromptSubmit`: `hook-ack`), remove-then-append on the
-  string `tmuxifier-mail`, and set-adds `MAIL_PERMISSION_RULE` = `Bash(tmx *)` to
-  `permissions.allow`, touching nothing else in `permissions`. The same rewrite merges
-  `MAIL_AUTOMODE_ENVIRONMENT`/`MAIL_AUTOMODE_ALLOW` into `autoMode.environment`/`allow` (a list it
+  string `tmuxifier-mail`, and set-adds `MAIL_PERMISSION_RULE` = `Bash(tmx *)` and
+  `MAIL_READ_RULE` = `Read(~/.tmuxifier-mail/files/**)` to `permissions.allow` (each only when
+  that exact string is missing, on any Claude Code version; the read rule is what lets an
+  unattended agent read a fetched file outside its project, measured fact M2), touching nothing
+  else in `permissions`. The same rewrite merges
+  `MAIL_AUTOMODE_ENVIRONMENT`/`MAIL_AUTOMODE_ALLOW` (which name `fetch` and `--attach`, and
+  never sanction sending secrets as a file or running a fetched one) into
+  `autoMode.environment`/`allow` (a list it
   creates is `["$defaults", ours]`; in the operator's own it drops elements containing
   `[tmuxifier-mail]` and appends ours, never adding `$defaults`); an `autoMode` that is not an
   object or a list that is not all strings fails the merge closed. Only for a box `claude --version`
@@ -981,7 +1082,19 @@ nothing is posted after the final write.
   needs `--fresh`, and `--fresh` refuses `box/session`, each exit 2 before any request; spelled
   without `=` so the OpenCode plugin's `TMX_ARGS_RE` allowlist stays as it is (pinned by
   `test/opencodeAgentPermission.test.js`). The skill's "A box with no agent" section says when to
-  ask for a fresh worker. Test: `test/agentMailTmx.test.js` (the real script against the real listener).
+  ask for a fresh worker. `--attach <path>` (send and reply, up to 5, before the target, also
+  spelled without `=`): the attach fence (Load-bearing rules) runs on every path before any request,
+  then the text is taken and one that is empty or only blanks is refused (exit 2, nothing
+  uploaded; without files an empty text still goes to the server, which refuses it), then each
+  file is uploaded from its real path on curl's stdin (`--data-binary @-`, never in argv; retried
+  like a read), then the one send or reply goes out with `files=` (never retried).
+  `tmx fetch <id>` is the one path an answer helps build (read the header): a temp file in the
+  id's folder, the `X-Mail-Sha256` digest checked when `sha256sum`/`shasum` exists, `0600`, a
+  rename to the checked name, then id-named folders more than about a week old
+  (`find -mtime +7`) are pruned, so a folder goes only at a later fetch. The skill's
+  "Sending a file" section carries the limits and the fence. Tests: `test/agentMailTmx.test.js`
+  and `test/agentMailTmxFiles.test.js` (the real script against the real listener, on
+  `test/helpers/tmxBench.js`).
 
 ### Agent workers
 
@@ -1225,17 +1338,30 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `reportSeen` posts one `agent-seen` per `visibleDone` pane and marker ts. The attention strip
   counts panes and its filter keeps a box with any pane in that state.
 - **Agent messaging** — rendered only when `GET /api/ui-config` says `agentMail: true`
-  (`mailEnabledFrom`: anything else is off). `agentMail.ts` (fetch layer), `agentMailView.ts`
+  (`mailEnabledFrom`: anything else is off). `agentMail.ts` (fetch layer; `mailFileHref`, a
+  file's download link), `agentMailView.ts`
   (pure: every word the operator reads — pair lines, status line, thread rows; `operatorStatus`
-  turns the agents' `queued` into `waiting`; the per-list mirror marks), `agentMailSection.ts`
+  turns the agents' `queued` into `waiting`; the per-list mirror marks; for files `fileRow`,
+  `messageFiles` (per file its status, tone and fetch lines: `fetched by <box>/<session> <time>`
+  newest first, then `and <n> earlier` past the 20 kept), `fileStatus` (`not fetched` /
+  `fetched <time>` / `removed: <reason>`), `fileHref(id)` (the download link only for a file id,
+  else null: every download link is built through it), `usageLine` (a file size below 1 GB, GB
+  with one decimal from there) and `fmtSize`, pinned equal to the server's), `agentMailSection.ts`
   (the Edit Box section, edit mode only; `commit(boxId)` runs after the box save, sends nothing
   until the policy has loaded, and only when it changed). The Messages drawer lives in `main.ts`
-  (Threads / Refused, a thread view, 5 s generation-guarded poll that repaints only on change,
-  Stop arm-then-fire), its markup in `index.html`, `#messages` in phone mode's `CLOSES_DRAWER`.
+  (Threads / Files / Refused, a thread view that lists each message's files with their status,
+  SHA-256 and who fetched them when, and whose Back returns to the tab it was opened from, 5 s
+  generation-guarded poll that repaints only on change, Stop arm-then-fire), its markup in
+  `index.html`, `#messages` in phone mode's `CLOSES_DRAWER`. On a phone the download key keeps a
+  40 px hit area around its drawn 26 px, and in a Files row that area ends where the row's
+  open-thread button ends.
   Its key is an icon key in the brand row (`.brand-actions`, kept on the collapsed rail), not a
   fleet key.
-  Message bodies come from AI agents on other machines: `textContent` only. Tests:
-  `test/agentMailView.test.js`, `test/e2e/agentMail.spec.ts`.
+  Message bodies and file names come from AI agents on other machines (a file's type and digest
+  the host derived from its bytes): `textContent` only, all of it. A file is downloaded only
+  through a plain `<a download>` to `GET /api/mail/files/:id`, offered only while its bytes are
+  held: the page never fetches or renders a file's bytes. Tests: `test/agentMailView.test.js`,
+  `test/e2e/agentMail.spec.ts`.
 - **Agent workers** — `agentWorkers.ts` (fetch layer), `agentWorkersView.ts` (pure: the server's
   rules copied and pinned equal by test, every message the Edit Box section shows,
   `startTargetsOf`), `agentWorkersSection.ts` (the Edit Box section, edit mode only, same

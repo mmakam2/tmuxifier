@@ -33,7 +33,8 @@ import { verifyAssertion, verifyRegistration, makeOriginCheck, SUPPORTED_ALGS } 
 import { createPasskeyChallenges } from './passkeyChallenges.js';
 import { createPairingCodes } from './pairingCodes.js';
 import { extractFcmAppConfig } from './fcmAppConfig.js';
-import { THREAD_ID_RE } from './agentMailStore.js';
+import { THREAD_ID_RE, FILE_ID_RE } from './agentMailStore.js';
+import { isFileName } from './agentMailFiles.js';
 import { mayStart } from './agentMailPolicy.js';
 import { PROJECT_NAME_RE, normalizeWorkers } from './agentWorkerRules.js';
 
@@ -2143,6 +2144,53 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   app.get('/api/mail/refusals', { preHandler: requireAuth }, async (req, reply) => {
     if (mailRefused(req, reply)) return;
     return { refusals: agentMail.store.refusals() };
+  });
+  // Attached files (attachments design 5.7). The files came from agents on other machines: the
+  // host stores them and never runs, parses or renders one, so a download is bytes with an opaque
+  // type and an attachment disposition, whatever the file is called or holds. The operator's own
+  // download is not an agent fetch and is never recorded in the file's fetch log.
+  app.get('/api/mail/files', { preHandler: requireAuth }, async (req, reply) => {
+    if (mailRefused(req, reply)) return;
+    // `from` is the side that sent the message the file is attached to, `to` the other side. The
+    // fetch log itself stays in the thread view; the list carries its count and newest time.
+    const files = agentMail.store.fileRows().map((r) => ({
+      id: r.file.id, name: r.file.name, size: r.file.size, type: r.file.type, sha256: r.file.sha256,
+      removed: r.file.removed ?? null, fetchCount: r.file.fetchCount, lastFetchAt: r.file.fetches.at(-1)?.at ?? null,
+      threadId: r.threadId, messageId: r.messageId, at: r.at,
+      from: r.from === 'starter' ? r.starter : r.peer, to: r.from === 'starter' ? r.peer : r.starter,
+      state: r.state,
+    }));
+    return { used: agentMail.store.attachedBytes(), limit: agentMail.maxTotalBytes, files };
+  });
+  app.get('/api/mail/files/:id', { preHandler: requireAuth }, async (req, reply) => {
+    if (mailRefused(req, reply)) return;
+    const unknown = () => reply.code(404).send({ error: 'unknown file' });
+    const id = String(req.params.id);
+    if (!FILE_ID_RE.test(id)) return unknown();
+    const file = agentMail.store.findFile(id)?.file;
+    if (!file || file.removed !== undefined) return unknown();
+    // The name is checked again right before it becomes a header value, as every name is before
+    // it becomes anything: whatever the catalogue holds, nothing unchecked is written into a header.
+    if (!isFileName(file.name)) return unknown();
+    // Open before any header, so bytes that are gone are a clean 404 and not a broken response.
+    let fh;
+    try {
+      fh = await fs.promises.open(agentMail.files.pathOf(id), 'r');
+    } catch (e) {
+      if (e.code === 'ENOENT') return unknown();
+      throw e;
+    }
+    const st = await fh.stat().catch(async (e) => { await fh.close(); throw e; });
+    if (!st.isFile() || st.size !== file.size) {
+      await fh.close();
+      log(`[tmuxifier] agent mail: the bytes of ${id} are not the ${file.size} its catalogue entry names`);
+      return unknown();
+    }
+    reply.type('application/octet-stream');
+    reply.header('content-disposition', `attachment; filename="${file.name}"`);
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('content-length', file.size);
+    return reply.send(fh.createReadStream()); // closes the file when it ends or is destroyed
   });
   app.get('/api/boxes/:id/mail', { preHandler: requireAuth }, async (req, reply) => {
     if (mailRefused(req, reply)) return;

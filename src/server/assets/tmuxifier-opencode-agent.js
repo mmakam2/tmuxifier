@@ -1680,8 +1680,11 @@ export function createPaneTagger({ paneOf, now = Date.now, ttlMs = 30000 } = {})
 // and does nothing when any file OpenCode merges sets a shell rule.
 
 // The program is `tmx`, `~/.local/bin/tmx` or `$HOME/.local/bin/tmx`, then a
-// subcommand tmx knows (tmuxifier-mail.sh), then a blank or the end.
-const PLAIN_TMX_RE = /^[ \t]*(?:tmx|~\/\.local\/bin\/tmx|\$HOME\/\.local\/bin\/tmx)[ \t]+(?:who|send|reply|wait|read|inbox)(?=[ \t]|$)/;
+// subcommand tmx knows (tmuxifier-mail.sh): who, send, reply, wait, read, inbox
+// and fetch (a fetch takes a file id; send and reply also take `--attach
+// <path>`, which the arguments allowlist below passes for a relative or an
+// absolute path and refuses for one written `~/...`), then a blank or the end.
+const PLAIN_TMX_RE = /^[ \t]*(?:tmx|~\/\.local\/bin\/tmx|\$HOME\/\.local\/bin\/tmx)[ \t]+(?:who|send|reply|wait|read|inbox|fetch)(?=[ \t]|$)/;
 // The arguments after the subcommand, an ALLOWLIST (R28): blank-separated words,
 // each one or more of a bare character from a short inert set, a single-quoted
 // string, or a double-quoted string without `"`, `$`, backtick, `\` or `!`.

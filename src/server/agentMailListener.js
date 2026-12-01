@@ -1,9 +1,11 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { SESSION_NAME_RE } from './sshCommand.js';
-import { THREAD_ID_RE, MSG_ID_RE } from './agentMailStore.js';
-import { MAX_BODY_BYTES } from './agentMailText.js';
+import { THREAD_ID_RE, MSG_ID_RE, FILE_ID_RE } from './agentMailStore.js';
+import { MAX_BODY_BYTES, refusalText } from './agentMailText.js';
+import { MAX_FILES_PER_MESSAGE, isFileName } from './agentMailFiles.js';
 import { PROJECT_NAME_RE } from './agentWorkerRules.js';
 
 // The per-box agent-mail listener (design 6.4, 6.5): plain HTTP on a unix socket, one per box,
@@ -16,29 +18,54 @@ import { PROJECT_NAME_RE } from './agentWorkerRules.js';
 // Wire format (the box-side `tmx` client is written against exactly this):
 //   GET  /v1/ping?n=<16 lowercase hex>          200 ok (n optional; the last 8 are kept for sawNonce)
 //   GET  /v1/who?session=                       200 | 403
-//   POST /v1/threads            session,to,body[,fresh] 200 | 403
-//   POST /v1/threads/<id>/messages session,body 200 | 403
+//   POST /v1/threads            session,to,body[,fresh][,files] 200 | 403
+//   POST /v1/threads/<id>/messages session,body[,files] 200 | 403
 //   GET  /v1/threads/<id>?session=              200 | 403
 //   GET  /v1/inbox?session=                     200 | 403
 //   GET  /v1/replies?session=&threads=a,b&timeout=<s>   200; no reply: X-Mail: none
 //   GET  /v1/wait?session=&pane=%N              200 wake text | 204 idle
 //   POST /v1/ack                session,m       200 ok | 404
+//   POST /v1/files              body = raw bytes         200 <file id> | 400 | 403 | 413 | 503
+//        Content-Type: application/octet-stream, Content-Length (required, digits only),
+//        X-Mail-Session, X-Mail-Name; a query string is refused
+//   GET  /v1/files/<id>?session=   200 octet-stream, Content-Length, X-Mail-Name, X-Mail-Sha256 | 403
 // GET parameters come in the query string and a GET has no body; POST parameters come only in an
 // application/x-www-form-urlencoded body (a query string on a POST is refused). Both are strict
 // UTF-8 percent-encoding, decoded with URLSearchParams. A parameter given twice is refused.
 // `fresh` (agent workers spec 5.3) asks for a new agent on the target box: absent is not asking,
 // empty is the box's default project, anything else must be a project name (PROJECT_NAME_RE) and
-// is only a lookup key for the hub; any other value is a 400 before the hub is called. Every
-// response is text/plain; charset=utf-8 and ends in exactly one newline (204 has no body). Bad
+// is only a lookup key for the hub; any other value is a 400 before the hub is called. `files`
+// (attachments design 5.2) is 1 to MAX_FILES_PER_MESSAGE file ids (FILE_ID_RE), comma separated,
+// none repeated; anything else is a 400 before the hub is called. Every response but a download's
+// 200 is text/plain; charset=utf-8 and ends in exactly one newline (204 has no body). Bad
 // input is 400 `bad request: <reason>`, an unknown path or method 404, a body over
 // MAX_REQUEST_BYTES on the wire 413 (its text names the message limit, MAX_BODY_BYTES: that is
 // the number a sender can act on, and no message within it comes near the wire limit even fully
 // percent-encoded), more than `maxOpen` requests in progress or `maxHeld` held ones 503.
 //
+// Files (attachments design 5.2). An upload is dispatched before anything reads a body: it is
+// streamed to the hub (`hub.stageFile`), never buffered, and its two parameters travel as headers
+// because the body is not a form. Content-Length framing only: a Transfer-Encoding is refused, so
+// a body can never run past its declared length. Every header is checked before the hub is called
+// (a header given twice is refused, read from `headersDistinct`: Node joins repeats into one
+// value), a Content-Length over `maxFileBytes` is 413, more than `maxUploads` uploads in progress
+// 503. Every upload refused before its body was read is answered by `refuseUnread` (read it before
+// changing how). No body byte for `uploadIdleMs` ends an upload, so a stalled client holds neither
+// its slot nor its staged reservation; an upload that ends any way but whole leaves nothing on
+// disk (agentMailFiles.js). An upload counts against `maxOpen` like any request and is not held.
+// A download streams the file `hub.fetchFile` granted, every header value checked right before it
+// is written, and calls the grant's `done()` (which logs the fetch) once the socket has confirmed
+// every byte of the file, whether the response then ends with `finish` or with `close` (`finish`
+// alone misses a client that closes at once: see `download`); a client that leaves before the last
+// byte was handed over logs nothing. A file that vanished between the grant and the
+// open is the `file-removed` refusal; one that fails after the headers went out ends the
+// connection, so the client sees a short body.
+//
 // Held requests (/v1/wait, /v1/replies) get an AbortSignal that is aborted when the client's
 // connection closes before the response was written, and only then. close() aborts every held
 // request (the hub answers it: idle for a waiter, status lines for a reply wait), waits for those
-// answers to be written, destroys every remaining connection (keep-alive or half-sent), and
+// answers to be written, destroys every remaining connection (keep-alive or half-sent, an upload
+// or a download in progress), waits for the uploads it cut off to finish cleaning up, and
 // removes the socket file if it is still the one this listener bound.
 
 export const MAX_SOCKET_PATH_BYTES = 107; // sun_path is 108 bytes on Linux, NUL included
@@ -50,6 +77,17 @@ const TIMEOUT_RE = /^\d{1,6}$/; // seconds; the hub clamps the value to its own 
 const NONCES_KEPT = 8;
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const TEXT_TYPE = 'text/plain; charset=utf-8';
+const OCTET_TYPE = 'application/octet-stream';
+const LENGTH_RE = /^\d{1,12}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const MB = 1024 * 1024;
+// An upload's headers that may each be given only once: [as Node lists it, as a refusal names it].
+const SINGLE_HEADERS = [
+  ['content-type', 'Content-Type'],
+  ['content-length', 'Content-Length'],
+  ['x-mail-session', 'X-Mail-Session'],
+  ['x-mail-name', 'X-Mail-Name'],
+];
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -68,14 +106,17 @@ function strictForm(s) {
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
+// A text answer's body: the text with exactly one newline at the end.
+const textBody = (text) => `${String(text).replace(/\n+$/, '')}\n`;
+
 // [pathname, query or null]; the raw request target, never decoded.
 function splitTarget(url) {
   const q = url.indexOf('?');
   return q === -1 ? [url, null] : [url.slice(0, q), url.slice(q + 1)];
 }
 
-// { name, id } for a known method and path, else null. The thread id segment is validated later
-// (a bad id there is a 400, not a 404).
+// { name, id } for a known method and path, else null. The thread or file id segment is validated
+// later (a bad id there is a 400, not a 404).
 function route(method, pathname) {
   const fixed = {
     'GET /v1/ping': 'ping',
@@ -85,9 +126,12 @@ function route(method, pathname) {
     'GET /v1/replies': 'replies',
     'GET /v1/wait': 'wait',
     'POST /v1/ack': 'ack',
+    'POST /v1/files': 'upload',
   };
   const key = `${method} ${pathname}`;
   if (Object.hasOwn(fixed, key)) return { name: fixed[key] };
+  const f = /^\/v1\/files\/([^/]+)$/.exec(pathname);
+  if (f) return method === 'GET' ? { name: 'download', id: f[1] } : null;
   const m = /^\/v1\/threads\/([^/]+)(\/messages)?$/.exec(pathname);
   if (!m) return null;
   if (m[2] && method === 'POST') return { name: 'reply', id: m[1] };
@@ -95,19 +139,39 @@ function route(method, pathname) {
   return null;
 }
 
-export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, maxHeld = 32 }) {
+// Why an upload's request head is refused (a 400), or null. Reads headers only, never the body.
+function uploadProblem(req, query) {
+  for (const [key, shown] of SINGLE_HEADERS) {
+    if ((req.headersDistinct[key]?.length ?? 0) > 1) return `${shown} is given more than once`;
+  }
+  if (req.headers['transfer-encoding'] !== undefined) return 'an upload is sent with a Content-Length, not a Transfer-Encoding';
+  if (query !== null) return 'an upload takes its parameters in headers, not the query string';
+  const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  if (type !== OCTET_TYPE) return `an upload takes an ${OCTET_TYPE} body`;
+  const length = req.headers['content-length'];
+  if (typeof length !== 'string' || !LENGTH_RE.test(length)) return 'Content-Length is required, in digits';
+  const session = req.headers['x-mail-session'];
+  if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) return 'X-Mail-Session is not a valid tmux session name';
+  if (!isFileName(req.headers['x-mail-name'])) return 'X-Mail-Name is not a valid file name';
+  return null;
+}
+
+export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, maxHeld = 32, maxFileBytes = 25 * 1024 * 1024, maxUploads = 2, uploadIdleMs = 60000 }) {
+  // A NaN or missing limit would make `size > maxFileBytes` false for every size.
+  if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes <= 0) throw new Error('createAgentMailListener: maxFileBytes must be a positive whole number');
   let server = null;
   let bound = null; // { dev, ino } of the socket file this listener made
   let closing = false;
   let closed = null;
   let open = 0;
   const held = new Set(); // { ac, ended }
+  const uploading = new Set(); // per upload in progress, a promise settled once its hub call ends
   const nonces = [];
   let lastAt = 0;
 
   function answer(res, status, text, headers = {}) {
     if (res.headersSent || res.destroyed) return;
-    const body = status === 204 ? '' : `${String(text).replace(/\n+$/, '')}\n`;
+    const body = status === 204 ? '' : textBody(text);
     res.writeHead(status, { 'Content-Type': TEXT_TYPE, ...headers });
     res.end(body);
   }
@@ -176,6 +240,149 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
     for (const id of ids) threadIdOf(id);
     return ids;
   }
+  function fileIdOf(id) {
+    if (!FILE_ID_RE.test(id)) throw new BadRequest('not a file id');
+    return id;
+  }
+  // The `files` field of a send or reply: undefined when absent, else 1 to MAX_FILES_PER_MESSAGE
+  // distinct file ids.
+  function fileIdsOf(params) {
+    const raw = one(params, 'files');
+    if (raw === undefined) return undefined;
+    const ids = raw.split(',');
+    if (ids.length > MAX_FILES_PER_MESSAGE || new Set(ids).size !== ids.length || !ids.every((id) => FILE_ID_RE.test(id))) {
+      throw new BadRequest('files is not a list of file ids');
+    }
+    return ids;
+  }
+
+  // The answer to an upload refused before its body was read (400, 403, 413, 503): written at once,
+  // in the shape measured fact M6 measured (Content-Length, `Connection: close`), and the connection
+  // destroyed once that answer has been written (the response's `finish`), never before: `tmx`
+  // must be able to read it. The body is left unread, never drained.
+  // Measured (M6 in docs/superpowers/specs/2026-12-01-agent-mail-attachments-facts.md): curl reads
+  // such an answer, prints it with its status and exits 0, with no send error, both when it talks
+  // straight to this socket and through a real ControlMaster forward (`-O forward -R`), where `tmx`
+  // printed the refusal from its first attempt every time. Pinned by "M6 through the forward" in
+  // test/agentMailForward.integration.test.js. Should that ever stop holding, this function, and
+  // nothing else, changes to drain the body (up to the 100 MB ceiling) before closing.
+  function refuseUnread(req, res, status, text) {
+    if (res.headersSent || res.destroyed) return;
+    const socket = req.socket;
+    res.once('finish', () => socket?.destroy());
+    const body = textBody(text);
+    answer(res, status, body, { 'Content-Length': Buffer.byteLength(body), Connection: 'close' });
+  }
+
+  // POST /v1/files (header: Files). Nothing before `hub.stageFile` awaits, and the hub decides
+  // everything before it reads the stream, so every refusal leaves the body unread.
+  async function upload(req, res, query) {
+    const problem = uploadProblem(req, query);
+    if (problem) return refuseUnread(req, res, 400, `bad request: ${problem}`);
+    const size = Number(req.headers['content-length']);
+    if (size > maxFileBytes) return refuseUnread(req, res, 413, `too large: a file is at most ${maxFileBytes / MB} MB`);
+    if (closing) return refuseUnread(req, res, 503, 'busy: the mail service is shutting down');
+    if (uploading.size >= maxUploads) return refuseUnread(req, res, 503, 'busy: too many files are being uploaded, try again later');
+    const me = { boxId, session: req.headers['x-mail-session'] };
+    let release;
+    const settled = new Promise((resolve) => { release = resolve; });
+    uploading.add(settled);
+    // The socket's own idle timer: no byte read (or written) for uploadIdleMs destroys the request,
+    // which ends the hub's stream and so the upload. Cleared once the hub has answered, so it never
+    // reaches a later request on the same keep-alive connection.
+    req.setTimeout(uploadIdleMs, () => req.destroy());
+    let out;
+    try {
+      out = await hub.stageFile(me, { name: req.headers['x-mail-name'], size }, req);
+    } catch (e) {
+      // Logged and answered as onRequest answers any other failure, and closed: the body may be unread.
+      console.error(`[tmuxifier] agent mail listener: ${e.message}`);
+      return refuseUnread(req, res, 500, 'internal error');
+    } finally {
+      req.socket?.setTimeout(0);
+      uploading.delete(settled);
+      release();
+    }
+    if (out.ok) return answer(res, 200, out.text);
+    return refuseUnread(req, res, 403, out.text);
+  }
+
+  // GET /v1/files/<id> after the grant (header: Files). Throws, so the request is a logged 500,
+  // when a header value fails its rule or the bytes on disk are not the catalogue's; nothing has
+  // been written then.
+  async function download(req, res, fileId, out) {
+    if (!isFileName(out.name)) throw new Error(`file ${fileId}: its name does not pass the file name rule`);
+    if (!Number.isSafeInteger(out.size) || out.size < 0) throw new Error(`file ${fileId}: its size is not a whole number`);
+    if (typeof out.sha256 !== 'string' || !SHA256_RE.test(out.sha256)) throw new Error(`file ${fileId}: its sha256 is not 64 lowercase hex digits`);
+    let fh;
+    try {
+      fh = await fsp.open(out.path, 'r');
+    } catch (e) {
+      // Removed between the grant and the open (for space, or its thread pruned).
+      if (e.code === 'ENOENT') return answer(res, 403, refusalText('file-removed', { reason: 'missing' }));
+      throw e;
+    }
+    try {
+      const st = await fh.stat();
+      if (!st.isFile() || st.size !== out.size) throw new Error(`file ${fileId}: the bytes on disk are not the ${out.size} its catalogue entry names`);
+    } catch (e) {
+      await fh.close();
+      throw e;
+    }
+    if (res.destroyed) {
+      await fh.close();
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': OCTET_TYPE,
+      'Content-Length': out.size,
+      'X-Mail-Name': out.name,
+      'X-Mail-Sha256': out.sha256,
+      'Cache-Control': 'no-store',
+    });
+    // The fetch is recorded (`done()`) once every byte of the file has been handed to the socket,
+    // counted as the socket confirms each write, whichever of the response's `finish` and `close`
+    // comes first. `finish` alone is not enough: a client that reads the whole body and closes at
+    // once can end the response with `close` and no `finish`. Its EOF reaches the server after the
+    // last byte left but before the file's read stream has read its own end, the server ends the
+    // connection, and `res.end()` is never reached (measured with curl: 40 fetches in a row were
+    // recorded 21 to 34 times). A write counts only when its callback reports no error on a socket
+    // not yet destroyed (Node before 26 reports a write cancelled by the destroy as a success), so
+    // a client that leaves before the last byte was handed over, or a read that fails, records
+    // nothing; `recorded` makes it once.
+    const socket = req.socket;
+    const stream = fh.createReadStream(); // closes the file when it ends or is destroyed
+    let confirmed = 0;
+    let recorded = false;
+    const record = () => {
+      if (recorded || confirmed !== out.size) return;
+      recorded = true;
+      try {
+        out.done();
+      } catch (e) {
+        console.error(`[tmuxifier] agent mail listener: logging the fetch of ${fileId} failed: ${e.message}`);
+      }
+    };
+    stream.on('data', (chunk) => {
+      const n = chunk.length;
+      const more = res.write(chunk, (e) => {
+        if (e || socket.destroyed) return;
+        confirmed += n;
+        record();
+      });
+      if (!more) stream.pause();
+    });
+    res.on('drain', () => stream.resume());
+    stream.once('end', () => res.end());
+    res.once('finish', record); // an empty file has no write to confirm
+    // A client that leaves stops the read; a read error after the headers destroys the response,
+    // and with it the connection, so the client sees a short body.
+    res.once('close', () => stream.destroy());
+    stream.once('error', (e) => {
+      console.error(`[tmuxifier] agent mail listener: sending ${fileId} failed: ${e.message}`);
+      res.destroy();
+    });
+  }
 
   // Runs a held hub call: the signal aborts only when the client goes before the answer.
   async function holdFor(res, run) {
@@ -202,9 +409,11 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
     const [pathname, query] = splitTarget(req.url ?? '');
     const r = route(req.method, pathname);
     if (!r) return answer(res, 404, 'not found');
+    if (r.name === 'upload') return upload(req, res, query); // before paramsOf: it never buffers
     const params = await paramsOf(req, query);
     if (closing) return answer(res, 503, 'busy: the mail service is shutting down', { Connection: 'close' });
-    const id = r.id === undefined ? undefined : threadIdOf(r.id);
+    let id;
+    if (r.id !== undefined) id = r.name === 'download' ? fileIdOf(r.id) : threadIdOf(r.id);
     const caller = () => ({ boxId, session: sessionOf(params) });
     const text = (out) => answer(res, out.ok ? 200 : 403, out.text);
     switch (r.name) {
@@ -222,11 +431,18 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
         const me = caller();
         const fresh = one(params, 'fresh');
         if (fresh !== undefined && fresh !== '' && !PROJECT_NAME_RE.test(fresh)) throw new BadRequest('fresh is not a project name');
-        return text(await hub.send(me, one(params, 'to') ?? '', one(params, 'body') ?? '', { fresh }));
+        const files = fileIdsOf(params);
+        return text(await hub.send(me, one(params, 'to') ?? '', one(params, 'body') ?? '', { fresh, files }));
       }
       case 'reply': {
         const me = caller();
-        return text(await hub.reply(me, id, one(params, 'body') ?? ''));
+        const files = fileIdsOf(params);
+        return text(await hub.reply(me, id, one(params, 'body') ?? '', { files }));
+      }
+      case 'download': {
+        const me = caller();
+        const out = await hub.fetchFile(me, id);
+        return out.ok ? download(req, res, id, out) : text(out);
       }
       case 'read': return text(await hub.read(caller(), id));
       case 'inbox': return text(await hub.inbox(caller()));
@@ -311,6 +527,8 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
       for (const e of ending) e.ac.abort();
       await Promise.all(ending.map((e) => e.ended));
       server.closeAllConnections();
+      // A cut-off upload's stream has failed; this waits for the hub to clean up after it.
+      await Promise.all([...uploading]);
       await done;
       try {
         const st = fs.lstatSync(socketPath);

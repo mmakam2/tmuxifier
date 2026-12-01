@@ -1,4 +1,5 @@
 import { test, expect, afterEach } from 'vitest';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,8 +44,10 @@ const until = async (fn, ms) => {
 // `other`: an ssh name, OTHER_HOST, that reaches the same sshd over a connection of its own: a
 // different HostName (`localhost`, IPv4 only, for the fixture's 127.0.0.1), so a different
 // ControlPath (%C) and a second ControlMaster. It stands for the machine a box is re-addressed to.
+// `fileMax`: the hub's per-file limit (the mail harness's own is 1 MiB), with a files object made
+// for it; the listener's is the forward option `maxFileBytes`.
 const OTHER_HOST = 'tmuxifierlocal-other';
-async function harness(forwardOptions = {}, { second = false, other = false } = {}) {
+async function harness(forwardOptions = {}, { second = false, other = false, fileMax = null } = {}) {
   const lb = await setupLocalBox();
   const hostOpts = fs.readFileSync(lb.sshConfigFile, 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('Host '));
   if (second) fs.appendFileSync(lb.sshConfigFile, `\nHost tmuxifierlocal-b\n${hostOpts.join('\n')}\n`);
@@ -89,6 +92,12 @@ async function harness(forwardOptions = {}, { second = false, other = false } = 
     {},
     { boxes: allBoxes, policies: second ? { b1: { send: true, receive: true }, b2: { send: true, receive: true } } : { b1: { send: true, receive: true } } },
   );
+  if (fileMax !== null) {
+    h.maxFile = fileMax;
+    h.files = h.makeFiles();
+    await h.files.init();
+    h.hub = h.makeHub();
+  }
   const ids = second ? ['b1', 'b2'] : ['b1'];
   for (const id of ids) delete h.marks[id];
   const checker = createStatusChecker({ run: (argv) => run(argv), ...sshOpts });
@@ -130,10 +139,12 @@ async function harness(forwardOptions = {}, { second = false, other = false } = 
     return { code: Number(fs.readFileSync(`${base}.code`, 'utf8')), stdout: fs.readFileSync(`${base}.out`, 'utf8'), stderr: fs.readFileSync(`${base}.err`, 'utf8') };
   };
 
-  // tmx on the box, inside session `s`. Short sleeps and curl times keep the retries quick.
-  const tmx = (s, args, { timeout = 30000, input } = {}) => {
+  // tmx on the box, inside session `s`. Short sleeps and curl times keep the retries quick;
+  // `maxTime: null` leaves curl's times as tmx sets them (300 s for an upload or a fetch).
+  const tmx = (s, args, { timeout = 30000, input, maxTime = 5 } = {}) => {
     if (args[0] === 'hook-wait' || args[0] === 'hook-ack') return inPane(s, args, { timeout, input });
-    const cmd = `TMUX=${shSingleQuote(tmuxEnv)} TMUX_PANE=${shSingleQuote(panes[s])} TMUXIFIER_MAIL_TEST_SLEEP=0.2 TMUXIFIER_MAIL_TEST_MAX_TIME=5 `
+    const cmd = `TMUX=${shSingleQuote(tmuxEnv)} TMUX_PANE=${shSingleQuote(panes[s])} TMUXIFIER_MAIL_TEST_SLEEP=0.2 `
+      + `${maxTime === null ? '' : `TMUXIFIER_MAIL_TEST_MAX_TIME=${maxTime} `}`
       + `sh "$HOME/.tmuxifier-mail/tmx" ${args.map(shSingleQuote).join(' ')}`;
     const argv = buildProbeArgv(lb.box, cmd, sshOpts);
     return input === undefined ? run(argv, { timeout }) : sshRunStdin(argv, input, { env: lb.env, timeout });
@@ -177,6 +188,7 @@ test('end to end: a box-side hook-wait for session b exits 2 with the tagged tex
   const { h, fwd, sync, tmx } = await harness();
   await sync();
   const waiting = tmx('b', ['hook-wait'], { timeout: 45000 });
+  waiting.catch(() => {}); // awaited below; a failed assertion before that must not leave it unhandled
   // The waiter's held request came through the forward: the backend sees b listening.
   expect(await until(() => fwd.status('b1').listening === 1, 10000)).toBe(true);
 
@@ -264,6 +276,7 @@ test('listener closed and reopened (a Tmuxifier restart): a waiting hook-wait st
   await sync();
   const pid = await masterPid();
   const waiting = tmx('b', ['hook-wait'], { timeout: 60000 });
+  waiting.catch(() => {}); // awaited below; a failed assertion before that must not leave it unhandled
   expect(await until(() => fwd.status('b1').listening === 1, 10000)).toBe(true);
 
   // The backend stops: its listener goes, the forward and the master stay.
@@ -439,4 +452,116 @@ test('a re-addressed box: a request held through the old connection ends at the 
   const viaNew = await tmx('a', ['send', './b', 'through the new connection']);
   expect(viaNew.code).toBe(0);
   expect(h.store.thread(/Thread (t-[a-z2-9]{8})\./.exec(viaNew.stdout)[1]).starter).toEqual({ boxId: 'b1', session: 'a' });
+}, 120000);
+
+// Attached files through the forward (attachments design 9, M4 and M6; the facts file records the
+// runs). The bench has one machine, and only one box record of it can hold the box-side socket at
+// a time (see `second` and `other` above), so the receiving side is the other session of the same
+// box: two sessions of one box may message each other.
+const MiB = 1024 * 1024;
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+// The box's curl, as tmx finds it on PATH (the fixture's bin comes first, for ssh commands and
+// for the panes of the fixture's tmux alike): a wrapper that runs the real curl and, for an upload
+// (`.../v1/files`) or a wait (`.../v1/wait`), logs `start <path>` before it and `exit <path>
+// <status>` after it. So a retried upload, a send error, or a wait that ended and was asked again
+// shows in the log. Returns a reader of the log's lines.
+function logBoxCurl(lb) {
+  const realCurl = ['/usr/local/bin', '/usr/bin', '/bin'].map((d) => path.join(d, 'curl')).find((p) => fs.existsSync(p));
+  expect(realCurl, 'no curl on the box\'s PATH').toBeTruthy();
+  const log = path.join(lb.home, 'curl.log');
+  fs.writeFileSync(path.join(lb.home, 'bin', 'curl'), [
+    '#!/bin/sh',
+    'for last do :; done',
+    'case $last in */v1/files) p=/v1/files ;; */v1/wait) p=/v1/wait ;; *) p= ;; esac',
+    `[ -z "$p" ] || echo "start $p" >> ${shSingleQuote(log)}`,
+    `${shSingleQuote(realCurl)} "$@"`,
+    'rc=$?',
+    `[ -z "$p" ] || echo "exit $p $rc" >> ${shSingleQuote(log)}`,
+    'exit "$rc"',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+}
+
+test('M4: a 25 MB file goes up through the forward while one held wait of the box stays open, that wait is answered with it, and the other session fetches it intact', async () => {
+  const { lb, h, fwd, sync, tmx } = await harness({ maxFileBytes: 25 * MiB }, { fileMax: 25 * MiB });
+  await sync();
+  const curlLog = logBoxCurl(lb);
+  // b's agent is working, so mail for it queues while its waiter's request is held.
+  h.marks.b1 = { a: mark('ready'), b: mark('working') };
+  const waiting = tmx('b', ['hook-wait'], { timeout: 110000 });
+  waiting.catch(() => {}); // awaited below; a failed assertion before that must not leave it unhandled
+  expect(await until(() => fwd.status('b1').listening === 1, 10000)).toBe(true);
+  expect(curlLog()).toEqual(['start /v1/wait']);
+
+  // 25 MB of random bytes (exactly the limit), in the fixture home.
+  const file = path.join(lb.home, 'orders-export.bin');
+  const bytes = crypto.randomBytes(25 * MiB);
+  fs.writeFileSync(file, bytes);
+  const digest = sha256(bytes);
+
+  // The real tmx, with curl's own times: the upload, then the send naming the file.
+  const sent = await tmx('a', ['send', '--attach', file, './b', 'the orders export is attached'], { timeout: 100000, maxTime: null });
+  expect(sent.stderr).toBe('');
+  expect(sent.code).toBe(0);
+  const threadId = /Thread (t-[a-z2-9]{8})\./.exec(sent.stdout)?.[1];
+  const fileId = /^attached (f-[a-z2-9]{8}) {2}orders-export\.bin {2}25 MB$/m.exec(sent.stdout)?.[1];
+  expect(threadId).toBeTruthy();
+  expect(fileId, sent.stdout).toBeTruthy();
+  expect(sha256(fs.readFileSync(h.files.pathOf(fileId))), 'the bytes on the host are not the file sent').toBe(digest);
+  // Queued for b, whose request is still held through the same master: the listener counts it,
+  // and it is still the one request the waiter made before the upload (the waiter asks again
+  // within 0.2 s here, so the count alone could not tell a dropped and re-made wait from it).
+  expect(h.store.thread(threadId).messages.map((m) => m.state)).toEqual(['queued']);
+  expect(fwd.status('b1').listening).toBe(1);
+  expect(curlLog()).toEqual(['start /v1/wait', 'start /v1/files', 'exit /v1/files 0']);
+
+  // b's agent finishes its turn: the held wait is handed the message, which lists the file.
+  h.marks.b1 = { a: mark('ready'), b: mark('ready') };
+  h.hub.boxChanged('b1');
+  const woke = await waiting;
+  expect(woke.code).toBe(2);
+  expect(woke.stdout).toBe('');
+  expect(woke.stderr).toMatch(/^\[tmuxifier-mail m-[a-z2-9]{8}\]/);
+  expect(woke.stderr).toContain('the orders export is attached');
+  expect(woke.stderr).toContain('Files with this message (fetch one with "tmx fetch <id>"):');
+  expect(woke.stderr).toContain(`\n  ${fileId}  orders-export.bin  25 MB  `);
+  expect(h.store.thread(threadId).messages.map((m) => m.state)).toEqual(['handed']);
+  // The wake was the answer to that first request: no other wait was ever made.
+  expect(curlLog()).toEqual(['start /v1/wait', 'start /v1/files', 'exit /v1/files 0', 'exit /v1/wait 0']);
+
+  // The receiving session fetches it through the same forward.
+  const fetched = await tmx('b', ['fetch', fileId], { timeout: 100000, maxTime: null });
+  expect(fetched.stderr).toBe('');
+  expect(fetched.code).toBe(0);
+  const dest = path.join(lb.home, '.tmuxifier-mail', 'files', fileId, 'orders-export.bin');
+  expect(fetched.stdout).toBe(`${dest}\n`);
+  expect(sha256(fs.readFileSync(dest)), 'the fetched file is not the file sent').toBe(digest);
+  expect(fs.statSync(dest).mode & 0o777).toBe(0o600);
+  // The listener saw every byte confirmed, so the fetch was recorded, once, for b.
+  expect(h.store.findFile(fileId).file.fetches).toEqual([{ boxId: 'b1', session: 'b', at: expect.any(Number) }]);
+}, 120000);
+
+// The outcome below is a race by nature: the listener answers and closes while curl is still
+// sending, and curl must read the answer before the close reaches it as a send error. A failure
+// here on a loaded machine is the signal for the listener's fallback (drain the body before
+// closing, attachments design 9, M6), not a reason to loosen these assertions.
+test('M6 through the forward: a file over the listener\'s limit is refused before its body is read, and tmx prints that answer from its first attempt', async () => {
+  const { lb, h, sync, tmx } = await harness({ maxFileBytes: 1 * MiB });
+  await sync();
+  const curlLog = logBoxCurl(lb);
+
+  // 25 MB against a 1 MB limit, as M6 measured with curl straight on a socket.
+  const file = path.join(lb.home, 'orders-export.bin');
+  fs.writeFileSync(file, crypto.randomBytes(25 * MiB));
+  // Any curl that hung instead of reading the answer ends in 30 s (exit 28 in the log).
+  const sent = await tmx('a', ['send', '--attach', file, './b', 'the orders export is attached'], { timeout: 60000, maxTime: 30 });
+  expect(sent).toEqual({ code: 1, stdout: '', stderr: `tmx: nothing was sent; ${file}: too large: a file is at most 1 MB\n` });
+  // One upload, and curl read the answer: exit 0, no send error, no second attempt.
+  expect(curlLog()).toEqual(['start /v1/files', 'exit /v1/files 0']);
+  // Nothing was staged or sent.
+  expect(h.store.threads()).toEqual([]);
+  expect(h.files.stagedBytes()).toBe(0);
+  expect(fs.readdirSync(path.join(h.dir, 'agent-mail', 'files'))).toEqual([]);
 }, 120000);

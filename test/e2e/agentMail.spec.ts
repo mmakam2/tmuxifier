@@ -1,8 +1,9 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { markerDir, now, onBox, writePaneMarker } from './agentPaneBox';
 
 // Agent messaging end to end (design 6.4, 6.5, 6.11): the Edit Box modal's policy section, the
@@ -157,6 +158,53 @@ function sendFromBox(session: string, to: string, body: string): { code: number;
   }
   const cut = out.lastIndexOf('\n');
   return { code: Number(out.slice(cut + 1).trim()), text: out.slice(0, cut).replace(/\n$/, '') };
+}
+
+// tmx itself, the asset this checkout ships, run on the box the way an agent runs it. It is put at
+// a path of this file's own in the fixture home, not setup's ~/.local/bin/tmx: whether a setup
+// spec ran first decides whether that one exists (and setup refuses to replace a tmx that is not
+// its own link). TMUXIFIER_MAIL_PANE names the calling pane, which needs no $TMUX (design 6.9).
+const TMX_ASSET = fileURLToPath(new URL('../../src/server/assets/tmuxifier-mail.sh', import.meta.url));
+const tmxDir = () => path.join(process.env.E2E_BOX_HOME!, 'e2e-tmx');
+
+function installTmx(): string {
+  fs.mkdirSync(tmxDir(), { recursive: true, mode: 0o700 });
+  const file = path.join(tmxDir(), 'tmx');
+  fs.copyFileSync(TMX_ASSET, file);
+  fs.chmodSync(file, 0o700);
+  return file;
+}
+
+// Runs `tmx <args>` on the box as the agent in `pane`. Every argument is single-quoted into the
+// box's login shell. Returns the exit status and both streams; never throws for a non-zero exit.
+function tmxOnBox(tmx: string, pane: string, args: string[]): { status: number; out: string; err: string } {
+  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  const cmd = `TMUXIFIER_MAIL_PANE=${q(pane)} ${q(tmx)} ${args.map(q).join(' ')}`;
+  try {
+    const out = execFileSync('ssh', ['-F', cfg, host, cmd], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return { status: 0, out, err: '' };
+  } catch (e) {
+    const x = e as { status?: number | null; signal?: string | null; stdout?: string; stderr?: string };
+    if (typeof x.status !== 'number') throw new Error(`ssh to the box failed (${x.signal ?? 'no status'})\nstderr: ${x.stderr ?? ''}`);
+    return { status: x.status, out: x.stdout ?? '', err: x.stderr ?? '' };
+  }
+}
+
+// POST /v1/files through the box-side socket with the name as given: the listener's own answer to
+// a name tmx would already have refused. Returns the HTTP code.
+function uploadFromBox(session: string, name: string, file: string): number {
+  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  const cmd = `curl -s -m 10 -o /dev/null -w '%{http_code}' --unix-socket "$HOME/.tmuxifier-mail/sock" `
+    + `-H 'Content-Type: application/octet-stream' -H ${q(`X-Mail-Session: ${session}`)} -H ${q(`X-Mail-Name: ${name}`)} `
+    + `--data-binary @- http://mail/v1/files < ${q(file)}`;
+  return Number(execFileSync('ssh', ['-F', cfg, host, cmd], { encoding: 'utf8', timeout: 20000 }).trim());
+}
+
+interface FileListEntry { id: string; name: string; threadId: string; fetchCount: number }
+async function filesApi(page: Page): Promise<FileListEntry[]> {
+  const res = await page.request.get('/api/mail/files');
+  expect(res.status(), await res.text()).toBe(200);
+  return (await res.json()).files;
 }
 
 // Until the server has sampled `id` on `n` more status sweeps (2 s apart in e2e).
@@ -457,4 +505,285 @@ test('two box entries on one machine: the second reads that it shares a connecti
     stopAgent(boxSession);
     await resetMail(page, ids);
   }
+});
+
+// Attached files (attachments design 5.7): a file an agent attaches with tmx is listed under the
+// Files tab and under its message in the thread view, and downloads with the bytes that were sent.
+// Names are box output: one tmx and the listener both refuse never reaches the page, and one with
+// a space is shown as it is, as text.
+test('a file attached through tmx shows under Files and in its thread, and downloads byte for byte', async ({ page }) => {
+  test.setTimeout(150000);
+  await login(page);
+  const ids = await boxIds(page);
+  // Any dialog would be markup from a file name running as script.
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => { dialogs.push(d.message()); void d.dismiss(); });
+  // The files sit in a plain folder of the fixture home (no hidden folder in their real path).
+  const dir = fs.mkdtempSync(path.join(process.env.E2E_BOX_HOME!, 'mailfiles-'));
+  const threads: string[] = [];
+  try {
+    await resetMail(page, ids);
+    const tmx = installTmx();
+    const pane = startAgent('mailA', 'ready', 'stop');
+    const peerPane = startAgent(boxSession, 'working', 'prompt', true);
+    await waitMarks(page, ids.localhost, { mailA: 'ready', [boxSession]: 'working' });
+    await putMail(page, ids.localhost, { send: true, sendTo: [], receive: true, receiveFrom: [] });
+    await waitMailState(page, ids.localhost, 'up');
+
+    // One small text file, unique to this run, on the thread's first message.
+    const bytes = Buffer.from(`migration notes ${randomBytes(6).toString('hex')}\nstep 1: back up\nstep 2: migrate\n`);
+    fs.writeFileSync(path.join(dir, 'notes.txt'), bytes);
+    const sent = tmxOnBox(tmx, pane, ['send', '--attach', path.join(dir, 'notes.txt'), 'localhost', 'the notes are attached']);
+    expect(sent.status, sent.err).toBe(0);
+    const threadId = /Thread (t-[a-z2-9]{8})\./.exec(sent.out)?.[1] ?? '';
+    expect(threadId, sent.out).toMatch(/^t-/);
+    threads.push(threadId);
+    const fileId = /^attached (f-[a-z2-9]{8}) {2}notes\.txt {2}/m.exec(sent.out)?.[1] ?? '';
+    expect(fileId, sent.out).toMatch(/^f-/);
+
+    await page.locator('#messages').click();
+    const panel = page.locator('#messages-panel');
+    await expect(panel).toHaveClass(/\bopen\b/);
+    // Threads, Files, Refused, in that order.
+    await expect(panel.locator('.messages-tabs [data-tab]')).toHaveText(['Threads', 'Files', 'Refused']);
+    await panel.locator('#messages-tab-files').click();
+    await expect(panel.locator('#messages-tab-files')).toHaveAttribute('aria-selected', 'true');
+    // A small file reads in its own unit, never as `0.0 GB`.
+    await expect(panel.locator('.mail-files-usage .fleet-seam-count')).toHaveText(/^[1-9]\d*(\.\d)? (B|KB|MB) of 5 GB$/, { timeout: 10000 });
+
+    // One row: name, size, type, route, thread, status, and the download key.
+    const row = panel.locator('li.mail-file', { has: page.locator(`button.mail-file-open[data-id="${fileId}"]`) });
+    await expect(row).toHaveCount(1, { timeout: 10000 });
+    await expect(panel.locator(`button.mail-file-open[data-thread="${threadId}"]`)).toHaveCount(1);
+    await expect(row.locator('.mail-file-name')).toHaveText('notes.txt');
+    await expect(row.locator('.mail-file-size')).toHaveText(`${bytes.length} B`);
+    await expect(row.locator('.mail-file-type')).toHaveText('text');
+    await expect(row.locator('.mail-file-route')).toHaveText(`localhost/mailA → localhost/${boxSession}`);
+    await expect(row.locator('.mail-file-thread')).toHaveText(threadId);
+    await expect(row.locator('.mail-file-status')).toHaveText('not fetched');
+    await expect(row.locator('a.mail-file-get')).toHaveAttribute('href', `/api/mail/files/${fileId}`);
+
+    // The row opens its thread, with the file under the message's text; Back returns to Files.
+    await row.locator('button.mail-file-open').click();
+    const view = panel.locator(`.mail-thread[data-id="${threadId}"]`);
+    await expect(view).toBeVisible();
+    await expect(panel.locator('#messages-tab-files')).toHaveAttribute('aria-selected', 'true');
+    await expect(view.locator('li.mail-msg')).toHaveCount(1);
+    await expect(view.locator('pre.mail-msg-body')).toHaveText('the notes are attached');
+    const item = view.locator(`li.mail-msg li.mail-msg-file[data-id="${fileId}"]`);
+    await expect(item).toHaveCount(1, { timeout: 10000 });
+    await expect(item.locator('.mail-file-name')).toHaveText('notes.txt');
+    await expect(item.locator('.mail-file-type')).toHaveText('text');
+    await expect(item.locator('.mail-file-status')).toHaveText('not fetched');
+    await expect(item.locator('.mail-file-sha-value')).toHaveText(createHash('sha256').update(bytes).digest('hex'));
+
+    // The download key saves the bytes that were sent, under the file's name.
+    const [download] = await Promise.all([page.waitForEvent('download'), item.locator('a.mail-file-get').click()]);
+    expect(download.suggestedFilename()).toBe('notes.txt');
+    expect(fs.readFileSync(await download.path())).toEqual(bytes);
+    await expect(view).toBeVisible(); // a download, not a navigation away from the app
+    // The operator's download is not an agent's fetch.
+    expect((await filesApi(page)).find((f) => f.id === fileId)?.fetchCount).toBe(0);
+    await expect(item.locator('li.mail-file-fetch')).toHaveCount(0);
+
+    // The peer fetches it with the real tmx: the thread view says who took it and when.
+    const fetched = tmxOnBox(tmx, peerPane, ['fetch', fileId]);
+    expect(fetched.status, fetched.err).toBe(0);
+    expect(fs.readFileSync(fetched.out.trim())).toEqual(bytes); // the box is this host
+    const by = `fetched by localhost/${boxSession} `;
+    await expect(item.locator('li.mail-file-fetch')).toHaveCount(1, { timeout: 10000 }); // the 5 s poll repaints it
+    const line = await item.locator('li.mail-file-fetch').evaluate((n) => n.textContent ?? '');
+    expect(line.startsWith(by), line).toBe(true);
+    expect(line.slice(by.length)).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+    await expect(item.locator('.mail-file-status')).toHaveText(`fetched ${line.slice(by.length)}`);
+
+    await expect(view.locator('button.mail-back')).toHaveText('← Files');
+    await view.locator('button.mail-back').click();
+    await expect(row).toBeVisible();
+    await expect(row.locator('button.mail-file-open')).toBeFocused();
+
+    // A name that is markup cannot be attached: tmx refuses it before any request, and the
+    // listener refuses it too, so no such file exists anywhere the page could show.
+    const hostile = '<img src=x onerror=alert(1)>.txt';
+    fs.writeFileSync(path.join(dir, hostile), 'x\n');
+    const refused = tmxOnBox(tmx, pane, ['send', '--attach', path.join(dir, hostile), 'localhost', 'hostile name']);
+    expect(refused.status, refused.out).toBe(2);
+    expect(refused.err).toContain('a file name is letters, digits, space, . _ - ');
+    expect(uploadFromBox('mailA', hostile, path.join(dir, hostile))).toBe(400);
+    expect((await filesApi(page)).some((f) => f.name === hostile)).toBe(false);
+
+    // A name with a space is shown as it is, as text, in the list and in its thread.
+    fs.writeFileSync(path.join(dir, 'a b.txt'), 'spaced\n');
+    const spaced = tmxOnBox(tmx, pane, ['send', '--attach', path.join(dir, 'a b.txt'), 'localhost', 'a spaced name']);
+    expect(spaced.status, spaced.err).toBe(0);
+    const spacedThread = /Thread (t-[a-z2-9]{8})\./.exec(spaced.out)?.[1] ?? '';
+    threads.push(spacedThread);
+    const spacedId = /^attached (f-[a-z2-9]{8}) {2}a b\.txt {2}/m.exec(spaced.out)?.[1] ?? '';
+    expect(spacedId, spaced.out).toMatch(/^f-/);
+    const spacedRow = panel.locator('li.mail-file', { has: page.locator(`button.mail-file-open[data-id="${spacedId}"]`) });
+    await expect(spacedRow).toHaveCount(1, { timeout: 10000 }); // the 5 s poll brings it in
+    const name = spacedRow.locator('.mail-file-name');
+    await expect(name).toHaveText('a b.txt');
+    expect(await name.evaluate((n) => n.innerHTML)).toBe('a b.txt');
+    await expect(spacedRow.locator('a.mail-file-get')).toHaveAttribute('aria-label', 'Download a b.txt');
+    await spacedRow.locator('button.mail-file-open').click();
+    await expect(panel.locator(`.mail-thread[data-id="${spacedThread}"] li.mail-msg-file[data-id="${spacedId}"] .mail-file-name`))
+      .toHaveText('a b.txt', { timeout: 10000 });
+    expect(dialogs).toEqual([]);
+  } finally {
+    for (const t of threads) if (t) await page.request.post(`/api/mail/threads/${t}/close`).catch(() => {});
+    stopAgent('mailA');
+    stopAgent(boxSession);
+    await resetMail(page, ids);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmxDir(), { recursive: true, force: true });
+    fs.rmSync(path.join(process.env.E2E_BOX_HOME!, '.tmuxifier-mail', 'files'), { recursive: true, force: true });
+  }
+});
+
+// Everything about a file reaches the page as text. tmx and the listener refuse a name like this
+// one, so the server never sends it; the answers are rewritten in flight to prove the drawer would
+// show it as the literal string anyway: a file's name, type and removal reason, and the session
+// in a fetch line.
+test('a file\'s metadata and a fetch\'s session are shown as text, never as markup', async ({ page }) => {
+  await login(page);
+  const ids = await boxIds(page);
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => { dialogs.push(d.message()); void d.dismiss(); });
+  const H = '<img src=x onerror=alert(1)>';
+  const at = Date.now() - 60000;
+  const threadId = 't-abcdefgh';
+  const local = { boxId: ids.localhost, session: boxSession };
+  const removedFile = { id: 'f-abcdefgh', name: H, size: 2048, type: H, sha256: 'a'.repeat(64), removed: H };
+  const heldFile = { id: 'f-bcdefghj', name: H, size: 10, type: 'text', sha256: 'b'.repeat(64) };
+  const entry = (f: object, over: object) => ({ ...f, threadId, messageId: 'm-abcdefgh', at, from: local, to: local, state: 'delivered', ...over });
+  await page.route('**/api/mail/files', (route) => route.fulfill({ json: { used: 0, limit: 5 * 1024 ** 3, files: [
+    entry(removedFile, { fetchCount: 1, lastFetchAt: at }),
+    entry({ ...heldFile, removed: null }, { fetchCount: 0, lastFetchAt: null }),
+  ] } }));
+  await page.route(`**/api/mail/threads/${threadId}`, (route) => route.fulfill({ json: { thread: {
+    v: 1, id: threadId, starter: local, peer: local, state: 'open', createdAt: at, activeAt: at, dropped: 0,
+    messages: [{ id: 'm-abcdefgh', kind: 'task', from: 'starter', body: 'two files', at, state: 'delivered', files: [
+      { ...removedFile, fetches: [{ boxId: ids.localhost, session: H, at }], fetchCount: 1 },
+      { ...heldFile, fetches: [], fetchCount: 0 },
+    ] }],
+  } } }));
+  // The literal string, as the element's whole text, with no element made from it.
+  const literal = async (loc: Locator, want: string) => {
+    expect(await loc.evaluate((n) => ({ text: n.textContent, kids: n.children.length }))).toEqual({ text: want, kids: 0 });
+  };
+
+  await page.locator('#messages').click();
+  const panel = page.locator('#messages-panel');
+  await panel.locator('#messages-tab-files').click();
+  const rows = panel.locator('li.mail-file');
+  await expect(rows).toHaveCount(2, { timeout: 10000 });
+  await literal(rows.nth(0).locator('.mail-file-name'), H);
+  await literal(rows.nth(0).locator('.mail-file-type'), H);
+  await literal(rows.nth(0).locator('.mail-file-status'), `removed: ${H}`);
+  await expect(rows.nth(0).locator('a.mail-file-get')).toHaveCount(0); // removed: no download
+  await literal(rows.nth(1).locator('.mail-file-name'), H);
+  await expect(rows.nth(1).locator('a.mail-file-get')).toHaveAttribute('aria-label', `Download ${H}`);
+  await expect(panel.locator('.messages-content img')).toHaveCount(0);
+
+  await rows.nth(0).locator('button.mail-file-open').click();
+  const plate = panel.locator(`.mail-thread[data-id="${threadId}"] li.mail-msg-file[data-id="f-abcdefgh"]`);
+  await expect(plate).toBeVisible({ timeout: 10000 });
+  await literal(plate.locator('.mail-file-name'), H);
+  await literal(plate.locator('.mail-file-type'), H);
+  await literal(plate.locator('.mail-file-status'), `removed: ${H}`);
+  const fetchLine = await plate.locator('li.mail-file-fetch').evaluate((n) => ({ text: n.textContent ?? '', kids: n.children.length }));
+  expect(fetchLine.kids).toBe(0);
+  expect(fetchLine.text.startsWith(`fetched by localhost/${H} `), fetchLine.text).toBe(true);
+  await expect(panel.locator('.messages-content img')).toHaveCount(0);
+  expect(dialogs).toEqual([]);
+});
+
+// A phone (390 px): a Files row is the open-thread button and, beside it, the download key, drawn
+// 26 px with a 40 px hit area. The hit area must stay out of the button: a tap on the button's own
+// right edge opens the thread, never downloads. The list and the thread are served by page.route,
+// so no box is involved; the file itself is not (the real server answers its link), and any
+// download the tap set off, whatever it brought back, would be recorded.
+test.describe('at phone width', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('a tap just left of a Files row\'s download key opens the thread, and the key keeps a 40 px hit area', async ({ page }) => {
+    await page.goto('/');
+    await page.fill('#pw', 'e2e');
+    await page.click('button:has-text("Unlock")');
+    await expect(page.locator('#phone-menu')).toBeVisible({ timeout: 10000 });
+    const ids = await boxIds(page);
+    const at = Date.now() - 60000;
+    const threadId = 't-abcdefgh';
+    const fileId = 'f-bcdefghj';
+    const local = { boxId: ids.localhost, session: boxSession };
+    const held = { id: fileId, name: 'migrate.sh', size: 3072, type: 'text', sha256: 'b'.repeat(64) };
+    await page.route('**/api/mail/files', (route) => route.fulfill({ json: { used: 3072, limit: 5 * 1024 ** 3, files: [
+      { ...held, threadId, messageId: 'm-abcdefgh', at, from: local, to: local, state: 'delivered', removed: null, fetchCount: 0, lastFetchAt: null },
+    ] } }));
+    await page.route(`**/api/mail/threads/${threadId}`, (route) => route.fulfill({ json: { thread: {
+      v: 1, id: threadId, starter: local, peer: local, state: 'open', createdAt: at, activeAt: at, dropped: 0,
+      messages: [{ id: 'm-abcdefgh', kind: 'task', from: 'starter', body: 'the script', at, state: 'delivered', files: [{ ...held, fetches: [], fetchCount: 0 }] }],
+    } } }));
+    const downloads: string[] = [];
+    page.on('download', (d) => downloads.push(d.suggestedFilename()));
+
+    // The Messages key lives in the drawer on a phone; it closes the drawer and opens the panel.
+    const layout = page.locator('.layout');
+    if (!(await layout.evaluate((el) => el.classList.contains('drawer-open')))) await page.click('#phone-menu');
+    await expect(layout).toHaveClass(/drawer-open/);
+    await page.locator('#messages').click();
+    const panel = page.locator('#messages-panel');
+    await expect(panel).toHaveClass(/\bopen\b/);
+    await panel.locator('#messages-tab-files').click();
+    await expect(panel.locator('.mail-files-usage .fleet-seam-count')).toHaveText('3 KB of 5 GB');
+    const row = panel.locator('li.mail-file');
+    await expect(row).toHaveCount(1, { timeout: 10000 });
+    const open = row.locator('button.mail-file-open');
+    const key = row.locator('a.mail-file-get');
+    await expect(key).toBeVisible();
+
+    // What a finger lands on, scanned pixel by pixel across the key's middle, both ways.
+    const g = await row.evaluate((li) => {
+      const a = li.querySelector('a.mail-file-get')!.getBoundingClientRect();
+      const b = li.querySelector('button.mail-file-open')!.getBoundingClientRect();
+      const cx = a.left + a.width / 2;
+      const cy = a.top + a.height / 2;
+      const what = (x: number, y: number) => {
+        const el = document.elementFromPoint(x, y);
+        return el?.closest('a.mail-file-get') ? 'key' : el?.closest('button.mail-file-open') ? 'open' : 'other';
+      };
+      const across: number[] = [];
+      const down: number[] = [];
+      for (let d = -30; d <= 30; d += 1) {
+        if (what(cx + d, cy) === 'key') across.push(d);
+        if (what(cx, cy + d) === 'key') down.push(d);
+      }
+      return {
+        drawn: [a.width, a.height], cx, cy, openRight: b.right,
+        across: across.length, down: down.length, hitLeft: cx + Math.min(...across),
+        edge: what(b.right - 1, cy), // the button's last whole pixel (hit tests round a fraction)
+      };
+    });
+    expect(g.drawn).toEqual([26, 26]); // the drawn key keeps its size
+    expect(g.across).toBeGreaterThanOrEqual(40);
+    expect(g.down).toBeGreaterThanOrEqual(40);
+    expect(g.hitLeft).toBeGreaterThanOrEqual(g.openRight); // the hit area starts where the button ends
+    expect(g.edge).toBe('open');
+
+    // A tap just left of the key's hit area, on the button's own edge, opens the thread.
+    await page.touchscreen.tap(g.openRight - 1, g.cy);
+    const view = panel.locator(`.mail-thread[data-id="${threadId}"]`);
+    await expect(view).toBeVisible();
+    await expect(view.locator('button.mail-back')).toHaveText('← Files');
+    expect(downloads).toEqual([]);
+
+    // The thread view's plate still downloads through its own key.
+    const plateKey = view.locator(`li.mail-msg-file[data-id="${fileId}"] a.mail-file-get`);
+    await expect(plateKey).toBeVisible({ timeout: 10000 });
+    expect(await plateKey.evaluate((n) => { const r = n.getBoundingClientRect(); return [r.width, r.height]; })).toEqual([26, 26]);
+    const [download] = await Promise.all([page.waitForEvent('download'), plateKey.click()]);
+    expect(new URL(download.url()).pathname).toBe(`/api/mail/files/${fileId}`);
+    await expect(view).toBeVisible();
+  });
 });

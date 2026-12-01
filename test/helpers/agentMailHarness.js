@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { createAgentMailHub } from '../../src/server/agentMailHub.js';
 import { createAgentMailStore } from '../../src/server/agentMailStore.js';
+import { createAgentMailFiles } from '../../src/server/agentMailFiles.js';
 import { createAgentMailPolicyStore } from '../../src/server/agentMailPolicyStore.js';
 import { createAgentWorkerStore } from '../../src/server/agentWorkerStore.js';
 import { createAgentWorkers } from '../../src/server/agentWorkers.js';
@@ -44,6 +46,14 @@ export const paneRow = (session, pane, cmd, extra = {}) => ({ session, windowId:
 // gets `<bench home>/<project name>`, created here. The starter reads the same listings as
 // the hub, so a test that starts a worker must give the box a listing (possibly `[]`).
 // `world.installed` (box ids, mutable as the Set `h.installed`) is what `mailInstalled` reports.
+//
+// Attached files: `h.files` is a real files object (agentMailFiles.js) on the same temp dir, with a
+// per-file limit of 1 MiB (`h.maxFile`), the clock, and `h.free` (default 100 GiB) as the free disk.
+// The store deletes the bytes of a file whose message is gone through `h.files.remove`, and the
+// files object never mints an id the store's catalogue still names; both read `h.store`/`h.files`
+// when called, so a test may replace either. The hub gets `h.files`, the 1 MiB limit and
+// `h.maxTotal` (default 5 GiB) as they are when `h.makeHub()` runs. `h.stage(caller, name, buffer)`
+// stages through the hub and returns the id (it throws on a refusal).
 // Call h.cleanup() in afterEach.
 export async function createMailHarness(hubOptions = {}, world = {}) {
   const h = {};
@@ -110,7 +120,20 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
     }
     return out;
   };
-  h.store = createAgentMailStore({ dataDir: h.dir, now: () => h.clock });
+  h.maxFile = 1024 * 1024;
+  h.free = 100 * 1024 ** 3;
+  h.maxTotal = undefined;
+  // A files object over the same dir; a test that needs a second one (a restart) calls it again.
+  h.makeFiles = () => createAgentMailFiles({
+    dataDir: h.dir,
+    maxFileBytes: h.maxFile,
+    now: () => h.clock,
+    freeBytes: async () => h.free,
+    idTaken: (id) => h.store.findFile(id) !== null,
+  });
+  h.files = h.makeFiles();
+  await h.files.init();
+  h.store = createAgentMailStore({ dataDir: h.dir, now: () => h.clock, onFilesGone: (ids) => h.files.remove(ids) });
   await h.store.load();
   h.policyStore = createAgentMailPolicyStore({ dataDir: h.dir });
   h.setPolicy = (id, raw) => h.policyStore.set(id, raw, { knownIds: new Set(h.boxes.map((b) => b.id)) });
@@ -153,12 +176,20 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
       workers: h.workers,
       workerStore: h.workerStore,
       mailInstalled: (id) => h.installed.has(id),
+      files: h.files,
+      maxFileBytes: h.maxFile,
+      maxTotalBytes: h.maxTotal ?? 5 * 1024 ** 3,
       ...hubOptions,
       ...opts,
     });
     const waitMail = hub.waitMail;
     hub.waitMail = (caller, pane, signal) => { note(caller, pane); return waitMail(caller, pane, signal); };
     return hub;
+  };
+  h.stage = async (caller, name, buffer) => {
+    const r = await h.hub.stageFile(caller, { name, size: buffer.length }, Readable.from([buffer]));
+    if (!r.ok) throw new Error(`staging ${name} was refused: ${r.text}`);
+    return r.id;
   };
   const policies = world.policies ?? { o: { send: true, sendTo: ['b'] }, b: { receive: true, receiveFrom: ['o'] } };
   for (const [id, policy] of Object.entries(policies)) await h.setPolicy(id, policy);

@@ -1,60 +1,29 @@
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAgentMailListener } from '../src/server/agentMailListener.js';
 import { refusalText } from '../src/server/agentMailText.js';
 import { createMailHarness, O, B, mark } from './helpers/agentMailHarness.js';
+import { createTmxBench, SCRIPT, SHELL, which, writeExe, until, sleep, staleSocket } from './helpers/tmxBench.js';
 
 // The box-side `tmx` script (src/server/assets/tmuxifier-mail.sh) run by a real shell against
-// the real listener and hub. The listener is box `o` (`orders`), so the script speaks as
-// orders/main. On PATH: a fake `tmux` that answers only the exact session lookup the script
-// must make, and a `curl` shim that logs its argv (one line per call) and execs the real curl,
-// so a test can count requests and prove a message body never reaches curl's argv.
-//
-// TMX_TEST_SHELL picks the shell (default /bin/sh), e.g. TMX_TEST_SHELL='bash --posix' or
-// TMX_TEST_SHELL='busybox sh'.
+// the real listener and hub, on the bench of test/helpers/tmxBench.js (its header says what is
+// on PATH and how TMX_TEST_SHELL picks the shell). The listener is box `o` (`orders`), so the
+// script speaks as orders/main.
 
-const SCRIPT = fileURLToPath(new URL('../src/server/assets/tmuxifier-mail.sh', import.meta.url));
-const which = (tool) => execFileSync('/bin/sh', ['-c', 'command -v "$1"', 'sh', tool]).toString().trim();
-// Resolved now: some tests run the script with a PATH that holds neither the shell nor curl.
-const SHELL = (process.env.TMX_TEST_SHELL || '/bin/sh').split(' ').map((a, i) => (i === 0 ? which(a) : a));
 const TRACE = fileURLToPath(new URL('./fixtures/claude-hook-trace.jsonl', import.meta.url));
-const REAL_CURL = which('curl');
 const UNREACHABLE = 'tmx: mail service unreachable, try again shortly\n';
 const NOT_ON = 'tmx: agent messaging is not turned on for this box; tell your operator\n';
 const TAG_RE = /^\[tmuxifier-mail m-[a-z2-9]{8}\] /;
 const LOST = (check) => `tmx: the connection was lost before an answer came back, so the message may or may not have been sent; do not send it again without checking (${check})\n`;
 
-let h; let dir; let bin; let sock; let curlLog; let listener; let extra; let children; let hookGroups;
-
-function writeExe(file, text) {
-  fs.writeFileSync(file, text, { mode: 0o755 });
-}
+let t; let h; let dir; let bin; let sock; let curlLog; let listener; let extra; let children; let hookGroups;
 
 beforeEach(async () => {
-  h = await createMailHarness({ holdMs: 60_000 });
-  // b may write to o as well, so a hook-wait on o/main can be sent mail.
-  await h.setPolicy('o', { send: true, sendTo: ['b'], receive: true, receiveFrom: ['b'] });
-  await h.setPolicy('b', { send: true, sendTo: ['o'], receive: true, receiveFrom: ['o'] });
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tmx-t-'));
-  bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin);
-  sock = path.join(dir, 's', 'sock');
-  curlLog = path.join(dir, 'curl.log');
-  writeExe(path.join(bin, 'tmux'), [
-    '#!/bin/sh',
-    // Only the exact lookup the brief names; anything else fails, as tmux outside a pane would.
-    "[ \"$#\" = 5 ] && [ \"$1\" = display-message ] && [ \"$2\" = -p ] && [ \"$3\" = -t ] && [ \"$4\" = '%3' ] && [ \"$5\" = '#{session_name}' ] || exit 1",
-    "printf '%s\\n' main",
-    '',
-  ].join('\n'));
-  writeExe(path.join(bin, 'curl'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${curlLog}'\nexec '${REAL_CURL}' "$@"\n`);
-  listener = createAgentMailListener({ hub: h.hub, boxId: 'o', socketPath: sock });
-  extra = [];
-  children = [];
+  t = await createTmxBench();
+  ({ h, dir, bin, sock, curlLog, listener, extra, children } = t);
   hookGroups = [];
 });
 
@@ -68,76 +37,17 @@ afterEach(async () => {
       try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
     }
   }
-  for (const c of children) {
-    if (c.exitCode === null && c.signalCode === null) {
-      try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone */ }
-    }
-  }
-  await Promise.all(children.map((c) => c.done));
-  for (const l of [listener, ...extra]) await l.close();
-  await h.cleanup();
-  fs.rmSync(dir, { recursive: true, force: true });
+  t.listener = listener; // a test may have replaced it
+  await t.cleanup();
 });
 
-function env(over = {}) {
-  const e = {
-    HOME: dir,
-    PATH: `${bin}:/usr/bin:/bin`,
-    TMUX: '/tmp/tmux-0/default,1,0',
-    TMUX_PANE: '%3',
-    TMUXIFIER_MAIL_SOCK: sock,
-    TMUXIFIER_MAIL_TEST_SLEEP: '0.05',
-    ...over,
-  };
-  for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
-  return e;
-}
-
-// Starts the script; `done` resolves with { code, signal, stdout, stderr, ms }. Each child leads
-// its own process group, so a test (and afterEach) can kill it together with its curl.
-function start(args, { env: e = env(), stdin = '' } = {}) {
-  const t0 = Date.now();
-  const child = spawn(SHELL[0], [...SHELL.slice(1), SCRIPT, ...args], { env: e, detached: true });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.on('data', (d) => { stdout += d; });
-  child.stderr.on('data', (d) => { stderr += d; });
-  child.stdin.on('error', () => {}); // a path that never reads stdin
-  child.stdin.end(stdin);
-  child.done = new Promise((resolve) => {
-    child.on('error', (e) => resolve({ code: null, signal: null, stdout, stderr: `spawn failed: ${e.message}`, ms: 0 }));
-    child.on('close', (code, signal) => resolve({ code, signal, stdout, stderr, ms: Date.now() - t0 }));
-  });
-  children.push(child);
-  return child;
-}
-const run = (args, opts) => start(args, opts).done;
-
-const curlCalls = () => (fs.existsSync(curlLog) ? fs.readFileSync(curlLog, 'utf8').split('\n').filter(Boolean) : []);
+const env = (over) => t.env(over);
+const start = (args, opts) => t.start(args, opts);
+const run = (args, opts) => t.run(args, opts);
+const curlCalls = () => t.curlCalls();
 const running = (child) => child.exitCode === null && child.signalCode === null;
 const lockOf = () => path.join(dir, '.tmuxifier-mail', 'wait.3.lock');
 const lockPid = () => { try { return fs.readFileSync(path.join(lockOf(), 'pid'), 'utf8').trim(); } catch { return null; } };
-
-async function until(fn, ms = 4000) {
-  const end = Date.now() + ms;
-  while (!(await fn())) {
-    if (Date.now() > end) throw new Error('condition not met in time');
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// A socket file nothing listens on, as the box-side file is after its ssh master went away: a
-// process binds it and is killed before it can remove it.
-async function staleSocket(file) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const child = spawn(process.execPath, ['-e', 'require("node:net").createServer().listen(process.argv[1])', file], { stdio: 'ignore' });
-  const gone = new Promise((resolve) => child.on('close', resolve));
-  await until(() => fs.existsSync(file));
-  child.kill('SIGKILL');
-  await gone;
-  expect(fs.lstatSync(file).isSocket()).toBe(true);
-}
 const threadOf = (stdout) => /Thread (t-[a-z2-9]{8})\./.exec(stdout)[1];
 const listening = () => h.hub.listening('o').main ?? 0;
 
@@ -352,14 +262,18 @@ describe('tmx: user commands', () => {
       expect(r.code).toBe(2);
       expect(r.stdout).toBe('');
       const lines = r.stderr.split('\n').filter((l) => /^\s*tmx \S/.test(l));
-      expect(lines.map((l) => l.trim().split(/\s+/)[1])).toEqual(['who', 'send', 'reply', 'wait', 'read', 'inbox']);
+      expect(lines.map((l) => l.trim().split(/\s+/)[1])).toEqual(['who', 'send', 'reply', 'wait', 'read', 'inbox', 'fetch']);
       const all = r.stderr.split('\n');
-      const at = all.indexOf('  tmx send [--fresh [--project <name>]] <target> ["text"]');
+      const at = all.indexOf('  tmx send [--attach <path>]... [--fresh [--project <name>]] <target> ["text"]');
       expect(at).toBeGreaterThan(0);
       expect(all[at + 1]).toBe(`${' '.repeat(37)}start a thread; text from the argument or stdin; prints the id`);
       expect(all[at + 2]).toBe(`${' '.repeat(37)}--fresh starts a new agent on the box`);
+      const reply = all.indexOf('  tmx reply [--attach <path>]... <thread> ["text"]');
+      expect(reply).toBeGreaterThan(at);
+      expect(all[reply + 1]).toBe(`${' '.repeat(37)}answer, or ask a question back`);
       // the descriptions share one column
       expect(all.find((l) => l.startsWith('  tmx who ')).indexOf('who this')).toBe(37);
+      expect(all.find((l) => l.startsWith('  tmx fetch ')).indexOf('download a file a message carries; prints where it is')).toBe(37);
     }
     expect(curlCalls()).toEqual([]);
   });

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { readJson, writeJson } from './jsonFile.js';
+import { validUploadName } from './uploads.js';
 
 // data/agent-mail/: one file per thread (t-xxxxxxxx.json) plus refusals.json, each written 0o600
 // through jsonFile.js. One file per thread because a thread can grow for as long as two agents
@@ -21,6 +22,32 @@ import { readJson, writeJson } from './jsonFile.js';
 // the store stays above the bound and `hasRoom()` is false, which is what refuses a new thread.
 // The store does not prune on its own: its owner (the mail hub) calls `prune` at boot and daily,
 // and `hasRoom` before every new thread, passing its own close so waits on a removed thread end.
+//
+// Files (design 5.3). A message may carry `files: [{ id, name, size, type, sha256, removed?, fetches,
+// fetchCount }]`, the catalogue of what its sender attached; there is no second file, and the Files
+// list is a fold over the threads in memory. The store holds no bytes and never touches the disk
+// beside its own thread files: agentMailFiles.js owns the bytes, and the store tells its owner which
+// ids no longer have a message (`onFilesGone`, `makeFileRoom`, `reconcileFiles`). It does not import
+// that module (which imports this one), so the file name rule is uploads.js's own `validUploadName`.
+//   - `validMessage` validates a present `files` strictly (1 to 5 entries, every field); a thread file
+//     whose files fail is quarantined like any other unreadable one. `addMessage` holds what it is
+//     given to the same rule, minus the fetch fields it adds itself, and throws: a message that could
+//     not be read back is never stored. Only the catalogue fields of an entry are copied.
+//   - An entry whose bytes were removed stays in its message, marked `removed` (`storage limit` or
+//     `missing`), and stops counting. Its id is never minted again while any entry names it, removed
+//     or not: the files object asks `idTaken`, which index.js answers with `findFile`. The store
+//     does not enforce that itself, so should two entries share an id, only one of them can be
+//     without `removed`, and every lookup (`findFile`, `noteFetch`) prefers it. A removed entry never
+//     names an id: not to `onFilesGone`, not to `makeFileRoom`, not to `attachedBytes`, and it does
+//     not protect its id in `reconcileFiles`. It still takes a fetch (`noteFetch`): a download
+//     granted before the removal had its file open, so its bytes went out, and the trace says so.
+//   - Bytes leave with their message: a message trimmed past MAX_MESSAGES, or a thread `prune` deletes,
+//     reports the ids of its not-yet-removed files to `onFilesGone` once the state has changed; a throw
+//     (or a rejected promise) from it is logged and never breaks the mutation. A closed thread keeps its
+//     files until it is deleted.
+//   - `makeFileRoom(bytes, limit)` is the total-size rule: it plans removals over the oldest messages'
+//     files, never one whose message is FILE_KEEP_MS old or less, and applies the plan only if it
+//     reaches room; otherwise it changes nothing. The caller deletes the bytes of the ids it returns.
 
 const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'; // no i, l, o, 0, 1
 const ID_BODY = '[a-hj-km-np-z2-9]{8}';
@@ -28,6 +55,9 @@ const THREAD_FILE_RE = new RegExp(`^t-${ID_BODY}\\.json$`);
 // The id alphabet as patterns, for whoever takes an id off the wire (the listener).
 export const THREAD_ID_RE = new RegExp(`^t-${ID_BODY}$`);
 export const MSG_ID_RE = new RegExp(`^m-${ID_BODY}$`);
+export const FILE_ID_RE = new RegExp(`^f-${ID_BODY}$`);
+// What a file's `type` label can be (the files module sniffs it; the store validates it).
+export const FILE_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'pdf', 'gzip', 'zip', 'text', 'binary']);
 
 export const MAX_MESSAGES = 500;
 export const MAX_THREADS = 1000;
@@ -35,12 +65,22 @@ export const MAX_REFUSALS = 200;
 export const IDLE_DELETE_MS = 30 * 24 * 60 * 60 * 1000;
 export const STORAGE_KEEP_MS = 60 * 60 * 1000;
 export const STORAGE_REASON = 'storage limit';
+// A file whose message is no older than this is never removed to make room (as STORAGE_KEEP_MS for threads).
+export const FILE_KEEP_MS = STORAGE_KEEP_MS;
+// How many fetches a file's catalogue entry remembers.
+export const MAX_FETCHES_KEPT = 20;
+// Why a catalogue entry has no bytes: removed to make room, or not found on disk at boot.
+export const FILE_REMOVED = Object.freeze([STORAGE_REASON, 'missing']);
 // The close of a thread whose target was an agent Tmuxifier started, when that start never became one.
 export const WORKER_FAILED_REASON = 'worker did not start';
 
 const MESSAGE_STATES = ['queued', 'handed', 'delivered', 'dropped'];
 const CLOSE_REASONS = ['operator', 'permission withdrawn', 'box removed', STORAGE_REASON, WORKER_FAILED_REASON];
 const SIDES = ['starter', 'peer'];
+// The most files one message carries. agentMailFiles.js has the same number (a test pins them equal);
+// it cannot be imported here, since that module imports this one.
+const FILES_PER_MESSAGE = 5;
+const SHA256_RE = /^[0-9a-f]{64}$/;
 const REFUSALS_FILE = 'refusals';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -49,9 +89,52 @@ const isParticipant = (p) => isObj(p) && typeof p.boxId === 'string' && p.boxId 
 const cleanParticipant = (p) => ({ boxId: p.boxId, session: p.session });
 const copy = (v) => structuredClone(v);
 
+// A fresh id, `<prefix>-` + 8 characters of ALPHABET, for which `taken(id)` is false. Shared by every
+// kind of id the mail modules mint (thread, message, file), so they all draw from one alphabet.
+export function mintMailId(prefix, taken, randomBytes) {
+  for (;;) {
+    let body = '';
+    while (body.length < 8) {
+      for (const b of randomBytes(16)) {
+        if (b >= 248) continue; // 248 = 31 * 8: reject the tail so every character is equally likely
+        body += ALPHABET[b % 31];
+        if (body.length === 8) break;
+      }
+    }
+    const id = `${prefix}-${body}`;
+    if (!taken(id)) return id;
+  }
+}
+
+// The fields `take` hands over, which is all `addMessage` accepts of a file.
+function validFileEntry(f) {
+  return isObj(f) && typeof f.id === 'string' && FILE_ID_RE.test(f.id) && validUploadName(f.name)
+    && Number.isSafeInteger(f.size) && f.size > 0 && FILE_TYPES.includes(f.type)
+    && typeof f.sha256 === 'string' && SHA256_RE.test(f.sha256);
+}
+
+const validFetch = (x) => isParticipant(x) && isTime(x.at);
+
+// A stored catalogue entry: the entry plus the fetch log and the optional removal mark.
+function validStoredFile(f) {
+  return validFileEntry(f) && Number.isSafeInteger(f.fetchCount) && f.fetchCount >= 0
+    && Array.isArray(f.fetches) && f.fetches.length <= MAX_FETCHES_KEPT && f.fetches.every(validFetch)
+    && (f.removed === undefined || FILE_REMOVED.includes(f.removed));
+}
+
+const validFiles = (files) => Array.isArray(files) && files.length >= 1 && files.length <= FILES_PER_MESSAGE && files.every(validStoredFile);
+
 function validMessage(m) {
   return isObj(m) && MSG_ID_RE.test(m.id) && typeof m.kind === 'string' && SIDES.includes(m.from)
-    && typeof m.body === 'string' && isTime(m.at) && MESSAGE_STATES.includes(m.state);
+    && typeof m.body === 'string' && isTime(m.at) && MESSAGE_STATES.includes(m.state)
+    && (!Object.hasOwn(m, 'files') || validFiles(m.files));
+}
+
+// The ids of the files of `messages` that still have bytes.
+function liveFileIds(messages) {
+  const ids = [];
+  for (const m of messages) for (const f of m.files ?? []) if (f.removed === undefined) ids.push(f.id);
+  return ids;
 }
 
 function validThread(t, id) {
@@ -64,27 +147,26 @@ function validRefusal(r) {
   return isObj(r) && isTime(r.at) && isParticipant(r.from) && typeof r.target === 'string' && typeof r.reason === 'string';
 }
 
-export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBytes = crypto.randomBytes }) {
+export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBytes = crypto.randomBytes, onFilesGone = () => {} }) {
   const dir = path.join(dataDir, 'agent-mail');
   const fileOf = (key) => path.join(dir, `${key}.json`);
 
-  const threadsById = Object.create(null);
-  let refusalList = [];
-
-  function mintId(prefix, taken) {
-    for (;;) {
-      let body = '';
-      while (body.length < 8) {
-        for (const b of randomBytes(16)) {
-          if (b >= 248) continue; // 248 = 31 * 8: reject the tail so every character is equally likely
-          body += ALPHABET[b % 31];
-          if (body.length === 8) break;
-        }
-      }
-      const id = `${prefix}-${body}`;
-      if (!taken(id)) return id;
+  // Tells the owner of the bytes which ids lost their message. Never throws: the state has changed
+  // already, and a failure to delete bytes is the owner's to retry (the boot reconcile finds them).
+  function filesGone(ids) {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return;
+    const fail = (e) => console.error(`[tmuxifier] agent mail: removing the bytes of ${unique.length} file(s) failed: ${e.message}`);
+    try {
+      const out = onFilesGone(unique);
+      if (out && typeof out.catch === 'function') out.catch(fail);
+    } catch (e) {
+      fail(e);
     }
   }
+
+  const threadsById = Object.create(null);
+  let refusalList = [];
 
   // ---- persistence: at most one write in flight per key, changes during it coalesce ----
   const writers = new Map(); // key -> { running: Promise, again: boolean }
@@ -164,7 +246,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     const at = now();
     const t = {
       v: 1,
-      id: mintId('t', (id) => Object.hasOwn(threadsById, id)),
+      id: mintMailId('t', (id) => Object.hasOwn(threadsById, id), randomBytes),
       starter: cleanParticipant(starter),
       peer: cleanParticipant(peer),
       state: 'open',
@@ -178,23 +260,31 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     return copy(t);
   }
 
-  function addMessage(threadId, { from, body } = {}) {
+  function addMessage(threadId, { from, body, files = [] } = {}) {
     const t = getLive(threadId);
     if (!t) throw new Error('addMessage: unknown thread');
     if (t.state !== 'open') throw new Error('addMessage: thread is closed');
     if (!SIDES.includes(from)) throw new Error("addMessage: from must be 'starter' or 'peer'");
     if (typeof body !== 'string') throw new Error('addMessage: body must be a string');
+    if (!Array.isArray(files) || files.length > FILES_PER_MESSAGE || !files.every(validFileEntry)) {
+      throw new Error(`addMessage: files must be a list of at most ${FILES_PER_MESSAGE} file entries (id, name, size, type, sha256)`);
+    }
     const at = now();
     const taken = (id) => t.messages.some((m) => m.id === id);
-    const m = { id: mintId('m', taken), kind: t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply', from, body, at, state: 'queued' };
+    const m = { id: mintMailId('m', taken, randomBytes), kind: t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply', from, body, at, state: 'queued' };
+    if (files.length > 0) {
+      m.files = files.map((f) => ({ id: f.id, name: f.name, size: f.size, type: f.type, sha256: f.sha256, fetches: [], fetchCount: 0 }));
+    }
     t.messages.push(m);
+    let trimmed = [];
     if (t.messages.length > MAX_MESSAGES) {
       const extra = t.messages.length - MAX_MESSAGES;
-      t.messages.splice(0, extra);
+      trimmed = t.messages.splice(0, extra);
       t.dropped += extra;
     }
     t.activeAt = at;
     schedule(t.id);
+    filesGone(liveFileIds(trimmed));
     return copy(m);
   }
 
@@ -243,23 +333,131 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
   // its own close path. A thread is deleted whatever `close` did.
   function prune({ close = (id) => closeThread(id, STORAGE_REASON), room = 0 } = {}) {
     const at = now();
-    const drop = (id) => { delete threadsById[id]; schedule(id); };
-    for (const t of Object.values(threadsById)) if (at - t.activeAt > IDLE_DELETE_MS) drop(t.id);
-    let excess = count() - (MAX_THREADS - room);
-    if (excess <= 0) return;
-    const longestIdle = (a, b) => a.activeAt - b.activeAt;
-    for (const t of Object.values(threadsById).filter((x) => x.state === 'closed').sort(longestIdle)) {
+    const gone = []; // the files of every thread deleted below, reported once at the end
+    const drop = (id) => { gone.push(...liveFileIds(threadsById[id].messages)); delete threadsById[id]; schedule(id); };
+    const enforce = () => {
+      for (const t of Object.values(threadsById)) if (at - t.activeAt > IDLE_DELETE_MS) drop(t.id);
+      let excess = count() - (MAX_THREADS - room);
       if (excess <= 0) return;
-      drop(t.id);
-      excess -= 1;
+      const longestIdle = (a, b) => a.activeAt - b.activeAt;
+      for (const t of Object.values(threadsById).filter((x) => x.state === 'closed').sort(longestIdle)) {
+        if (excess <= 0) return;
+        drop(t.id);
+        excess -= 1;
+      }
+      const idleOpen = Object.values(threadsById).filter((x) => x.state === 'open' && at - x.activeAt > STORAGE_KEEP_MS);
+      for (const t of idleOpen.sort(longestIdle)) {
+        if (excess <= 0) return;
+        try { close(t.id); } catch (e) { console.error(`[tmuxifier] agent mail: closing ${t.id} for storage failed: ${e.message}`); }
+        drop(t.id);
+        excess -= 1;
+      }
+    };
+    try { enforce(); } finally { filesGone(gone); }
+  }
+
+  // ---- the file catalogue ----
+  // Every file entry of every message, in the order they were added (thread by thread, message by message).
+  function* eachFile() {
+    for (const t of Object.values(threadsById)) {
+      for (const m of t.messages) if (m.files) for (const f of m.files) yield { t, m, f };
     }
-    const idleOpen = Object.values(threadsById).filter((x) => x.state === 'open' && at - x.activeAt > STORAGE_KEEP_MS);
-    for (const t of idleOpen.sort(longestIdle)) {
-      if (excess <= 0) return;
-      try { close(t.id); } catch (e) { console.error(`[tmuxifier] agent mail: closing ${t.id} for storage failed: ${e.message}`); }
-      drop(t.id);
-      excess -= 1;
+  }
+
+  // The entry for an id: the one with bytes, else a removed one. With `idTaken` wired (index.js) an id
+  // names one entry; the preference matters only if two share it (see the header). The stored object,
+  // never a copy.
+  function entryOf(fileId) {
+    if (typeof fileId !== 'string') return null;
+    let removed = null;
+    for (const hit of eachFile()) {
+      if (hit.f.id !== fileId) continue;
+      if (hit.f.removed === undefined) return hit;
+      removed ??= hit;
     }
+    return removed;
+  }
+
+  // Copies, newest message first (the clock, then the later one added); a message's files keep their order.
+  function fileRows() {
+    const groups = [];
+    for (const t of Object.values(threadsById)) {
+      for (const m of t.messages) if (m.files) groups.push({ t, m, seq: groups.length });
+    }
+    groups.sort((a, b) => b.m.at - a.m.at || b.seq - a.seq);
+    return groups.flatMap(({ t, m }) => m.files.map((f) => ({
+      threadId: t.id, messageId: m.id, at: m.at, from: m.from, state: m.state,
+      starter: cleanParticipant(t.starter), peer: cleanParticipant(t.peer), file: copy(f),
+    })));
+  }
+
+  function findFile(fileId) {
+    const hit = entryOf(fileId);
+    return hit ? { threadId: hit.t.id, messageId: hit.m.id, from: hit.m.from, state: hit.m.state, file: copy(hit.f) } : null;
+  }
+
+  // Records one fetch of a file, onto the entry its id names whether or not its bytes have been removed
+  // since (the hub grants only a file with bytes, so a removed entry is reached only by a download
+  // granted before the removal, which had the file open). An unknown id is nothing to record.
+  function noteFetch(fileId, by) {
+    const hit = entryOf(fileId);
+    if (!hit) return;
+    if (!isParticipant(by)) throw new Error('noteFetch: the fetching box and session are required');
+    hit.f.fetches.push({ boxId: by.boxId, session: by.session, at: now() });
+    if (hit.f.fetches.length > MAX_FETCHES_KEPT) hit.f.fetches.splice(0, hit.f.fetches.length - MAX_FETCHES_KEPT);
+    hit.f.fetchCount += 1;
+    schedule(hit.t.id);
+  }
+
+  function attachedBytes() {
+    let total = 0;
+    for (const { f } of eachFile()) if (f.removed === undefined) total += f.size;
+    return total;
+  }
+
+  // Makes room for `bytes` more under `limit`. All or nothing: the removals are planned first, oldest
+  // message first and never a file whose message is FILE_KEEP_MS old or less, and applied only when
+  // they reach room. `removed` is the ids whose bytes the caller must now delete. A `bytes` that is not a
+  // whole, non-negative number, or a `limit` that is not a whole number (NaN, undefined, a string, a
+  // fraction, Infinity), is refused before anything is read: every comparison with such a value is false,
+  // and a plan that is judged by `>` alone would then "reach room" by removing everything it may.
+  function makeFileRoom(bytes, limit) {
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(limit)) return { ok: false, removed: [] };
+    let attached = attachedBytes();
+    if (attached + bytes <= limit) return { ok: true, removed: [] };
+    if (bytes > limit) return { ok: false, removed: [] };
+    const at = now();
+    const candidates = [...eachFile()].filter(({ m, f }) => f.removed === undefined && at - m.at > FILE_KEEP_MS);
+    candidates.sort((a, b) => a.m.at - b.m.at); // stable: ties keep the order they were added
+    const plan = [];
+    for (const c of candidates) {
+      if (attached + bytes <= limit) break;
+      plan.push(c);
+      attached -= c.f.size;
+    }
+    if (!(attached + bytes <= limit)) return { ok: false, removed: [] };
+    const touched = new Set();
+    for (const { t, f } of plan) { f.removed = STORAGE_REASON; touched.add(t.id); }
+    for (const id of touched) schedule(id);
+    return { ok: true, removed: plan.map(({ f }) => f.id) };
+  }
+
+  // Boot, once the bytes on disk have been listed: an entry whose bytes are missing is marked, and the ids
+  // on disk that no entry with bytes names (the caller deletes them) are returned. An entry already
+  // removed protects nothing.
+  function reconcileFiles(onDisk) {
+    if (!Array.isArray(onDisk)) throw new Error('reconcileFiles: the ids on disk must be a list');
+    const present = new Set(onDisk);
+    const named = new Set();
+    const touched = new Set();
+    for (const { t, f } of eachFile()) {
+      if (f.removed !== undefined) continue;
+      if (present.has(f.id)) { named.add(f.id); continue; }
+      f.removed = 'missing';
+      touched.add(t.id);
+    }
+    for (const id of touched) schedule(id);
+    return { orphans: [...present].filter((id) => !named.has(id)) };
   }
 
   // True when one more thread fits, pruning first when it would not.
@@ -269,5 +467,8 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     return count() < MAX_THREADS;
   }
 
-  return { load, threads, thread, count, createThread, addMessage, setMessageState, closeThread, addRefusal, refusals, prune, hasRoom, whenIdle };
+  return {
+    load, threads, thread, count, createThread, addMessage, setMessageState, closeThread, addRefusal, refusals, prune, hasRoom, whenIdle,
+    fileRows, findFile, noteFetch, attachedBytes, makeFileRoom, reconcileFiles,
+  };
 }

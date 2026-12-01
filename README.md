@@ -215,7 +215,7 @@ stream per box. The full per-module map lives in [AGENTS.md](AGENTS.md).
 | [Configuration reference](docs/configuration.md) | every option, `config.json`, terminal fonts, the settings modal |
 | [Authentication](docs/authentication.md) | password & OIDC modes, passkeys, require-a-passkey |
 | [Boxes & setup jobs](docs/boxes-and-setup.md) | setup jobs, tools checklist, the Claude Code and OpenCode checkboxes, AI CLI auth seeding, post-setup script |
-| [Agent messaging](docs/agent-messaging.md) | turning it on for two boxes, what agents type, the Messages drawer, stopping a thread, limits |
+| [Agent messaging](docs/agent-messaging.md) | turning it on for two boxes, what agents type, sending files, the Messages drawer, stopping a thread, limits |
 | [MCP server](docs/mcp.md) | enrolling, registering with Claude Code, the tool reference, what it cannot do |
 | [Android app](docs/android-app.md) | getting the app, pairing, push notifications |
 | [Terminal features](docs/terminal.md) | splits, agent switcher, uploads & clipboard, voice dictation, voice link, host shell, reconnect |
@@ -250,8 +250,10 @@ the session on `billing` is idle and wakes it with it (nothing is typed into the
 comes back through `tmx reply`. Every message travels over the SSH connections Tmuxifier already
 holds. Each box is off until you turn on its send and receive switches and their box lists in the
 Edit dialog, and the **Messages** drawer shows every thread and every refused attempt, with a
-**Stop** per thread. Setup with Claude Code or OpenCode ticked installs the command and a skill,
-plus Claude Code's hooks or the OpenCode plugin. A box you allow can also start a Claude Code of
+**Stop** per thread. A message can carry up to five small files (25 MB each by default), which
+rest on the Tmuxifier host, reach a box only when the agent there fetches them, and are listed in
+the drawer's **Files** tab. Setup with Claude Code or OpenCode ticked installs the command and a
+skill, plus Claude Code's hooks or the OpenCode plugin. A box you allow can also start a Claude Code of
 its own when a message arrives and none is running, or when you pick **Start Claude** in a pane's
 session picker. Turning it on, what the agents do, and the limits of this first version are in
 [the agent messaging guide](docs/agent-messaging.md).

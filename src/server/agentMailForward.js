@@ -175,6 +175,9 @@ function parseRemote(stdout) {
 
 export function createAgentMailForward({
   run, policyStore, hub, dataDir, sshOpts,
+  // The per-file size limit every listener this creates enforces (attachments); left out, the
+  // listener's own default applies. Only handed on: the forward never reads it.
+  maxFileBytes,
   makeListener = createAgentMailListener,
   now = () => Date.now(),
   randomBytes = crypto.randomBytes,
@@ -295,7 +298,7 @@ export function createAgentMailForward({
   }
 
   async function openListener(e, box) {
-    const l = makeListener({ hub, boxId: box.id, socketPath: e.socketPath });
+    const l = makeListener({ hub, boxId: box.id, socketPath: e.socketPath, maxFileBytes });
     try {
       await l.listen();
     } catch (err) {

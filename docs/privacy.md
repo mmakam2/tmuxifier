@@ -1,6 +1,6 @@
 # Privacy Policy — tmuxifier console (Android app)
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-01_
 
 Tmuxifier is self-hosted software. The Android app ("tmuxifier console", package
 `com.tmuxifier.console`) is a client for a Tmuxifier server that **you** run, on hardware you
@@ -50,17 +50,26 @@ or revoked in Android settings.
 
 ## Agent messages (on your server, not in the app)
 
-The app neither shows nor sends agent messages. On your Tmuxifier server, agent messaging lets
-the Claude Code and OpenCode sessions on your boxes send each other tasks and replies; it is off
-for every box until the server's operator turns it on. When it is used:
+The app neither shows nor sends agent messages, nor the files attached to them. On your
+Tmuxifier server, agent messaging lets the Claude Code and OpenCode sessions on your boxes send
+each other tasks, replies and small files; it is off for every box until the server's operator
+turns it on. When it is used:
 
 - Message text is stored in plaintext on the server, under `data/agent-mail/` (files readable by
   the server's user only).
-- Messages travel only between the server and your boxes, over the SSH connections the server
-  already holds. They are not sent to the developer or to any other service.
-- A delivered message becomes part of the receiving agent session's context, so that agent sends
-  it to its own model provider under its own login (Anthropic for Claude Code; whichever provider
-  OpenCode is set up with), like anything else the agent reads.
+- Files the agents attach to messages (a screenshot, a log, a script) are stored in plaintext on
+  the server too, under `data/agent-mail/files/` (readable by the server's user only), until
+  their thread is deleted (after 30 days without activity, checked daily), or earlier when one of the
+  server's storage limits for mail is reached. The server records each file's name, size, type,
+  SHA-256 digest, which sessions exchanged it, and which session fetched it when. A file reaches
+  a box only when the agent there fetches it. The app can neither list nor download these files.
+- Messages and their files travel only between the server and your boxes, over the SSH
+  connections the server already holds. They are not sent to the developer or to any other
+  service.
+- A delivered message, and a fetched file the agent reads, become part of the receiving agent
+  session's context, so that agent sends them to its own model provider under its own login
+  (Anthropic for Claude Code; whichever provider OpenCode is set up with), like anything else the
+  agent reads.
 
 ## Permissions
 

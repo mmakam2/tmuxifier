@@ -38,6 +38,10 @@ const DEFAULTS = {
   // Agent messaging (agentMail*.js): the per-box mail listeners, their forwards
   // onto the boxes, and the mail store. Off constructs none of it.
   agentMail: true,
+  // Files attached to agent messages (agentMailFiles.js): the most one file may be, in MB, and the
+  // most all attached files may hold on the server together, in GB.
+  agentMailFileMaxMb: 25,
+  agentMailFilesMaxGb: 5,
   // How often the server sweeps the dashboard's service tiles (HTTP/TCP
   // liveness). Same single-loop rationale as statusPollMs. See serviceChecker.js.
   servicePollMs: 30000,
@@ -219,6 +223,8 @@ export function loadConfig(overrides = {}, { env = process.env, cwd = process.cw
     statusPollMs: e.TMUXIFIER_STATUS_POLL_MS ? Number(e.TMUXIFIER_STATUS_POLL_MS) : undefined,
     agentWatch: e.TMUXIFIER_AGENT_WATCH,
     agentMail: e.TMUXIFIER_AGENT_MAIL,
+    agentMailFileMaxMb: e.TMUXIFIER_AGENT_MAIL_FILE_MAX_MB ? Number(e.TMUXIFIER_AGENT_MAIL_FILE_MAX_MB) : undefined,
+    agentMailFilesMaxGb: e.TMUXIFIER_AGENT_MAIL_FILES_MAX_GB ? Number(e.TMUXIFIER_AGENT_MAIL_FILES_MAX_GB) : undefined,
     hostRunner: e.TMUXIFIER_HOST_RUNNER,
     servicePollMs: e.TMUXIFIER_SERVICE_POLL_MS ? Number(e.TMUXIFIER_SERVICE_POLL_MS) : undefined,
     controlPersist: e.TMUXIFIER_CONTROL_PERSIST ? Number(e.TMUXIFIER_CONTROL_PERSIST) : undefined,
@@ -294,6 +300,12 @@ export function loadConfig(overrides = {}, { env = process.env, cwd = process.cw
   merged.agentMail = typeof merged.agentMail === 'boolean'
     ? merged.agentMail
     : !/^(off|false|0|no)$/i.test(String(merged.agentMail ?? '').trim());
+  // The mail hub and its listeners refuse to start on anything but positive whole numbers of
+  // bytes, so both limits are clamped (out of range or non-numeric: the default) before they are derived.
+  merged.agentMailFileMaxMb = clampInt(merged.agentMailFileMaxMb, 1, 100, DEFAULTS.agentMailFileMaxMb);
+  merged.agentMailFileMaxBytes = merged.agentMailFileMaxMb * 1024 * 1024;
+  merged.agentMailFilesMaxGb = clampInt(merged.agentMailFilesMaxGb, 1, 100, DEFAULTS.agentMailFilesMaxGb);
+  merged.agentMailFilesMaxBytes = merged.agentMailFilesMaxGb * 1024 * 1024 * 1024;
   merged.servicePollMs = clampInt(merged.servicePollMs, 5000, 86400000, DEFAULTS.servicePollMs);
   merged.controlPersist = clampInt(merged.controlPersist, 0, 604800, DEFAULTS.controlPersist); // 0 = ssh "keep forever"
   merged.fleetConcurrency = clampInt(merged.fleetConcurrency, 1, 100, DEFAULTS.fleetConcurrency);

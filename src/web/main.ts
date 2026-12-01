@@ -38,9 +38,10 @@ import { createAgentMailSection } from './agentMailSection';
 import { createAgentWorkersSection } from './agentWorkersSection';
 import { workersApi } from './agentWorkers';
 import { startTargetsOf } from './agentWorkersView';
-import { mailApi, type MailRefusal, type MailThread, type MailThreadSummary } from './agentMail';
+import { mailApi, type MailFilesView, type MailRefusal, type MailThread, type MailThreadSummary } from './agentMail';
 import {
-  mailEnabledFrom, messageRow, messagesLoadError, refusalRow, stopFailedLine, threadHead, threadRow, MAIL_NO_REFUSALS, MAIL_NO_THREADS,
+  fileHref, fileRow, mailEnabledFrom, messageFiles, messageRow, messagesLoadError, refusalRow, stopFailedLine, threadHead, threadRow, usageLine,
+  MAIL_NO_FILES, MAIL_NO_REFUSALS, MAIL_NO_THREADS,
 } from './agentMailView';
 import { createSetupOptionsForm, setupStartPayload, type SetupOptionsValues } from './setupOptions';
 import { BOX_MODAL_TAB_LABELS, boxModalTabs, setupSelectionCount, tabMark, type BoxModalTab } from './boxModalView';
@@ -4305,29 +4306,37 @@ function renderEventsPanel() {
 }
 
 // --- Messages drawer (agent messaging, design 6.11) -------------------------
-// The third drawer on the shared edge: every thread, every refused attempt, one
-// thread's messages and its Stop. While open it refetches what it shows every
-// 5 s, one request at a time; a response for a view the operator has since left
-// (another tab, another thread, the drawer closed) is dropped by the generation
-// check, and the current view is fetched again at once. A refetch repaints only
-// when what it would show changed, so a focused row, the message list's scroll
-// position and an armed Stop survive it.
+// The third drawer on the shared edge: every thread, every file the agents
+// attached, every refused attempt, one thread's messages (with their files) and
+// its Stop. While open it refetches what it shows every 5 s, one request at a
+// time; a response for a view the operator has since left (another tab, another
+// thread, the drawer closed) is dropped by the generation check, and the current
+// view is fetched again at once. A refetch repaints only when what it would show
+// changed, so a focused row, the message list's scroll position and an armed
+// Stop survive it.
 //
 // Every word comes from agentMailView.ts and reaches the DOM as text. Message
 // bodies are written by AI agents on other machines: they land in a pre-wrap
-// block via textContent, never as markup or links. Names resolve against
+// block via textContent, never as markup or links. A file's name, type and
+// digest are box output too, and its bytes never reach the page: the download
+// is a plain `<a download>` the browser follows (the server sends it as an
+// attachment), offered only while the bytes are held. Names resolve against
 // allBoxes at paint time; a box removed since reads "removed box".
 
-type MessagesTab = 'threads' | 'refused';
+type MessagesTab = 'threads' | 'files' | 'refused';
 const MESSAGES_POLL_MS = 5000;
 let messagesTab: MessagesTab = 'threads';
-let messagesThreadId: string | null = null; // set: the thread view (under the Threads tab)
+// Set: the thread view, under the tab it was opened from (Threads, or Files by a file's row);
+// its Back returns to that tab's list.
+let messagesThreadId: string | null = null;
 let messagesGen = 0; // bumped on every view change and on close
 let messagesInFlight = false;
 let messagesAgain = false; // a load was asked for while one was in flight
 let messagesTimer: ReturnType<typeof setInterval> | null = null;
 let messagesWired = false; // the panel is static (index.html), so its tab strip is wired once
 let mailThreads: MailThreadSummary[] | null = null;
+let mailFiles: MailFilesView | null = null;
+let mailFileOpened: string | null = null; // the file whose row opened the thread view: Back focuses it again
 let mailRefusals: MailRefusal[] | null = null;
 let mailThread: MailThread | null = null;
 let mailListSig = ''; // what the list view last painted
@@ -4363,7 +4372,7 @@ function openMessagesPanel() {
   if (!messagesWired) {
     messagesWired = true;
     const strip = panel.querySelector('.messages-tabs') as HTMLElement;
-    const pick = (key: string | undefined) => showMessagesView(key === 'refused' ? 'refused' : 'threads', null);
+    const pick = (key: string | undefined) => showMessagesView(key === 'files' || key === 'refused' ? key : 'threads', null);
     for (const b of strip.querySelectorAll<HTMLElement>('[data-tab]')) b.addEventListener('click', () => pick(b.dataset.tab));
     wireTabStrip(strip, panel.querySelector('.messages-content') as HTMLElement, pick);
   }
@@ -4392,6 +4401,8 @@ function resetMessagesPanel() {
   messagesTab = 'threads';
   messagesThreadId = null;
   mailThreads = null;
+  mailFiles = null;
+  mailFileOpened = null;
   mailRefusals = null;
   mailThread = null;
   mailListSig = '';
@@ -4410,7 +4421,7 @@ function showMessagesView(tab: MessagesTab, threadId: string | null) {
   const leaving = messagesThreadId;
   disarmMailStop();
   messagesTab = tab;
-  messagesThreadId = tab === 'threads' ? threadId : null;
+  messagesThreadId = tab === 'refused' ? null : threadId;
   messagesGen++;
   mailListSig = '';
   mailThreadDom = null;
@@ -4423,7 +4434,10 @@ function showMessagesView(tab: MessagesTab, threadId: string | null) {
   // returns to the list): put focus on the matching control of the new view.
   if (hadFocus && !panel.contains(document.activeElement)) {
     const content = messagesContent();
-    const row = leaving ? content?.querySelector<HTMLElement>(`.mail-thread-row[data-id="${CSS.escape(leaving)}"]`) : null;
+    const opener = tab === 'files'
+      ? (mailFileOpened ? `.mail-file-open[data-id="${CSS.escape(mailFileOpened)}"]` : null)
+      : (leaving ? `.mail-thread-row[data-id="${CSS.escape(leaving)}"]` : null);
+    const row = leaving && opener ? content?.querySelector<HTMLElement>(opener) : null;
     const built = mailThreadDom as MailThreadDom | null; // renderMessagesPanel() just built it for a thread view
     const target = built?.back ?? row ?? panel.querySelector<HTMLElement>('.messages-tab.active');
     target?.focus();
@@ -4447,6 +4461,10 @@ async function loadMessages(): Promise<void> {
       const refusals = await mailApi.refusals();
       if (gen !== messagesGen) return;
       mailRefusals = refusals;
+    } else if (tab === 'files') {
+      const files = await mailApi.files();
+      if (gen !== messagesGen) return;
+      mailFiles = files;
     } else {
       const threads = await mailApi.threads();
       if (gen !== messagesGen) return;
@@ -4468,6 +4486,7 @@ function renderMessagesPanel() {
   if (!content) return;
   if (messagesThreadId) renderMailThread(content, messagesThreadId);
   else if (messagesTab === 'refused') renderMailRefusals(content);
+  else if (messagesTab === 'files') renderMailFiles(content);
   else renderMailThreads(content);
 }
 
@@ -4501,6 +4520,60 @@ function renderMailThreads(content: HTMLElement) {
   if (focused) list.querySelector<HTMLElement>(`.mail-thread-row[data-id="${CSS.escape(focused)}"]`)?.focus();
 }
 
+// A file's download key, or none: a real link the browser follows and saves (never a fetch, so
+// no byte of the file is read by the page), named by the file in its label, offered only when
+// the view says the file downloads and its id is a file id (fileHref builds no other link). The
+// glyph is Font Awesome's download mark from the bundled Nerd Font (style.css pins that face).
+function mailFileGet(f: { id: string; name: string; canDownload: boolean }): HTMLAnchorElement[] {
+  const href = f.canDownload ? fileHref(f.id) : null;
+  if (!href) return [];
+  return [el('a', {
+    class: 'mail-file-get', href, download: true, 'data-id': f.id,
+    title: `Download ${f.name}`, 'aria-label': `Download ${f.name}`,
+  }, [el('span', { class: 'mail-file-get-icon', 'aria-hidden': 'true' }, ['\uf019'])])];
+}
+
+// The status line's tone comes from the view (removed: the warn LED, as a dropped message;
+// fetched: putty; neither: the dim legend).
+const statusClass = (tone: string) => (tone ? `mail-file-status ${tone}` : 'mail-file-status');
+
+function renderMailFiles(content: HTMLElement) {
+  if (!mailFiles) return mailPlaceholder(content, 'files:loading', 'Loading…');
+  const rows = mailFiles.files.map((e) => ({ id: e.id, ...fileRow(e, allBoxes) }));
+  if (!rows.length) return mailPlaceholder(content, 'files:empty', MAIL_NO_FILES);
+  const usage = usageLine(mailFiles.used, mailFiles.limit);
+  const sig = `files:${JSON.stringify([usage, rows])}`;
+  if (sig === mailListSig) return;
+  mailListSig = sig;
+  const prev = content.querySelector('.mail-files');
+  const top = prev?.scrollTop ?? 0;
+  const active = prev?.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+  const refocus = active?.dataset.id ? `.${active.classList.contains('mail-file-get') ? 'mail-file-get' : 'mail-file-open'}[data-id="${CSS.escape(active.dataset.id)}"]` : null;
+  const list = el('ul', { class: 'mail-files', 'aria-label': 'Files' }, rows.map((r) => el('li', { class: 'mail-file' }, [
+    el('button', {
+      type: 'button', class: 'mail-file-open', 'data-id': r.id, 'data-thread': r.thread,
+      onclick: () => { mailFileOpened = r.id; showMessagesView('files', r.thread); },
+    }, [
+      el('span', { class: 'mail-file-name' }, [r.name]),
+      el('span', { class: 'mail-file-size' }, [r.size]),
+      el('span', { class: 'mail-file-type' }, [r.type]),
+      el('span', { class: 'mail-file-where' }, [
+        el('span', { class: 'mail-file-route' }, [r.route]),
+        el('span', { class: 'mail-file-thread' }, [r.thread]),
+        el('span', { class: statusClass(r.tone) }, [r.status]),
+      ]),
+    ]),
+    ...mailFileGet({ id: r.id, name: r.name, canDownload: r.canDownload }),
+  ])));
+  // The bound on attached bytes, as a seam above the list (the Fleet Jobs drawer's dialect).
+  content.replaceChildren(el('div', { class: 'fleet-seam mail-files-usage' }, [
+    el('span', { class: 'fleet-seam-label' }, ['Storage']),
+    el('span', { class: 'fleet-seam-count' }, [usage]),
+  ]), list);
+  list.scrollTop = top;
+  if (refocus) list.querySelector<HTMLElement>(refocus)?.focus();
+}
+
 function renderMailRefusals(content: HTMLElement) {
   if (!mailRefusals) return mailPlaceholder(content, 'refused:loading', 'Loading…');
   const now = Date.now();
@@ -4523,8 +4596,11 @@ function renderMailRefusals(content: HTMLElement) {
   list.scrollTop = top;
 }
 
-function buildMailThreadDom(content: HTMLElement, id: string): MailThreadDom {
-  const back = el('button', { type: 'button', class: 'mail-back', 'aria-label': 'Back to threads', onclick: () => showMessagesView('threads', null) }, ['← Threads']);
+function buildMailThreadDom(content: HTMLElement, id: string, from: MessagesTab): MailThreadDom {
+  const files = from === 'files';
+  const back = el('button', {
+    type: 'button', class: 'mail-back', 'aria-label': files ? 'Back to files' : 'Back to threads', onclick: () => showMessagesView(from, null),
+  }, [files ? '← Files' : '← Threads']);
   const title = el('span', { class: 'mail-thread-title' });
   const state = el('span', { class: 'mail-thread-state' });
   const stop = el('button', { type: 'button', class: 'fleet-cancel mail-stop', hidden: true, onclick: () => armMailStop(id) }, ['Stop']);
@@ -4541,7 +4617,7 @@ function buildMailThreadDom(content: HTMLElement, id: string): MailThreadDom {
 const MESSAGE_TONES = new Set(['queued', 'handed', 'delivered', 'dropped']);
 
 function renderMailThread(content: HTMLElement, id: string) {
-  if (mailThreadDom?.id !== id) mailThreadDom = buildMailThreadDom(content, id);
+  if (mailThreadDom?.id !== id) mailThreadDom = buildMailThreadDom(content, id, messagesTab);
   const v = mailThreadDom;
   const t = mailThread?.id === id ? mailThread : null;
   if (!t) {
@@ -4550,7 +4626,8 @@ function renderMailThread(content: HTMLElement, id: string) {
   }
   const head = threadHead(t, allBoxes);
   const open = t.state === 'open';
-  const rows = t.messages.map((m) => ({ tone: MESSAGE_TONES.has(m.state) ? m.state : '', ...messageRow(m, t, allBoxes) }));
+  // The fetch lines are part of each row, so a new fetch changes the signature and repaints.
+  const rows = t.messages.map((m) => ({ tone: MESSAGE_TONES.has(m.state) ? m.state : '', ...messageRow(m, t, allBoxes), files: messageFiles(m, allBoxes) }));
   const sig = JSON.stringify([head, open, mailStopping === id, rows]);
   if (sig === v.sig) return;
   const first = v.sig === '' || v.sig === 'loading';
@@ -4568,6 +4645,8 @@ function renderMailThread(content: HTMLElement, id: string) {
   // Keep the reader where they were; one already at the end follows new messages.
   const atEnd = v.list.scrollHeight - v.list.scrollTop - v.list.clientHeight < 4;
   const top = v.list.scrollTop;
+  // A focused download key is focused again in the repainted list.
+  const focusedFile = v.list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
   v.list.replaceChildren(...rows.map((r) => el('li', { class: 'mail-msg' }, [
     el('div', { class: 'mail-msg-head' }, [
       el('span', { class: 'mail-msg-who' }, [r.who]),
@@ -4575,8 +4654,25 @@ function renderMailThread(content: HTMLElement, id: string) {
       el('span', { class: r.tone ? `mail-msg-state ${r.tone}` : 'mail-msg-state' }, [r.state]),
     ]),
     el('pre', { class: 'mail-msg-body' }, [r.body]),
+    // The message's files under its text (none: nothing, so such a message paints as before).
+    ...(r.files.length ? [el('ul', { class: 'mail-msg-files', 'aria-label': 'Files with this message' }, r.files.map((f) => el('li', { class: 'mail-msg-file', 'data-id': f.id }, [
+      el('div', { class: 'mail-file-line' }, [
+        el('span', { class: 'mail-file-name' }, [f.name]),
+        el('span', { class: 'mail-file-size' }, [f.size]),
+        el('span', { class: 'mail-file-type' }, [f.type]),
+        el('span', { class: statusClass(f.tone) }, [f.status]),
+      ]),
+      el('div', { class: 'mail-file-sha' }, [
+        el('span', { class: 'mail-file-sha-label' }, ['SHA-256']),
+        el('span', { class: 'mail-file-sha-value' }, [f.sha256]),
+      ]),
+      // Who fetched it and when, newest first (box output: text only).
+      ...(f.fetches.length ? [el('ul', { class: 'mail-file-fetches', 'aria-label': `Fetches of ${f.name}` }, f.fetches.map((line) => el('li', { class: 'mail-file-fetch' }, [line])))] : []),
+      ...mailFileGet(f),
+    ])))] : []),
   ])));
   v.list.scrollTop = !first && atEnd ? v.list.scrollHeight : top;
+  if (focusedFile) v.list.querySelector<HTMLElement>(`.mail-file-get[data-id="${CSS.escape(focusedFile)}"]`)?.focus();
 }
 
 function disarmMailStop() {

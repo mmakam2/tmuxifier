@@ -19,6 +19,8 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 | status poll interval (ms) | `TMUXIFIER_STATUS_POLL_MS` | `30000` |
 | real-time agent state (`on`/`off`) | `TMUXIFIER_AGENT_WATCH` | `on` |
 | agent messaging (`off`, `false`, `0` or `no` removes it entirely; see [Agent messaging](agent-messaging.md)) | `TMUXIFIER_AGENT_MAIL` | `on` |
+| largest file an agent may attach to a message (MB, 1 to 100; see [Sending files](agent-messaging.md#sending-files)) | `TMUXIFIER_AGENT_MAIL_FILE_MAX_MB` | `25` |
+| most all attached files may hold on the host together (GB, 1 to 100; above it the oldest files' bytes are removed first, never one sent within the last hour) | `TMUXIFIER_AGENT_MAIL_FILES_MAX_GB` | `5` |
 | where local execution runs (`direct`: in the server process, as before; `user-manager`: through the service user's systemd manager, for the sandboxed unit; any other value refuses to start; the shipped systemd unit sets `user-manager`, so set it there, not in `.env`) | `TMUXIFIER_HOST_RUNNER` | `direct` |
 | service check sweep interval (ms, min 5000) | `TMUXIFIER_SERVICE_POLL_MS` | `30000` |
 | SSH ControlPersist seconds | `TMUXIFIER_CONTROL_PERSIST` | `600` |
@@ -96,7 +98,7 @@ their IP.
 
 As an alternative to `.env`, a `config.json` in the repo root works too, using camelCase keys
 (`passwordHash`, `cookieSecret`, `bindAddress`, `port`, `graceSeconds`, `hostKeyPolicy`, `trustProxy`,
-`statusConcurrency`, `statusPollMs`, `agentWatch`, `agentMail`, `servicePollMs`, `controlPersist`, `termFont`, `termFontSize`, `fleetConcurrency`, `fleetTimeoutMs`,
+`statusConcurrency`, `statusPollMs`, `agentWatch`, `agentMail`, `agentMailFileMaxMb`, `agentMailFilesMaxGb`, `servicePollMs`, `controlPersist`, `termFont`, `termFontSize`, `fleetConcurrency`, `fleetTimeoutMs`,
 `fleetMaxJobs`, `fleetMaxOutputBytes`, `healthHistoryMax`, `healthEventsMax`, `healthCpuWarnPct`,
 `healthMemWarnPct`, `healthDiskWarnPct`, `healthThresholdHysteresisPct`, `pvePollMs`, `pveTimeoutMs`, `pveProvisionTimeoutMs`,
 `pveLeaseTimeoutMs`, `pveMaxJobs`, `pveDefaultPubKeyPath`, `authMode`, `publicUrl`, `rpId`,

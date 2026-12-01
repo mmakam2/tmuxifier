@@ -2,6 +2,7 @@ import { test, expect, afterEach } from 'vitest';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { createAgentMailForward, ENSURE_REMOTE, REMOVE_REMOTE, verifyRemote } from '../src/server/agentMailForward.js';
 import { createAgentMailListener } from '../src/server/agentMailListener.js';
@@ -724,6 +725,43 @@ test('stopAll closes every listener and cancels nothing; a later sync does nothi
   expect(fs.existsSync(sockOf(dataDir, 'b'))).toBe(false);
   await fwd.sync(boxes, up);
   expect(world.calls.length).toBe(n);
+});
+
+// ---- attached files: the per-file limit reaches every listener the forward creates ----
+// An upload whose Content-Length is `length`, with a few body bytes, sent as `tmx` would send it on
+// a raw connection (the listener answers before it reads the body and then closes). Resolves with
+// the status line's code and the text, status null when nothing came back.
+function uploadHead(socketPath, length) {
+  return new Promise((resolve) => {
+    const sock = net.connect(socketPath);
+    const chunks = [];
+    sock.on('error', () => {});
+    sock.on('data', (c) => chunks.push(c));
+    sock.on('close', () => {
+      const m = /^HTTP\/1\.1 (\d{3}) [^\r]*\r\n[\s\S]*?\r\n\r\n([\s\S]*)$/.exec(Buffer.concat(chunks).toString('latin1'));
+      resolve(m ? { status: Number(m[1]), text: m[2] } : { status: null, text: '' });
+    });
+    sock.write(`POST /v1/files HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: ${length}\r\nX-Mail-Session: main\r\nX-Mail-Name: notes.txt\r\n\r\nabc`);
+  });
+}
+const MIB = 1024 * 1024;
+
+test('the file size limit the forward is given is the one every listener it creates enforces', async () => {
+  const { dataDir, boxes, up, fwd } = await bench({ forward: { maxFileBytes: 2 * MIB } });
+  await fwd.sync(boxes, up);
+  expect(fwd.status('o').state).toBe('up');
+  expect(fwd.status('b').state).toBe('up');
+  for (const id of ['o', 'b']) {
+    const r = await uploadHead(sockOf(dataDir, id), 2 * MIB + 1);
+    expect(r, id).toEqual({ status: 413, text: 'too large: a file is at most 2 MB\n' });
+  }
+});
+
+test('without maxFileBytes the forward\'s listeners keep their own default limit, 25 MB', async () => {
+  const { dataDir, boxes, up, fwd } = await bench();
+  await fwd.sync([boxes[0]], up);
+  expect(fwd.status('o').state).toBe('up');
+  expect(await uploadHead(sockOf(dataDir, 'o'), 25 * MIB + 1)).toEqual({ status: 413, text: 'too large: a file is at most 25 MB\n' });
 });
 
 // ---- two box entries on one ssh connection (an alias of the same machine) ----

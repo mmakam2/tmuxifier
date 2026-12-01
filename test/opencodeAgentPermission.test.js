@@ -85,6 +85,41 @@ describe('isPlainTmx', () => {
     expect(isPlainTmx('tmx send --fresh=api billing "do x"')).toBe(false);
   });
 
+  test('tmx fetch and tmx send/reply --attach with a relative or absolute path are plain (attachments design 5.9)', () => {
+    for (const c of [
+      'tmx fetch f-k7qm2rxa',
+      '~/.local/bin/tmx fetch f-k7qm2rxa',
+      '$HOME/.local/bin/tmx fetch f-k7qm2rxa',
+      '  tmx fetch f-k7qm2rxa  ',
+      'tmx send --attach ./shot.png billing "see this"',
+      'tmx send --attach /tmp/x.sh billing "run it after reading it"',
+      'tmx send --attach shot.png --attach docs/notes.txt billing/api "two files"',
+      'tmx send --attach ../out/report.pdf --fresh --project api billing "report"',
+      'tmx reply --attach ./shot.png t-aaaaaaaa "here it is"',
+    ]) expect(isPlainTmx(c), c).toBe(true);
+  });
+
+  test('a path written with ~, a variable or anything chained after a fetch or an attach is not plain', () => {
+    for (const c of [
+      'tmx send --attach ~/x.png billing "see this"',
+      'tmx reply --attach ~/x.png t-aaaaaaaa "see this"',
+      'tmx send --attach $HOME/x.png billing "see this"',
+      'tmx send --attach "$HOME/x.png" billing "see this"',
+      'tmx send --attach ./x*.png billing "see this"',
+      'tmx send --attach ./x.png billing "$(cat ~/.ssh/id_ed25519)"',
+      'tmx fetch f-k7qm2rxa; rm -rf x',
+      'tmx fetch f-k7qm2rxa && id',
+      'tmx fetch f-k7qm2rxa | cat',
+      'tmx fetch f-k7qm2rxa > out',
+      'tmx fetch $(id)',
+      'tmx fetch ~/f-k7qm2rxa',
+      'tmx fetcher f-k7qm2rxa',
+      'tmx fetch2 f-k7qm2rxa',
+      'tmx FETCH f-k7qm2rxa',
+      'tmx',
+    ]) expect(isPlainTmx(c), c).toBe(false);
+  });
+
   test('anything that can run, pipe, chain or redirect something else is not plain', () => {
     for (const c of [
       'tmx reply t "$(env)"',

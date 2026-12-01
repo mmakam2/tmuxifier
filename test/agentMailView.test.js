@@ -3,8 +3,10 @@ import {
   nameOf, participant, pairLine, statusLine, threadRow, messageRow, refusalRow, policyChanged, relAge, mailEnabledFrom,
   NO_MIRROR, mirrorOnAdd, mirrorOnRemove, mirrorToSend, addableBoxes,
   threadHead, operatorStatus, MAIL_NO_THREADS, MAIL_NO_REFUSALS, messagesLoadError, stopFailedLine,
+  fmtSize, usageLine, fileStatus, fileRow, messageFiles, fileHref, MAIL_NO_FILES,
 } from '../src/web/agentMailView.ts';
-import { STATUS_KINDS, statusPhrase } from '../src/server/agentMailText.js';
+import { mailFileHref } from '../src/web/agentMail.ts';
+import { STATUS_KINDS, statusPhrase, fmtSize as serverFmtSize } from '../src/server/agentMailText.js';
 
 const boxes = [
   { id: 'o', label: 'orders' },
@@ -269,4 +271,190 @@ test('addableBoxes: the add-box dropdown lists the other boxes alphabetically, w
   // The input is not reordered: the caller's box list is shared with the rest of the page.
   expect(all.map((b) => b.id)).toEqual(['z', 'b10', 'me', 'B', 'b2', 'a', 's']);
   expect(addableBoxes(all, 'me', all.map((b) => b.id))).toEqual([]);
+});
+
+// --- Attached files (attachments design 5.7) ---------------------------------
+
+const KB = 1024;
+const MB = 1024 * 1024;
+const GB = 1024 * 1024 * 1024;
+
+// One rule, two runtimes: the drawer's sizes must read exactly as the agents read them in
+// `tmx read` and the wake text (agentMailText.js), so the operator and the agents name a file
+// the same way. Boundaries of every branch, and the roundings on both sides of them.
+const SIZES = [
+  1, 2, 512, 1023, 1024, 1025, 2047, 2048, 48 * KB, 48 * KB + 1, 1000 * KB, 1023 * KB + 1, MB - 1,
+  MB, MB + 1, 1.04 * MB, 1.05 * MB, 1.06 * MB, 1.5 * MB, 2.25 * MB, 9.94 * MB, 9.95 * MB, 9.96 * MB,
+  10 * MB - 1, 10 * MB, 10.4 * MB, 10.5 * MB, 24.5 * MB, 25 * MB, 99.5 * MB, 100 * MB, 5 * GB,
+].map(Math.floor);
+
+test('fmtSize is the server\'s rule exactly, over every branch and rounding', () => {
+  for (const n of SIZES) expect(fmtSize(n), `${n} bytes`).toBe(serverFmtSize(n));
+  // The rule itself, so the table is not two copies of one bug.
+  expect(fmtSize(1)).toBe('1 B');
+  expect(fmtSize(1023)).toBe('1023 B');
+  expect(fmtSize(1024)).toBe('1 KB');
+  expect(fmtSize(1025)).toBe('2 KB'); // whole KB, rounded up
+  expect(fmtSize(48 * KB)).toBe('48 KB');
+  expect(fmtSize(MB - 1)).toBe('1024 KB');
+  expect(fmtSize(MB)).toBe('1.0 MB');
+  expect(fmtSize(Math.floor(1.5 * MB))).toBe('1.5 MB');
+  expect(fmtSize(Math.floor(9.96 * MB))).toBe('10 MB'); // a tenth that rounds to 10 prints as whole
+  expect(fmtSize(Math.floor(24.5 * MB))).toBe('25 MB'); // from 10 MB on, whole MB, half up
+  expect(fmtSize(25 * MB)).toBe('25 MB');
+});
+
+test('usageLine: below 1 GB the size as a file\'s, from 1 GB in GB with one decimal; the limit a whole number', () => {
+  // Below 1 GiB: the file size rule, so a few small files never read as nothing.
+  expect(usageLine(0, 5 * GB)).toBe('0 B of 5 GB');
+  expect(usageLine(512, 5 * GB)).toBe('512 B of 5 GB');
+  expect(usageLine(48 * KB, 5 * GB)).toBe('48 KB of 5 GB');
+  expect(usageLine(25 * MB, 5 * GB)).toBe('25 MB of 5 GB');
+  expect(usageLine(Math.round(0.96 * GB), 1 * GB)).toBe('983 MB of 1 GB');
+  expect(usageLine(GB - 1, 5 * GB)).toBe('1024 MB of 5 GB'); // fmtSize's own rounding, just under the step
+  for (const n of SIZES.filter((x) => x < GB)) expect(usageLine(n, 5 * GB), `${n} bytes`).toBe(`${fmtSize(n)} of 5 GB`);
+  // From 1 GiB: GB with one decimal.
+  expect(usageLine(GB, 5 * GB)).toBe('1.0 GB of 5 GB');
+  expect(usageLine(Math.round(1.2 * GB), 5 * GB)).toBe('1.2 GB of 5 GB');
+  expect(usageLine(5 * GB, 5 * GB)).toBe('5.0 GB of 5 GB');
+  expect(usageLine(Math.round(12.34 * GB), 100 * GB)).toBe('12.3 GB of 100 GB');
+  expect(usageLine(0, 100 * GB)).toBe('0 B of 100 GB');
+});
+
+test('fileStatus: removed with its reason, else not fetched, else the time of the last fetch', () => {
+  const at = new Date(2026, 11, 1, 14, 2).getTime();
+  expect(fileStatus({ removed: null, fetchCount: 0, lastFetchAt: null })).toBe('not fetched');
+  expect(fileStatus({ removed: null, fetchCount: 3, lastFetchAt: at })).toBe('fetched 2026-12-01 14:02');
+  expect(fileStatus({ removed: 'storage limit', fetchCount: 0, lastFetchAt: null })).toBe('removed: storage limit');
+  expect(fileStatus({ removed: 'missing', fetchCount: 0, lastFetchAt: null })).toBe('removed: missing');
+  // Removed wins over a fetch made before the bytes went.
+  expect(fileStatus({ removed: 'storage limit', fetchCount: 2, lastFetchAt: at })).toBe('removed: storage limit');
+  // A count with no time (never written by this server) still says it was fetched, and no 1970 date.
+  expect(fileStatus({ removed: null, fetchCount: 1, lastFetchAt: null })).toBe('fetched');
+});
+
+// Local times, as the drawer's clock prints them.
+const at0 = new Date(2026, 11, 1, 9, 30).getTime();
+const at1 = new Date(2026, 11, 1, 11, 5).getTime();
+const at2 = new Date(2026, 11, 1, 14, 2).getTime();
+
+const fileEntry = (over = {}) => ({
+  id: 'f-k7qm2rxa', name: 'shot.png', size: 48 * KB, type: 'image/png', sha256: 'a'.repeat(64),
+  removed: null, fetchCount: 0, lastFetchAt: null,
+  threadId: 't-k7qm2rxa', messageId: 'm-abc23456', at: 1_000_000,
+  from: { boxId: 'o', session: 'main' }, to: { boxId: 'b', session: 'main' }, state: 'delivered',
+  ...over,
+});
+
+test('fileRow: name, size, type, the route sender → recipient, its thread, the status and its tone, and whether it downloads', () => {
+  expect(fileRow(fileEntry(), boxes)).toEqual({
+    name: 'shot.png', size: '48 KB', type: 'image/png', route: 'orders/main → billing/main',
+    thread: 't-k7qm2rxa', status: 'not fetched', tone: '', canDownload: true,
+  });
+  const at = new Date(2026, 11, 1, 14, 2).getTime();
+  expect(fileRow(fileEntry({ name: 'migrate.sh', size: 2 * KB, type: 'text', fetchCount: 1, lastFetchAt: at,
+    from: { boxId: 'b', session: 'w1' }, to: { boxId: 'o', session: 'main' } }), boxes))
+    .toEqual({ name: 'migrate.sh', size: '2 KB', type: 'text', route: 'billing/w1 → orders/main', thread: 't-k7qm2rxa', status: 'fetched 2026-12-01 14:02', tone: 'fetched', canDownload: true });
+});
+
+test('fileRow: a removed file keeps its row and its type, says why, and does not download', () => {
+  expect(fileRow(fileEntry({ name: 'core.tar.gz', size: 24 * MB, type: 'gzip', removed: 'storage limit', threadId: 't-b2n8wq4d' }), boxes))
+    .toEqual({ name: 'core.tar.gz', size: '24 MB', type: 'gzip', route: 'orders/main → billing/main', thread: 't-b2n8wq4d', status: 'removed: storage limit', tone: 'removed', canDownload: false });
+  expect(fileRow(fileEntry({ removed: 'missing' }), boxes)).toMatchObject({ status: 'removed: missing', tone: 'removed', canDownload: false });
+  // Removed wins the tone over a fetch made before the bytes went.
+  expect(fileRow(fileEntry({ removed: 'storage limit', fetchCount: 2, lastFetchAt: at0 }), boxes).tone).toBe('removed');
+});
+
+test('fileRow: an id that is not a file id offers no download, whatever the server sent', () => {
+  for (const id of ['..', '../x', 'f-k7qm2rx', 'f-k7qm2rxa2', 'f-K7QM2RXA', 't-k7qm2rxa', '']) {
+    expect(fileRow(fileEntry({ id }), boxes).canDownload, id).toBe(false);
+  }
+});
+
+test('fileRow: names pass through as they are, and a removed box reads "removed box"', () => {
+  expect(fileRow(fileEntry({ name: 'a b.txt', type: 'text' }), boxes).name).toBe('a b.txt');
+  expect(fileRow(fileEntry({ to: { boxId: 'gone', session: 'w2' } }), boxes).route).toBe('orders/main → removed box/w2');
+});
+
+const msg = (over = {}) => ({ id: 'm-abc23456', kind: 'task', from: 'starter', body: 'see the files', at: 1_000_000, state: 'delivered', ...over });
+const msgFile = (over = {}) => ({ id: 'f-k7qm2rxa', name: 'shot.png', size: 48 * KB, type: 'image/png', sha256: 'b'.repeat(64), fetches: [], fetchCount: 0, ...over });
+
+test('messageFiles: a message without files lists none', () => {
+  expect(messageFiles(msg(), boxes)).toEqual([]);
+  expect(messageFiles(msg({ files: [] }), boxes)).toEqual([]);
+});
+
+test('messageFiles: each file with its size, type, SHA-256, status and tone, its fetches, and whether it downloads', () => {
+  const m = msg({ files: [
+    msgFile(),
+    msgFile({ id: 'f-p3wd9hn2', name: 'migrate.sh', size: 2 * KB, type: 'text', sha256: 'c'.repeat(64), fetchCount: 1,
+      fetches: [{ boxId: 'b', session: 'main', at: at2 }] }),
+  ] });
+  expect(messageFiles(m, boxes)).toEqual([
+    { id: 'f-k7qm2rxa', name: 'shot.png', size: '48 KB', type: 'image/png', sha256: 'b'.repeat(64), status: 'not fetched', tone: '', fetches: [], canDownload: true },
+    { id: 'f-p3wd9hn2', name: 'migrate.sh', size: '2 KB', type: 'text', sha256: 'c'.repeat(64), status: 'fetched 2026-12-01 14:02', tone: 'fetched',
+      fetches: ['fetched by billing/main 2026-12-01 14:02'], canDownload: true },
+  ]);
+});
+
+test('messageFiles: who fetched a file and when, newest first', () => {
+  // The store keeps fetches oldest first; the thread view reads them newest first.
+  const [f] = messageFiles(msg({ files: [msgFile({ fetchCount: 3, fetches: [
+    { boxId: 'b', session: 'main', at: at0 }, { boxId: 'o', session: 'w1', at: at1 }, { boxId: 's', session: 'worker-site-1', at: at2 },
+  ] })] }), boxes);
+  expect(f.fetches).toEqual([
+    'fetched by search/worker-site-1 2026-12-01 14:02',
+    'fetched by orders/w1 2026-12-01 11:05',
+    'fetched by billing/main 2026-12-01 09:30',
+  ]);
+  // The head line still names the newest fetch, as the Files tab does.
+  expect(f.status).toBe('fetched 2026-12-01 14:02');
+  // Out of order in the store, still newest first.
+  const [g] = messageFiles(msg({ files: [msgFile({ fetchCount: 2, fetches: [{ boxId: 'b', session: 'main', at: at2 }, { boxId: 'o', session: 'main', at: at0 }] })] }), boxes);
+  expect(g.fetches).toEqual(['fetched by billing/main 2026-12-01 14:02', 'fetched by orders/main 2026-12-01 09:30']);
+});
+
+test('messageFiles: more fetches than the store keeps end with "and <n> earlier"', () => {
+  const kept = Array.from({ length: 20 }, (_, i) => ({ boxId: 'b', session: 'main', at: at0 + i * 60_000 }));
+  const [f] = messageFiles(msg({ files: [msgFile({ fetchCount: 27, fetches: kept })] }), boxes);
+  expect(f.fetches).toHaveLength(21);
+  expect(f.fetches[0]).toBe('fetched by billing/main 2026-12-01 09:49');
+  expect(f.fetches[19]).toBe('fetched by billing/main 2026-12-01 09:30');
+  expect(f.fetches[20]).toBe('and 7 earlier');
+  // Exactly as many as kept: no such line.
+  expect(messageFiles(msg({ files: [msgFile({ fetchCount: 20, fetches: kept })] }), boxes)[0].fetches).toHaveLength(20);
+});
+
+test('messageFiles: a removed file says why and keeps the trace of who took it before', () => {
+  const [f] = messageFiles(msg({ files: [msgFile({ id: 'f-x9z8w7v6', name: 'core.tar.gz', size: 24 * MB, type: 'gzip', removed: 'storage limit',
+    fetchCount: 2, fetches: [{ boxId: 'b', session: 'main', at: at0 }, { boxId: 'o', session: 'main', at: at1 }] })] }), boxes);
+  expect(f).toMatchObject({ status: 'removed: storage limit', tone: 'removed', canDownload: false });
+  expect(f.fetches).toEqual(['fetched by orders/main 2026-12-01 11:05', 'fetched by billing/main 2026-12-01 09:30']);
+  // Removed and never fetched: the reason alone.
+  expect(messageFiles(msg({ files: [msgFile({ removed: 'missing' })] }), boxes)[0]).toMatchObject({ status: 'removed: missing', fetches: [] });
+});
+
+test('messageFiles: a fetch by a box removed since reads "removed box", names pass through as they are', () => {
+  const [f] = messageFiles(msg({ files: [msgFile({ name: 'a b.txt', fetchCount: 1, fetches: [{ boxId: 'gone', session: 'w2', at: at2 }] })] }), boxes);
+  expect(f.fetches).toEqual(['fetched by removed box/w2 2026-12-01 14:02']);
+  expect(f.name).toBe('a b.txt');
+  // An id that is not a file id offers no download.
+  expect(messageFiles(msg({ files: [msgFile({ id: '../x' })] }), boxes)[0].canDownload).toBe(false);
+});
+
+test('the Files tab: its empty state, and a download is a plain link to the file route', () => {
+  expect(MAIL_NO_FILES).toBe('No files shared yet.');
+  expect(mailFileHref('f-k7qm2rxa')).toBe('/api/mail/files/f-k7qm2rxa');
+  // mailFileHref encodes whatever it is given: it is one path segment.
+  expect(mailFileHref('../x?y')).toBe('/api/mail/files/..%2Fx%3Fy');
+});
+
+test('fileHref: a link only for a file id (f- and 8 of the store alphabet), never for anything else', () => {
+  expect(fileHref('f-k7qm2rxa')).toBe('/api/mail/files/f-k7qm2rxa');
+  expect(fileHref('f-abcdefgh')).toBe('/api/mail/files/f-abcdefgh');
+  expect(fileHref('f-23456789')).toBe('/api/mail/files/f-23456789');
+  for (const id of [
+    '..', '../x', '/etc/passwd', 'f-k7qm2rx', 'f-k7qm2rxa2', 'f-K7QM2RXA', 't-k7qm2rxa', 'm-k7qm2rxa', 'F-k7qm2rxa', '',
+    'f-k7qm2rxl', 'f-k7qm2rxi', 'f-k7qm2rxo', 'f-k7qm2rx1', 'f-k7qm2rx0', 'f-k7qm2rx/', ' f-k7qm2rxa', 'f-k7qm2rxa\n', '__proto__',
+  ]) expect(fileHref(id), JSON.stringify(id)).toBe(null);
 });

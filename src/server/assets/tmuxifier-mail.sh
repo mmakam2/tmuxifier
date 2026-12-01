@@ -1,26 +1,75 @@
 #!/bin/sh
 # tmuxifier-mail
 #
-# tmx: agent mail on a Tmuxifier box (design 6.6, 6.7). Installed as ~/.tmuxifier-mail/tmx and
-# always run as `sh <path>`, so it never depends on the login shell. POSIX sh only (dash, bash
-# --posix, busybox ash); tools: curl, tmux, sed, grep (with -o), sort, mkdir, rm, sleep, cat,
-# printf.
+# tmx: agent mail on a Tmuxifier box (design 6.6, 6.7; attached files: attachments design 5.6).
+# Installed as ~/.tmuxifier-mail/tmx and always run as `sh <path>`, so it never depends on the
+# login shell. POSIX sh only (dash, bash --posix, busybox ash); tools: curl, tmux, sed, grep (with
+# -o), sort, mkdir, rm, rmdir, sleep, cat, printf, wc, ls, find (with -maxdepth), chmod, mv, and
+# sha256sum or `shasum -a 256` when one is there (with neither, a fetched file's digest is not
+# checked).
 #
 # It speaks HTTP over the unix socket ${TMUXIFIER_MAIL_SOCK:-$HOME/.tmuxifier-mail/sock}, which
 # Tmuxifier forwards onto the box. Every parameter travels through `curl --data-urlencode` (`-G`
-# for a GET); a message body is always fed to curl on stdin (`body@-`), so it never appears in
-# curl's argv. The server's answers are already worded for the agent: they are printed, never
-# evaluated, and nothing from them, from an argument or from stdin builds a path or a command.
-# The only path built from input is the waiter's lock, from the pane id's digits, validated.
+# for a GET), except an upload's two, which are headers (X-Mail-Session from tmux, X-Mail-Name
+# checked against the file name rule below); a message body is always fed to curl on stdin
+# (`body@-`), and so is an attached file, opened by the shell (`--data-binary @-`), so neither the
+# body nor the file nor its path ever appears in curl's argv. The server's answers are already
+# worded for the agent: they are printed, never evaluated, and nothing from them, from an
+# argument or from stdin builds a command. The paths built from input are three:
+#   - the waiter's lock, from the pane id's digits, validated;
+#   - an attached file's real path, from the agent's own --attach argument, which the attach
+#     fence (below) decides whether to read at all;
+#   - the one path an answer helps build, and it is fenced: `tmx fetch <id>` writes only
+#     $HOME/.tmuxifier-mail/files/<id>/<name>. <id> is the argument, checked as a file id before
+#     any request; <name> is the answer's X-Mail-Name only when it passes the file name rule here
+#     (letters, digits, space, . _ -, at most 128, the first a letter or digit, not ending in a
+#     space: so no "/", no "..", no leading "." or "-"), else the literal `file`. So the result is
+#     always a direct child of that one folder. No variable but HOME (which must be absolute)
+#     moves it, and a files/ or <id>/ folder that is a symlink is refused.
 #
-#   tmx who|send|reply|wait|read|inbox ...   user commands (usage below). Exit 0 on a 2xx answer
-#                                            (printed to stdout), 1 on a refusal or bad input
-#                                            (to stderr), 2 on a usage error or outside tmux, 3
-#                                            when there is no socket file (messaging is not
-#                                            turned on for this box: said at once, no retry),
-#                                            when the socket stays unreachable after 5 attempts,
-#                                            or when a send/reply failed after connecting
-#                                            (never retried: it may have arrived).
+#   tmx who|send|reply|wait|read|inbox|fetch ...
+#                   user commands (usage below). Exit 0 on a 2xx answer (printed to stdout), 1 on
+#                   a refusal or bad input (to stderr), 2 on a usage error, outside tmux, or when
+#                   tmx refuses an attached file, an empty text with files, or a fetch folder
+#                   (before any request), 3 when there is no socket file (messaging is not turned
+#                   on for this box: said at once, no retry), when the socket stays unreachable
+#                   after 5 attempts, or when a send/reply failed after connecting (never retried:
+#                   it may have arrived).
+#   --attach <path> (send and reply, up to 5, before the target) The attach fence. Setup allows
+#                   every `tmx` command, so tmx runs with no permission prompt, and what it can
+#                   read an agent can send unasked. So before any request, and for every path,
+#                   each failing with exit 2 and one line: the path is not a symlink, and names a
+#                   regular, readable file; its real path (its folder resolved with `cd -P`, plus
+#                   the base name; the leading slashes of that real path are reduced to one,
+#                   since bash's `pwd -P` may print two) is not under /proc/, /sys/ or /dev/ (no
+#                   project file lives there, and /proc/<pid>/environ holds a whole environment:
+#                   refused with the hidden-file message), and in it no component starts with "."
+#                   (the base name included), except that a `.claude` component directly
+#                   followed by a `worktrees` FOLDER is skipped as a pair (Claude Code's
+#                   worktrees; a file named `worktrees` in `.claude` is a file in a hidden folder,
+#                   and every other component, before and after the pair, is checked); the base
+#                   name passes the file name rule (above);
+#                   and the file holds 1 byte to 100 MB (the ceiling of the server's setting,
+#                   which is the authority on the limit). This is a fence against a prompt-free
+#                   read, not a boundary: a file swapped between the check and the open is not
+#                   defended against. The message text is taken next, and one that is empty or
+#                   only blanks is refused (exit 2, "tmx: the message is empty; say what the
+#                   files are", no request: Tmuxifier would refuse it after the uploads). Then
+#                   each file is uploaded (POST /v1/files) from its real path, retried like a
+#                   read; any other answer than a file id ends the command (exit 1, naming the
+#                   file) and nothing is sent (what was uploaded expires on the server). The ids
+#                   go with the one send or reply request as `files`, whose never-retry rule is
+#                   unchanged.
+#   tmx fetch <id>  Downloads to a temporary file in $HOME/.tmuxifier-mail/files/<id>/ (both
+#                   folders 0700; the temporary files are removed on any exit, and the folder too
+#                   when that leaves it empty), compares the X-Mail-Sha256 digest when a tool can,
+#                   sets 0600 (never executable), renames it to <name> (above) and prints that
+#                   path alone (a symlink waiting at that path is replaced, never followed: `mv -f`
+#                   onto a symlink to a folder would move the file into that folder; a folder
+#                   there is refused). Then it removes every direct child of files/ named like a
+#                   file id that is a real folder (never a symlink, file, FIFO or socket) whose
+#                   own modification time is more than 7 days old; nothing else there is touched.
+#                   Retried like a read.
 #   tmx hook-wait   Claude Code SessionStart/Stop hook (asyncRewake). One waiter per pane, through
 #                   the lock directory $HOME/.tmuxifier-mail/wait.<pane digits>.lock holding its
 #                   pid. Holds GET /v1/wait: 200 prints the wake text to stderr and exits 2 (Claude
@@ -71,7 +120,7 @@
 # own shell. Under OpenCode that is wrong: the agent's shell commands run from OpenCode's one
 # shared server, whose environment is the first TUI's forever, so the Tmuxifier plugin tags each
 # command with its own pane in TMUXIFIER_MAIL_PANE (design 6.9). The user commands (who, send,
-# reply, wait, read, inbox; never hook-wait or hook-ack, which Claude Code starts in its own
+# reply, wait, read, inbox, fetch; never hook-wait or hook-ack, which Claude Code starts in its own
 # pane and which ignore the variable entirely) read it first:
 #   unset or empty          under OpenCode (OPENCODE or OPENCODE_TERMINAL non-empty: OpenCode
 #                           sets OPENCODE_TERMINAL=1 in every shell it runs, the agent's and the
@@ -106,6 +155,7 @@ umask 077
 set -f
 IFS=$(printf ' \t\n.')
 IFS=${IFS%.}
+unset CDPATH # a relative `cd` (an attached file's folder) never searches anywhere else
 
 SOCK=${TMUXIFIER_MAIL_SOCK:-$HOME/.tmuxifier-mail/sock}
 URL=http://localhost
@@ -113,18 +163,33 @@ ID_CH='[abcdefghjkmnpqrstuvwxyz23456789]'
 ID_BRE="$ID_CH\\{8\\}"
 UPPER=ABCDEFGHIJKLMNOPQRSTUVWXYZ
 LOWER=abcdefghijklmnopqrstuvwxyz
+NL='
+'
+CR=$(printf '\r')
+TAB=$(printf '\t')
+# What an empty message text may hold (see need_text), spelled out rather than a class, which
+# follows the locale.
+BLANKS=" $TAB$NL$CR$(printf '\v\f')"
+HIDDEN_FILE='a hidden file, or a file in a hidden folder, is not sent; copy it to a plain name first if it should be'
+NAME_RULE='a file name is letters, digits, space, . _ - (at most 128, starting with a letter or digit); copy the file to such a name'
+# Never from the environment: the --attach slots (see add_attach), the file being uploaded, the
+# uploaded ids, and what a fetch writes.
+NATT=0 P1= P2= P3= P4= P5= R1= R2= R3= R4= R5= N1= N2= N3= N4= N5=
+UP_PATH= UP_NAME= FILE_IDS= FETCH_DIR= FETCH_HDR= FETCH_PART=
 
 usage() {
   cat >&2 <<'EOF'
 usage:
   tmx who [box]                      who this session may message, and who is listening
-  tmx send [--fresh [--project <name>]] <target> ["text"]
+  tmx send [--attach <path>]... [--fresh [--project <name>]] <target> ["text"]
                                      start a thread; text from the argument or stdin; prints the id
                                      --fresh starts a new agent on the box
-  tmx reply <thread> ["text"]        answer, or ask a question back
+  tmx reply [--attach <path>]... <thread> ["text"]
+                                     answer, or ask a question back
   tmx wait <thread>... [-t seconds]  block until a reply arrives on any of them (default 90 s)
   tmx read <thread>                  print the whole thread
   tmx inbox                          print messages waiting for this session
+  tmx fetch <file-id>                download a file a message carries; prints where it is
 EOF
   exit 2
 }
@@ -153,6 +218,27 @@ is_thread() {
     t-$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH) return 0 ;;
   esac
   return 1
+}
+
+is_file() {
+  case $1 in
+    f-$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH$ID_CH) return 0 ;;
+  esac
+  return 1
+}
+
+# The file name rule (the server's, /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$/), and one more: no space
+# at the end, which HTTP would strip from the X-Mail-Name header. The characters are spelled out
+# (a range such as A-Z in a pattern follows the locale), so a byte outside them never passes.
+is_name() {
+  case $1 in
+    [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\ ._-]*|*' ') return 1 ;;
+  esac
+  [ "${#1}" -le 128 ]
 }
 
 # A pane id: % and 1 to 9 digits. Nothing else is ever used to name a pane.
@@ -211,9 +297,11 @@ fold() {
 
 # ---- user commands ----
 
-# One request. call METHOD PATH MAXTIME [curl data args...]. With HAS_BODY set, $BODY goes to
-# curl on stdin as the `body` field. Sets RESP (the answer) and CODE (the HTTP status, 000 when
-# none came); returns curl's exit status.
+# One request. call METHOD PATH MAXTIME [curl data args...]. With UP_PATH set (an upload), the
+# file at that real path goes to curl on stdin as the raw body, with UP_NAME and the session as
+# headers (the form fact M5 measured: curl sends a Content-Length for it); else with HAS_BODY set,
+# $BODY goes to curl on stdin as the `body` field. Sets RESP (the answer) and CODE (the HTTP
+# status, 000 when none came); returns curl's exit status.
 call() {
   _method=$1 _path=$2 _max=$3
   case ${TMUXIFIER_MAIL_TEST_MAX_TIME:-} in
@@ -222,7 +310,11 @@ call() {
   esac
   shift 3
   [ "$_method" = GET ] && set -- -G "$@"
-  if [ -n "${HAS_BODY:-}" ]; then
+  if [ -n "$UP_PATH" ]; then
+    _out=$(curl -q -s --noproxy '*' --unix-socket "$SOCK" -m "$_max" -H 'Expect:' \
+      -H 'Content-Type: application/octet-stream' -H "X-Mail-Session: $SESSION" -H "X-Mail-Name: $UP_NAME" \
+      -w '%{http_code}' --data-binary @- "$URL$_path" < "$UP_PATH")
+  elif [ -n "${HAS_BODY:-}" ]; then
     _out=$(printf '%s' "$BODY" | curl -q -s --noproxy '*' --unix-socket "$SOCK" -m "$_max" -H 'Expect:' \
       -w '%{http_code}' --data-urlencode "session=$SESSION" "$@" --data-urlencode 'body@-' "$URL$_path")
   else
@@ -244,7 +336,9 @@ call() {
 # send or a reply, which must never arrive twice) every other transport failure happened after
 # the connection was made (52/56, a timeout through a stalled forward, a send error...), so the
 # message may have arrived: no retry, exit 3 with a warning saying how to check ($ONCE). For a
-# read, a failure other than 7/52/56 is reported as unreachable at once and never retried.
+# read, a failure other than 7/52/56 is reported as unreachable at once and never retried. An
+# upload and a fetch are reads here: a repeated upload only leaves a staged file that expires, and
+# a repeated fetch writes the same path.
 ONCE=
 request() {
   _n=1
@@ -302,6 +396,19 @@ take_body() {
   BODY=${BODY%.}
 }
 
+# With files attached, a text that is empty or holds only BLANKS is refused (exit 2) before any
+# upload: Tmuxifier refuses such a text too, but only after every file went up. It strips CR, VT
+# and FF as control characters and trims space, tab and newline, so a text of BLANKS alone is
+# empty to it as well, and this never refuses a text it would take. A message without files is
+# left to Tmuxifier, as before.
+need_text() {
+  [ "$NATT" -gt 0 ] || return 0
+  case $BODY in
+    *[!$BLANKS]*) return 0 ;;
+  esac
+  misuse 'the message is empty; say what the files are'
+}
+
 ready() {
   if [ -n "$VIA_PANE" ]; then
     in_tmux && session_now || unidentified
@@ -309,6 +416,151 @@ ready() {
     in_tmux && session_now || { printf 'tmx: run this inside a tmux session\n' >&2; exit 2; }
   fi
   command -v curl >/dev/null 2>&1 || fail 'curl is not installed'
+}
+
+# ---- attached files (the attach fence: see the header) ----
+
+# Records one --attach value ($1, the path as given) in the next of five slots: P<n> holds the
+# path as given, and check_attaches fills R<n> (its real path) and N<n> (its base name). Fixed
+# slots, because a path may hold any byte but NUL, so no list in one string could carry them.
+add_attach() {
+  [ "$NATT" -lt 5 ] || misuse 'a message carries at most 5 files'
+  NATT=$((NATT + 1))
+  case $NATT in
+    1) P1=$1 ;;
+    2) P2=$1 ;;
+    3) P3=$1 ;;
+    4) P4=$1 ;;
+    5) P5=$1 ;;
+  esac
+}
+
+# Sets AP, AR and AN from slot $1.
+slot() {
+  case $1 in
+    1) AP=$P1 AR=$R1 AN=$N1 ;;
+    2) AP=$P2 AR=$R2 AN=$N2 ;;
+    3) AP=$P3 AR=$R3 AN=$N3 ;;
+    4) AP=$P4 AR=$R4 AN=$N4 ;;
+    5) AP=$P5 AR=$R5 AN=$N5 ;;
+  esac
+}
+
+# True when a component of the absolute path $1 starts with ".", the pair `.claude` `worktrees`
+# (two consecutive components, `worktrees` a folder in the path, never the last component)
+# excepted. Every other component counts, the last included.
+hidden() {
+  _rest=${1#/}
+  while [ -n "$_rest" ]; do
+    _c=${_rest%%/*}
+    case $_rest in */*) _rest=${_rest#*/} ;; *) _rest= ;; esac
+    case $_c in
+      .claude)
+        case $_rest in
+          worktrees/*)
+            _rest=${_rest#*/}
+            continue
+            ;;
+        esac
+        return 0
+        ;;
+      .*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Checks one --attach path ($1) against the fence and sets REAL (its real path, which is what is
+# opened) and BASE (its base name). Every refusal is one line and exit 2.
+check_file() {
+  [ -L "$1" ] && misuse "$HIDDEN_FILE"
+  { [ -f "$1" ] && [ -r "$1" ]; } || misuse "$1 is not a readable file"
+  BASE=${1##*/}
+  # The folder, taken without dirname: a command substitution would drop a newline that ends a
+  # folder's name, and `cd` would then resolve another folder than the file's.
+  case $1 in
+    */*) _rd=${1%/*} ;;
+    *) _rd=. ;;
+  esac
+  case $_rd in
+    '') _rd=/ ;;
+    /*) ;;
+    *) _rd=./$_rd ;; # never an operand `cd` reads as `-` (the previous directory)
+  esac
+  _rd=$(cd -P -- "$_rd" 2>/dev/null && pwd -P && printf x) || misuse "$1 is not a readable file"
+  _rd=${_rd%x}
+  _rd=${_rd%"$NL"}
+  REAL=${_rd%/}/$BASE
+  # One leading slash, once, here, so every check below and the open see one form of the path.
+  # bash's `pwd -P` keeps exactly two leading slashes (POSIX leaves `//` implementation-defined;
+  # Linux reads it as `/`) when the argument, a symlink's target or an inherited PWD starts with
+  # `//`; dash and busybox print one. Measured: interior `//`, `/./` and a trailing `/` come out
+  # of `cd -P` + `pwd -P` resolved under all three, so only the leading run needs this.
+  while :; do
+    case $REAL in
+      //*) REAL=${REAL#/} ;;
+      *) break ;;
+    esac
+  done
+  # No project file lives in these, and /proc/<pid>/environ holds a process's whole environment
+  # (on a seeded box, the Claude token): refused like a hidden file, on the real path, so a
+  # symlinked folder into one of them is caught, and /proc/self is caught by this line itself.
+  case $REAL in /proc/*|/sys/*|/dev/*) misuse "$HIDDEN_FILE" ;; esac
+  hidden "$REAL" && misuse "$HIDDEN_FILE"
+  # The real path names the directory entry checked above; checked again as what is opened.
+  { [ ! -L "$REAL" ] && [ -f "$REAL" ] && [ -r "$REAL" ]; } || misuse "$1 is not a readable file"
+  is_name "$BASE" || misuse "$BASE: $NAME_RULE"
+  _size=$(wc -c 2>/dev/null < "$REAL") || misuse "$1 is not a readable file"
+  _size=${_size##*[!0123456789]} # wc may pad the number with blanks
+  case $_size in ''|*[!0123456789]*) misuse "$1 is not a readable file" ;; esac
+  [ "$_size" -gt 0 ] || misuse "$1 is empty"
+  [ "$_size" -le 104857600 ] || misuse "$1 is larger than 100 MB"
+}
+
+# Every --attach path, checked before any request.
+check_attaches() {
+  _i=0
+  while [ "$_i" -lt "$NATT" ]; do
+    _i=$((_i + 1))
+    slot "$_i"
+    check_file "$AP"
+    case $_i in
+      1) R1=$REAL N1=$BASE ;;
+      2) R2=$REAL N2=$BASE ;;
+      3) R3=$REAL N3=$BASE ;;
+      4) R4=$REAL N4=$BASE ;;
+      5) R5=$REAL N5=$BASE ;;
+    esac
+  done
+}
+
+# Uploads every attached file in order and sets FILE_IDS (comma separated). The first one that
+# is not answered with a file id ends the command, exit 1, naming that file: nothing is sent.
+upload_attaches() {
+  FILE_IDS=
+  _i=0
+  while [ "$_i" -lt "$NATT" ]; do
+    _i=$((_i + 1))
+    slot "$_i"
+    UP_PATH=$AR UP_NAME=$AN
+    request POST /v1/files 300
+    UP_PATH= UP_NAME=
+    case $CODE in
+      2??) ;;
+      *)
+        [ -n "$RESP" ] || RESP="the mail service answered $CODE
+"
+        printf 'tmx: nothing was sent; %s: %s' "$AP" "$RESP" >&2
+        exit 1
+        ;;
+    esac
+    _fid=${RESP%"$NL"}
+    if ! is_file "$_fid"; then
+      printf 'tmx: nothing was sent; %s: the mail service did not answer with a file id\n' "$AP" >&2
+      exit 1
+    fi
+    FILE_IDS=${FILE_IDS:+$FILE_IDS,}$_fid
+  done
 }
 
 cmd_who() {
@@ -339,16 +591,23 @@ cmd_who() {
   exit 0
 }
 
-# tmx send [--fresh [--project <name>]] <target> ["text"]. --fresh asks the box for a new agent
-# (the `fresh` field: empty, or the project name). The name is checked here for its characters,
-# its first one and its length, as a courtesy that says so before any request: the listener is
-# the authority (PROJECT_NAME_RE). An option after the target is refused rather than sent as the
-# message text (only an argument that is exactly `--fresh` or `--project`: a text that merely
-# starts with one is a text).
+# tmx send [--attach <path>]... [--fresh [--project <name>]] <target> ["text"]. --fresh asks the
+# box for a new agent (the `fresh` field: empty, or the project name). The name is checked here
+# for its characters, its first one and its length, as a courtesy that says so before any
+# request: the listener is the authority (PROJECT_NAME_RE). --attach (up to 5, in any order with
+# the others) attaches a file (see the header). An option after the target is refused rather
+# than sent as the message text (only an argument that is exactly `--fresh`, `--project` or
+# `--attach`: a text that merely starts with one is a text).
 cmd_send() {
   _fresh= _project= _named=
   while [ "$#" -gt 0 ]; do
     case $1 in
+      --attach)
+        [ "$#" -ge 2 ] || misuse '--attach needs a file path'
+        case $2 in -*) misuse '--attach needs a file path' ;; esac
+        add_attach "$2"
+        shift 2
+        ;;
       --fresh)
         [ -z "$_fresh" ] || misuse '--fresh is given more than once'
         _fresh=1
@@ -369,9 +628,19 @@ cmd_send() {
       *) break ;;
     esac
   done
+  # More than a target and a text, one of them an option word: an agent's first try puts the
+  # option after the target. One line with the form that works, not the usage (live walk, M1).
+  if [ "$#" -gt 2 ]; then
+    for _opt in "$@"; do
+      case $_opt in
+        --attach) misuse 'options come before the target: tmx send --attach <path> <target> "text"' ;;
+        --fresh|--project) misuse 'options come before the target' ;;
+      esac
+    done
+  fi
   case $# in 1|2) ;; *) usage ;; esac
   if [ "$#" = 2 ]; then
-    case $2 in --fresh|--project) misuse 'options come before the target' ;; esac
+    case $2 in --fresh|--project|--attach) misuse 'options come before the target' ;; esac
   fi
   _target=$1
   if [ -n "$_named" ] && [ -z "$_fresh" ]; then
@@ -380,25 +649,55 @@ cmd_send() {
   case $_target in
     */*) [ -z "$_fresh" ] || misuse '--fresh takes a box name, not box/session' ;;
   esac
+  check_attaches
   ready
   if [ "$#" = 2 ]; then take_body 1 "$2"; else take_body 0; fi
+  need_text
+  upload_attaches
   ONCE='ask the operator, or look for an answer with "tmx inbox"'
-  if [ -n "$_fresh" ]; then
-    request POST /v1/threads 30 --data-urlencode "to=$_target" --data-urlencode "fresh=$_project"
-  else
-    request POST /v1/threads 30 --data-urlencode "to=$_target"
-  fi
+  set -- --data-urlencode "to=$_target"
+  [ -z "$_fresh" ] || set -- "$@" --data-urlencode "fresh=$_project"
+  [ -z "$FILE_IDS" ] || set -- "$@" --data-urlencode "files=$FILE_IDS"
+  request POST /v1/threads 30 "$@"
   finish
 }
 
+# tmx reply [--attach <path>]... <thread> ["text"].
 cmd_reply() {
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --attach)
+        [ "$#" -ge 2 ] || misuse '--attach needs a file path'
+        case $2 in -*) misuse '--attach needs a file path' ;; esac
+        add_attach "$2"
+        shift 2
+        ;;
+      *) break ;;
+    esac
+  done
+  # As in cmd_send: the option after the thread id, with a text.
+  if [ "$#" -gt 2 ]; then
+    for _opt in "$@"; do
+      case $_opt in --attach) misuse 'options come before the thread id: tmx reply --attach <path> <thread> "text"' ;; esac
+    done
+  fi
   case $# in 1|2) ;; *) usage ;; esac
+  if [ "$#" = 2 ]; then
+    case $2 in --attach) misuse 'options come before the thread id' ;; esac
+  fi
   is_thread "$1" || fail 'not a thread id (t- and 8 letters or digits)'
   _thread=$1
+  check_attaches
   ready
   if [ "$#" = 2 ]; then take_body 1 "$2"; else take_body 0; fi
+  need_text
+  upload_attaches
   ONCE="run \"tmx read $_thread\""
-  request POST "/v1/threads/$_thread/messages" 30
+  if [ -n "$FILE_IDS" ]; then
+    request POST "/v1/threads/$_thread/messages" 30 --data-urlencode "files=$FILE_IDS"
+  else
+    request POST "/v1/threads/$_thread/messages" 30
+  fi
   finish
 }
 
@@ -439,6 +738,103 @@ cmd_wait() {
   ready
   request GET /v1/replies $((_secs + 30)) --data-urlencode "threads=$_threads" --data-urlencode "timeout=$_secs"
   finish
+}
+
+# ---- fetch (the one fenced path an answer builds: see the header) ----
+
+# On any exit of a fetch: its two temporary files go, and its folder too when that leaves it
+# empty (a fetch that failed writes nothing).
+fetch_cleanup() {
+  rm -f "$FETCH_HDR" "$FETCH_PART" 2>/dev/null
+  rmdir "$FETCH_DIR" 2>/dev/null
+}
+
+# Sets _v to $1 without the blanks it starts with.
+lstrip() {
+  _v=$1
+  while :; do
+    case $_v in
+      ' '*|"$TAB"*) _v=${_v#?} ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+# Removes the direct children of the files folder $1 that are named like a file id, are a real
+# folder (not a symlink, not a file, FIFO or socket), and whose own modification time is more than
+# 7 days old. Listed with ls, not a glob (the script runs under set -f); nothing else in the
+# folder is touched.
+prune_files() {
+  ls -A "$1" 2>/dev/null | while IFS= read -r _c; do
+    is_file "$_c" || continue
+    [ -L "$1/$_c" ] && continue
+    [ -d "$1/$_c" ] || continue
+    [ -n "$(find "$1/$_c" -maxdepth 0 -mtime +7 2>/dev/null)" ] || continue
+    rm -rf -- "$1/$_c"
+  done
+}
+
+cmd_fetch() {
+  [ "$#" = 1 ] || usage
+  is_file "$1" || fail 'not a file id (f- and 8 letters or digits)'
+  ready
+  case ${HOME:-} in
+    /*) ;;
+    *) misuse 'HOME is not an absolute path, so there is no folder to fetch into' ;;
+  esac
+  _files=$HOME/.tmuxifier-mail/files
+  FETCH_DIR=$_files/$1
+  [ -L "$_files" ] && misuse "$_files is a symbolic link; fetch writes only into a real folder there"
+  [ -L "$FETCH_DIR" ] && misuse "$FETCH_DIR is a symbolic link; fetch writes only into a real folder there"
+  { mkdir -p "$FETCH_DIR" && chmod 700 "$_files" "$FETCH_DIR"; } 2>/dev/null || fail "cannot make the folder $FETCH_DIR"
+  FETCH_HDR=$FETCH_DIR/.hdr.$$ FETCH_PART=$FETCH_DIR/.part.$$
+  trap fetch_cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  rm -f "$FETCH_HDR" "$FETCH_PART"
+  request GET "/v1/files/$1" 300 -D "$FETCH_HDR" -o "$FETCH_PART"
+  if [ "$CODE" != 200 ]; then
+    if [ -s "$FETCH_PART" ]; then
+      cat "$FETCH_PART" >&2
+    else
+      printf 'tmx: the mail service answered %s\n' "$CODE" >&2
+    fi
+    exit 1
+  fi
+  _name= _sum=
+  while IFS= read -r _l; do
+    _l=${_l%"$CR"}
+    case $_l in
+      [Xx]-[Mm][Aa][Ii][Ll]-[Nn][Aa][Mm][Ee]:*) lstrip "${_l#*:}"; _name=$_v ;;
+      [Xx]-[Mm][Aa][Ii][Ll]-[Ss][Hh][Aa]256:*) lstrip "${_l#*:}"; _sum=$_v ;;
+    esac
+  done < "$FETCH_HDR"
+  _got=
+  if command -v sha256sum >/dev/null 2>&1; then
+    _got=$(sha256sum 2>/dev/null < "$FETCH_PART")
+  elif command -v shasum >/dev/null 2>&1; then
+    _got=$(shasum -a 256 2>/dev/null < "$FETCH_PART")
+  else
+    _got=unchecked
+  fi
+  if [ "$_got" != unchecked ]; then
+    _got=${_got%%[!0123456789abcdef]*}
+    if [ -z "$_got" ] || [ "$_got" != "$_sum" ]; then
+      rm -f "$FETCH_PART"
+      fail 'the file did not arrive intact; try again'
+    fi
+  fi
+  is_name "$_name" || _name=file
+  _dest=$FETCH_DIR/$_name
+  # A symlink there is replaced, never written through; a folder there is not ours to remove.
+  [ -L "$_dest" ] && rm -f "$_dest"
+  [ -d "$_dest" ] && fail "$_dest is a folder; remove it and fetch again"
+  { chmod 600 "$FETCH_PART" && mv -f "$FETCH_PART" "$_dest"; } 2>/dev/null || fail "cannot write $_dest"
+  rm -f "$FETCH_HDR"
+  printf '%s\n' "$_dest"
+  prune_files "$_files"
+  exit 0
 }
 
 # ---- hook-wait ----
@@ -738,7 +1134,7 @@ hook_ack() {
 }
 
 case ${1:-} in
-  who|send|reply|wait|read|inbox)
+  who|send|reply|wait|read|inbox|fetch)
     mail_pane
     _cmd=$1
     shift

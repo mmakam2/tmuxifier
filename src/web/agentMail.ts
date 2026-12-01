@@ -4,7 +4,8 @@
 // 404 `agent messaging is off` when TMUXIFIER_AGENT_MAIL disables them.
 //
 // The types mirror what server.js returns (Task 10's "response shapes as built").
-// Everything in a thread or a refusal is box output: render it as text only.
+// Everything in a thread, a refusal or a file entry is box output: render it as
+// text only. A file's bytes are never fetched here: mailFileHref is a link.
 import { jsonFetch, jsonBody } from './http';
 
 export interface MailPolicy {
@@ -84,6 +85,24 @@ export interface MailThreadSummary {
   status: string;
 }
 
+/** The label the host gave a file from its first bytes (never the sender's claim). */
+export type MailFileType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'pdf' | 'gzip' | 'zip' | 'text' | 'binary';
+
+/** One file a message carries (GET /api/mail/threads/:id). The name is the sender's and passed
+ *  the host's file name rule; render it as text like everything else here. */
+export interface MailFile {
+  id: string;
+  name: string;
+  size: number;
+  type: MailFileType;
+  sha256: string;
+  /** Present only once the bytes are gone: why (`storage limit`, `missing`); the entry stays. */
+  removed?: string;
+  /** The newest fetches by the agents, oldest first (the operator's downloads are not recorded). */
+  fetches: { boxId: string; session: string; at: number }[];
+  fetchCount: number;
+}
+
 export interface MailMessage {
   id: string;
   kind: 'task' | 'reply';
@@ -94,7 +113,34 @@ export interface MailMessage {
   handedAt?: number;
   handedPane?: string;
   deliveredAt?: number;
+  /** Present only on a message that carries files. */
+  files?: MailFile[];
 }
+
+/** One row of GET /api/mail/files (newest first): a file, its message and that message's sides. */
+export interface MailFileEntry {
+  id: string;
+  name: string;
+  size: number;
+  type: MailFileType;
+  sha256: string;
+  /** Why the bytes are gone (`storage limit`, `missing`); null while they are held. */
+  removed: string | null;
+  fetchCount: number;
+  /** The newest fetch's time; null when never fetched. */
+  lastFetchAt: number | null;
+  threadId: string;
+  messageId: string;
+  /** The message's time. */
+  at: number;
+  /** The side that sent the message. */
+  from: MailParticipant;
+  to: MailParticipant;
+  state: MailMessageState;
+}
+
+/** GET /api/mail/files: attached bytes held, the bound on them, and every file. */
+export interface MailFilesView { used: number; limit: number; files: MailFileEntry[] }
 
 /** GET /api/mail/threads/:id: the stored copy as it is. */
 export interface MailThread {
@@ -123,11 +169,19 @@ export interface MailRefusal {
 
 const boxPath = (boxId: string) => `/api/boxes/${encodeURIComponent(boxId)}/mail`;
 
+/** Where a file downloads from. The drawer puts it on an `<a download>`: the browser navigates
+ *  there and saves what the server sends as an attachment, so no fetch is made here and no byte
+ *  of a file is ever read by the page. */
+export function mailFileHref(id: string): string {
+  return `/api/mail/files/${encodeURIComponent(id)}`;
+}
+
 export const mailApi = {
   async threads() { return (await jsonFetch<{ threads: MailThreadSummary[] }>('/api/mail/threads')).threads; },
   async thread(id: string) { return (await jsonFetch<{ thread: MailThread }>(`/api/mail/threads/${encodeURIComponent(id)}`)).thread; },
   close(id: string) { return jsonFetch<{ ok: true }>(`/api/mail/threads/${encodeURIComponent(id)}/close`, { method: 'POST' }); },
   async refusals() { return (await jsonFetch<{ refusals: MailRefusal[] }>('/api/mail/refusals')).refusals; },
+  files(): Promise<MailFilesView> { return jsonFetch<MailFilesView>('/api/mail/files'); },
   boxMail(boxId: string) { return jsonFetch<MailBoxView>(boxPath(boxId)); },
   saveBoxMail(boxId: string, body: MailPolicyUpdate) { return jsonFetch<MailBoxView>(boxPath(boxId), jsonBody('PUT', body)); },
 };

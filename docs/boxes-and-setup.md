@@ -122,11 +122,14 @@ Ticking it makes the setup run do five things, each skipping cleanly when alread
 - **Install agent messaging**: the `tmx` command (`~/.tmuxifier-mail/tmx`, linked from
   `~/.local/bin/tmx`), a Claude Code skill that teaches the agent to use it, three hook entries
   (`SessionStart` and `Stop` listen for mail, `UserPromptSubmit` confirms delivery) merged beside
-  your own hooks, and the permission rule `Bash(tmx *)` in `permissions.allow`. Until you turn
+  your own hooks, two permission rules in `permissions.allow` (`Bash(tmx *)`, so Claude Code runs
+  `tmx` without asking, and `Read(~/.tmuxifier-mail/files/**)`, so it reads a file it fetched
+  with `tmx fetch` without asking), and, on Claude Code 2.1.228 or later, two auto-mode entries.
+  Until you turn
   messaging on for the box, `tmx` reaches nothing and the listener only retries quietly; see
   [Agent messaging](agent-messaging.md). This phase also runs when only **OpenCode** is ticked
   (see [The OpenCode checkbox](#the-opencode-checkbox)), and it acts only on the agents you
-  ticked: the Claude Code parts above (skill, hooks, rule, auto-mode entries) are written only
+  ticked: the Claude Code parts above (skill, hooks, the two rules, auto-mode entries) are written only
   with **Claude Code** ticked and `claude` on the box. It is skipped, with the reason on the
   job's `agent-mail` line, when none of the ticked agents is on the box, on a box without `curl`,
   or with another `tmx` in `~/.local/bin`, and left out entirely when `TMUXIFIER_AGENT_MAIL=off`.
@@ -176,7 +179,7 @@ might have completed unattended.
 
 On a box with a pre-existing Claude install, ticking the checkbox simply adds whatever is
 missing. Unchecked means setup installs and refreshes nothing Claude-related — no CLI install, no
-statusline, no agent-state hook refresh, no messaging hooks, skill or rule, no voice link (the
+statusline, no agent-state hook refresh, no messaging hooks, skill or rules, no voice link (the
 messaging step may still run for a ticked **OpenCode**, but then writes only OpenCode's half and
 the shared `tmx`). So if a running claude has no agent row or chip:
 open the box's Edit dialog, tick **Claude Code**, save, and once the setup job reports done, restart

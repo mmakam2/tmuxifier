@@ -1,8 +1,9 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAgentMailStore, WORKER_FAILED_REASON } from '../src/server/agentMailStore.js';
+import { createAgentMailStore, WORKER_FAILED_REASON, FILE_KEEP_MS, FILE_REMOVED, MAX_FETCHES_KEPT, FILE_TYPES } from '../src/server/agentMailStore.js';
+import { MAX_FILES_PER_MESSAGE } from '../src/server/agentMailFiles.js';
 
 const A = { boxId: 'box-a', session: 'orders' };
 const B = { boxId: 'box-b', session: 'billing' };
@@ -297,5 +298,709 @@ describe('agentMailStore', () => {
     const t2 = s.createThread({ starter: A, peer: B });
     expect(t2.id).toBe('t-bbbbbbbb'); // 250 skipped, then byte 1
     expect(t2.id.slice(2)).toMatch(ID);
+  });
+});
+
+// ---- files on a message (design 5.3): the catalogue; the bytes are agentMailFiles.js's ----
+
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+const SHA = 'a'.repeat(64);
+const fid = (i) => `f-bbbbbbb${'abcdefghjkmnpqrstuvwxyz23456789'[i]}`;
+// An entry as the files module's `take` returns it.
+const file = (i, extra = {}) => ({ id: fid(i), name: `report-${i}.txt`, size: 40, type: 'text', sha256: SHA, ...extra });
+const stored = (i, extra = {}) => ({ ...file(i), fetches: [], fetchCount: 0, ...extra });
+const thFile = (id) => path.join(mailDir(), `${id}.json`);
+
+describe('agentMailStore: files', () => {
+  test('the exported constants are the design\'s', () => {
+    expect(FILE_KEEP_MS).toBe(60 * 60 * 1000);
+    expect(FILE_REMOVED).toEqual(['storage limit', 'missing']);
+    expect(MAX_FETCHES_KEPT).toBe(20);
+    expect(MAX_FILES_PER_MESSAGE).toBe(5); // the store keeps its own copy of the number: it cannot import the files module
+  });
+
+  test('addMessage stores files with an empty fetch log, and a message without files has no files key', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    const plain = s.addMessage(t.id, { from: 'starter', body: 'no files' });
+    const empty = s.addMessage(t.id, { from: 'peer', body: 'empty list', files: [] });
+    const withFiles = s.addMessage(t.id, { from: 'starter', body: 'two files', files: [file(0), file(1, { type: 'image/png' })] });
+    expect(Object.hasOwn(plain, 'files')).toBe(false);
+    expect(Object.hasOwn(empty, 'files')).toBe(false);
+    expect(withFiles.files).toEqual([stored(0), stored(1, { type: 'image/png' })]);
+    const msgs = s.thread(t.id).messages;
+    expect(Object.hasOwn(msgs[0], 'files')).toBe(false);
+    expect(Object.hasOwn(msgs[1], 'files')).toBe(false);
+    expect(msgs[2].files).toEqual(withFiles.files);
+  });
+
+  test('addMessage keeps only the catalogue fields of an entry it is given', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    const m = s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0, { removed: 'missing', path: '/etc/passwd', fetchCount: 9, fetches: [{ boxId: 'x', session: 'y', at: 1 }] })] });
+    expect(m.files).toEqual([stored(0)]);
+    expect(s.attachedBytes()).toBe(40);
+  });
+
+  test('addMessage refuses a file entry that could not be reloaded, and stores nothing', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    const bad = [
+      [file(0, { id: 'f-short' })],
+      [file(0, { id: ['f-bbbbbbba'] })],
+      [file(0, { name: '.hidden' })],
+      [file(0, { name: 'a/b.txt' })],
+      [file(0, { size: 0 })],
+      [file(0, { size: 1.5 })],
+      [file(0, { size: Number.MAX_SAFE_INTEGER + 1 })],
+      [file(0, { type: 'video/mp4' })],
+      [file(0, { sha256: 'A'.repeat(64) })],
+      [file(0, { sha256: 'a'.repeat(63) })],
+      [file(0, { sha256: undefined })],
+      [0, 1, 2, 3, 4, 5].map((i) => file(i)),
+      [null],
+      'f-bbbbbbba',
+    ];
+    for (const files of bad) expect(() => s.addMessage(t.id, { from: 'starter', body: 'x', files })).toThrow(/addMessage/);
+    expect(s.thread(t.id).messages).toEqual([]);
+    expect(s.attachedBytes()).toBe(0);
+    // Five is the most a message carries.
+    expect(s.addMessage(t.id, { from: 'starter', body: 'five', files: [0, 1, 2, 3, 4].map((i) => file(i)) }).files).toHaveLength(5);
+  });
+
+  test('every type label is accepted', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    FILE_TYPES.forEach((type, i) => { s.addMessage(t.id, { from: 'starter', body: type, files: [file(i, { type })] }); });
+    expect(s.thread(t.id).messages.map((m) => m.files[0].type)).toEqual([...FILE_TYPES]);
+  });
+
+  test('files survive a reload byte for byte', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    const m = s.addMessage(t.id, { from: 'starter', body: 'two', files: [file(0), file(1)] });
+    s.setMessageState(t.id, m.id, 'delivered', { deliveredAt: 5 });
+    await s.whenIdle(); // what follows must be written by its own change, not by an earlier write still in flight
+    s.noteFetch(fid(0), B);
+    s.noteFetch(fid(0), { boxId: 'box-c', session: 'web01' });
+    await s.whenIdle();
+    clock += 2 * HOUR;
+    expect(s.makeFileRoom(40, 80)).toEqual({ ok: true, removed: [fid(0)] }); // one of the two goes: the first in the message
+    await s.whenIdle();
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id)).toEqual(s.thread(t.id));
+    expect(s2.thread(t.id).messages[0].files[0]).toMatchObject({ removed: 'storage limit', fetchCount: 2 });
+    expect(s2.thread(t.id).messages[0].files[0].fetches).toHaveLength(2);
+    expect(s2.attachedBytes()).toBe(40);
+  });
+
+  test('a thread file whose files entry is malformed is quarantined', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0)] });
+    await s.whenIdle();
+    const good = JSON.parse(fs.readFileSync(thFile(t.id), 'utf8'));
+    const fetch = { boxId: 'box-b', session: 'billing', at: 5 };
+    const cases = {
+      'a bad id': (f) => { f.id = 'f-nope'; },
+      'a hidden name': (f) => { f.name = '.secret'; },
+      'a name with a slash': (f) => { f.name = '../x'; },
+      'size 0': (f) => { f.size = 0; },
+      'a negative size': (f) => { f.size = -4; },
+      'a string size': (f) => { f.size = '40'; },
+      'an unknown type': (f) => { f.type = 'video/mp4'; },
+      'a short sha256': (f) => { f.sha256 = 'abc'; },
+      'an upper-case sha256': (f) => { f.sha256 = 'A'.repeat(64); },
+      'a negative fetchCount': (f) => { f.fetchCount = -1; },
+      'a missing fetchCount': (f) => { delete f.fetchCount; },
+      'fetches that is not a list': (f) => { f.fetches = {}; },
+      'a fetch with no session': (f) => { f.fetches = [{ boxId: 'box-b', at: 5 }]; },
+      'a fetch with a bad time': (f) => { f.fetches = [{ ...fetch, at: 'now' }]; },
+      '21 fetches': (f) => { f.fetches = Array.from({ length: 21 }, () => fetch); },
+      'an unknown removed reason': (f) => { f.removed = 'because'; },
+    };
+    for (const [label, breakIt] of Object.entries(cases)) {
+      const doc = structuredClone(good);
+      breakIt(doc.messages[0].files[0]);
+      fs.writeFileSync(thFile(t.id), JSON.stringify(doc));
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const s2 = make();
+      await s2.load();
+      expect(s2.thread(t.id), label).toBeNull();
+      expect(logged, label).toHaveBeenCalledTimes(1);
+      logged.mockRestore();
+      expect(fs.existsSync(thFile(t.id)), label).toBe(false);
+      for (const n of fs.readdirSync(mailDir())) if (n.includes('.corrupt-')) fs.unlinkSync(path.join(mailDir(), n));
+    }
+    // The structural cases: an empty list, six entries, files that is not an array.
+    const structural = [
+      (m) => { m.files = []; },
+      (m) => { m.files = Array.from({ length: 6 }, (_, i) => ({ ...good.messages[0].files[0], id: fid(i) })); },
+      (m) => { m.files = null; },
+      (m) => { m.files = 'f-bbbbbbba'; },
+    ];
+    for (const breakIt of structural) {
+      const doc = structuredClone(good);
+      breakIt(doc.messages[0]);
+      fs.writeFileSync(thFile(t.id), JSON.stringify(doc));
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const s2 = make();
+      await s2.load();
+      expect(s2.thread(t.id)).toBeNull();
+      logged.mockRestore();
+      for (const n of fs.readdirSync(mailDir())) if (n.includes('.corrupt-')) fs.unlinkSync(path.join(mailDir(), n));
+    }
+    // The untouched file still loads, and so does one with 20 fetches and a removed mark.
+    const ok = structuredClone(good);
+    ok.messages[0].files[0].fetches = Array.from({ length: 20 }, () => fetch);
+    ok.messages[0].files[0].fetchCount = 31;
+    ok.messages[0].files[0].removed = 'missing';
+    fs.writeFileSync(thFile(t.id), JSON.stringify(ok));
+    const s3 = make();
+    await s3.load();
+    expect(s3.thread(t.id).messages[0].files[0]).toMatchObject({ fetchCount: 31, removed: 'missing' });
+  });
+
+  test('a message with no files key still loads', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'old style' });
+    await s.whenIdle();
+    expect(Object.hasOwn(JSON.parse(fs.readFileSync(thFile(t.id), 'utf8')).messages[0], 'files')).toBe(false);
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id).messages[0].body).toBe('old style');
+  });
+
+  test('fileRows lists every file newest first with its thread, message, side and participants', () => {
+    const s = make();
+    const t1 = s.createThread({ starter: A, peer: B });
+    const m1 = s.addMessage(t1.id, { from: 'starter', body: 'one', files: [file(0), file(1)] });
+    clock += 10;
+    const t2 = s.createThread({ starter: B, peer: A });
+    const m2 = s.addMessage(t2.id, { from: 'starter', body: 'two', files: [file(2)] });
+    clock += 10;
+    const m3 = s.addMessage(t1.id, { from: 'peer', body: 'three', files: [file(3)] });
+    s.addMessage(t1.id, { from: 'starter', body: 'no files here' });
+    s.setMessageState(t1.id, m3.id, 'delivered', { deliveredAt: 1 });
+    const rows = s.fileRows();
+    expect(rows.map((r) => r.file.id)).toEqual([fid(3), fid(2), fid(0), fid(1)]);
+    expect(rows[0]).toEqual({ threadId: t1.id, messageId: m3.id, at: m3.at, from: 'peer', state: 'delivered', starter: A, peer: B, file: stored(3) });
+    expect(rows[1]).toEqual({ threadId: t2.id, messageId: m2.id, at: m2.at, from: 'starter', state: 'queued', starter: B, peer: A, file: stored(2) });
+    expect(rows[2]).toMatchObject({ threadId: t1.id, messageId: m1.id, at: m1.at, from: 'starter', file: stored(0) });
+    expect(s.fileRows()).toHaveLength(4);
+    expect(make().fileRows()).toEqual([]);
+  });
+
+  test('fileRows breaks a tie on the clock by the order things were added', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'first', files: [file(0), file(1)] });
+    s.addMessage(t.id, { from: 'peer', body: 'second', files: [file(2)] });
+    expect(s.fileRows().map((r) => r.file.id)).toEqual([fid(2), fid(0), fid(1)]);
+  });
+
+  test('fileRows and findFile hand out copies', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0)] });
+    const row = s.fileRows()[0];
+    row.file.name = 'tampered.txt'; row.file.fetches.push({ boxId: 'x', session: 'y', at: 1 }); row.starter.boxId = 'evil';
+    const found = s.findFile(fid(0));
+    found.file.size = 1; found.file.removed = 'missing';
+    expect(s.fileRows()[0].file).toEqual(stored(0));
+    expect(s.fileRows()[0].starter).toEqual(A);
+    expect(s.attachedBytes()).toBe(40);
+  });
+
+  test('findFile finds an attached file and is null for an unknown id', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'a', files: [file(0)] });
+    const m = s.addMessage(t.id, { from: 'peer', body: 'b', files: [file(1)] });
+    s.setMessageState(t.id, m.id, 'handed', { handedAt: 3 });
+    expect(s.findFile(fid(1))).toEqual({ threadId: t.id, messageId: m.id, from: 'peer', state: 'handed', file: stored(1) });
+    expect(s.findFile(fid(0))).toMatchObject({ from: 'starter', state: 'queued' });
+    expect(s.findFile(fid(2))).toBeNull();
+    expect(s.findFile('__proto__')).toBeNull();
+    expect(s.findFile(undefined)).toBeNull();
+    expect(s.findFile(['f-bbbbbbba'])).toBeNull();
+  });
+
+  test('findFile prefers the live entry when a removed one shares its id, and finds a removed one when it is alone', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    const old = s.addMessage(t.id, { from: 'starter', body: 'old', files: [file(0)] });
+    clock += 2 * HOUR;
+    expect(s.makeFileRoom(40, 40).removed).toEqual([fid(0)]);
+    expect(s.findFile(fid(0))).toMatchObject({ messageId: old.id, file: { removed: 'storage limit' } });
+    // The store does not refuse a second entry with that id (index.js's idTaken keeps the files
+    // object from minting one); should one come, the entry with bytes is the one found.
+    clock += 10;
+    const fresh = s.addMessage(t.id, { from: 'peer', body: 'again', files: [file(0, { size: 7, name: 'second.txt' })] });
+    const hit = s.findFile(fid(0));
+    expect(hit).toMatchObject({ messageId: fresh.id, from: 'peer', file: { name: 'second.txt', size: 7 } });
+    expect(Object.hasOwn(hit.file, 'removed')).toBe(false);
+    // The order of the two messages in the thread does not matter: read it back the other way round.
+    await s.whenIdle();
+    const doc = JSON.parse(fs.readFileSync(thFile(t.id), 'utf8'));
+    doc.messages.reverse();
+    fs.writeFileSync(thFile(t.id), JSON.stringify(doc));
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id).messages[0].id).toBe(fresh.id);
+    expect(s2.findFile(fid(0))).toMatchObject({ messageId: fresh.id, file: { name: 'second.txt' } });
+    // Once the live one is removed as well, only removed entries are left and one of them is found.
+    clock += 2 * HOUR;
+    expect(s.makeFileRoom(7, 7).removed).toEqual([fid(0)]);
+    expect(s.findFile(fid(0)).file.removed).toBe('storage limit');
+  });
+
+  test('noteFetch counts every fetch and keeps the last 20', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    await s.whenIdle();
+    for (let i = 1; i <= 25; i++) { clock += 1000; s.noteFetch(fid(0), { boxId: `box-${i}`, session: `s${i}` }); }
+    const f = s.findFile(fid(0)).file;
+    expect(f.fetchCount).toBe(25);
+    expect(f.fetches).toHaveLength(20);
+    expect(f.fetches[0]).toEqual({ boxId: 'box-6', session: 's6', at: 1_000_000 + 6000 });
+    expect(f.fetches[19]).toEqual({ boxId: 'box-25', session: 's25', at: 1_000_000 + 25000 });
+    expect(s.findFile(fid(1)).file).toEqual(stored(1)); // the sibling is untouched
+    await s.whenIdle();
+    const s2 = make(); await s2.load();
+    expect(s2.findFile(fid(0)).file).toEqual(f);
+  });
+
+  test('noteFetch records only the box and the session', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0)] });
+    s.noteFetch(fid(0), { boxId: 'box-b', session: 'billing', extra: 'nope', at: 1 });
+    expect(s.findFile(fid(0)).file.fetches).toEqual([{ boxId: 'box-b', session: 'billing', at: clock }]);
+  });
+
+  test('noteFetch on an unknown file does nothing, on a removed one it records the fetch; a bad caller throws', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0)] });
+    await s.whenIdle();
+    const before = s.thread(t.id);
+    s.noteFetch(fid(5), B);
+    s.noteFetch('__proto__', B);
+    expect(s.thread(t.id)).toEqual(before);
+    clock += 2 * HOUR;
+    s.makeFileRoom(40, 40);
+    // The grant came before the removal, so the bytes went out: the fetch is part of the trace.
+    s.noteFetch(fid(0), B);
+    expect(s.findFile(fid(0)).file).toMatchObject({ removed: 'storage limit', fetchCount: 1, fetches: [{ ...B, at: clock }] });
+    s.addMessage(t.id, { from: 'peer', body: 'y', files: [file(1)] });
+    expect(() => s.noteFetch(fid(1), { boxId: 'box-b' })).toThrow(/noteFetch/);
+    expect(() => s.noteFetch(fid(1), null)).toThrow(/noteFetch/);
+    expect(s.findFile(fid(1)).file.fetchCount).toBe(0);
+  });
+
+  test('a fetch that completes after its file was removed for space grows the removed entry, which still counts for nothing', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    s.noteFetch(fid(0), B);
+    clock += 2 * HOUR;
+    expect(s.makeFileRoom(80, 80).removed).toEqual([fid(0), fid(1)]);
+    clock += 1000;
+    s.noteFetch(fid(0), B);
+    clock += 1000;
+    s.noteFetch(fid(0), { boxId: 'box-c', session: 'web01' });
+    const f = s.findFile(fid(0)).file;
+    expect(f.removed).toBe('storage limit');
+    expect(f.fetchCount).toBe(3);
+    expect(f.fetches).toEqual([
+      { ...B, at: clock - 2 * HOUR - 2000 },
+      { ...B, at: clock - 1000 },
+      { boxId: 'box-c', session: 'web01', at: clock },
+    ]);
+    expect(s.findFile(fid(1)).file).toMatchObject({ removed: 'storage limit', fetchCount: 0, fetches: [] });
+    // Still removed for every other purpose: no bytes counted, nothing more to remove.
+    expect(s.attachedBytes()).toBe(0);
+    expect(s.makeFileRoom(80, 80)).toEqual({ ok: true, removed: [] });
+    await s.whenIdle();
+    const s2 = make(); await s2.load();
+    expect(s2.findFile(fid(0)).file).toEqual(f);
+  });
+
+  test('a fetch lands on the live entry when a removed one shares its id', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'old', files: [file(0)] });
+    clock += 2 * HOUR;
+    s.makeFileRoom(40, 40);
+    s.addMessage(t.id, { from: 'peer', body: 'again', files: [file(0)] });
+    s.noteFetch(fid(0), B);
+    const [first, second] = s.thread(t.id).messages;
+    expect(first.files[0]).toMatchObject({ removed: 'storage limit', fetchCount: 0 });
+    expect(second.files[0]).toMatchObject({ fetchCount: 1 });
+  });
+
+  test('attachedBytes sums the entries that are not removed', () => {
+    const s = make();
+    expect(s.attachedBytes()).toBe(0);
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'a', files: [file(0, { size: 10 }), file(1, { size: 20 })] });
+    const t2 = s.createThread({ starter: B, peer: A });
+    s.addMessage(t2.id, { from: 'starter', body: 'b', files: [file(2, { size: 300 })] });
+    expect(s.attachedBytes()).toBe(330);
+    s.closeThread(t.id, 'operator'); // a closed thread keeps its files
+    expect(s.attachedBytes()).toBe(330);
+    expect(s.thread(t.id).messages[0].files).toHaveLength(2);
+  });
+
+  test('makeFileRoom does nothing when the new bytes already fit', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'a', files: [file(0)] });
+    clock += 5 * HOUR;
+    expect(s.makeFileRoom(60, 100)).toEqual({ ok: true, removed: [] });
+    expect(s.makeFileRoom(0, 40)).toEqual({ ok: true, removed: [] });
+    expect(s.findFile(fid(0)).file).toEqual(stored(0));
+  });
+
+  test('makeFileRoom removes the oldest files first until the new bytes fit', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'oldest', files: [file(0, { size: 30 })] });
+    const t2 = s.createThread({ starter: B, peer: A });
+    clock += 1 * HOUR;
+    s.addMessage(t2.id, { from: 'starter', body: 'middle', files: [file(1, { size: 30 })] });
+    clock += 30 * MIN;
+    s.addMessage(t.id, { from: 'peer', body: 'newest', files: [file(2, { size: 30 })] });
+    // The three files are 3 h, 2 h and 90 min old at the moment of the call.
+    clock += 90 * MIN;
+    await s.whenIdle();
+    expect(s.attachedBytes()).toBe(90);
+    expect(s.makeFileRoom(40, 100)).toEqual({ ok: true, removed: [fid(0)] }); // 90 + 40 over by 30: the oldest alone is enough
+    expect(s.findFile(fid(0)).file.removed).toBe('storage limit');
+    expect(Object.hasOwn(s.findFile(fid(1)).file, 'removed')).toBe(false);
+    expect(Object.hasOwn(s.findFile(fid(2)).file, 'removed')).toBe(false);
+    expect(s.attachedBytes()).toBe(60);
+    // More room needed: the next oldest goes, the newest stays.
+    expect(s.makeFileRoom(70, 100)).toEqual({ ok: true, removed: [fid(1)] });
+    expect(s.attachedBytes()).toBe(30);
+    // Both threads were rewritten.
+    await s.whenIdle();
+    const s2 = make(); await s2.load();
+    expect(s2.findFile(fid(0)).file.removed).toBe('storage limit');
+    expect(s2.findFile(fid(1)).file.removed).toBe('storage limit');
+    expect(Object.hasOwn(s2.findFile(fid(2)).file, 'removed')).toBe(false);
+    expect(s2.attachedBytes()).toBe(30);
+  });
+
+  test('makeFileRoom takes as many as it needs, oldest message first, and the message text stays', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'one', files: [file(0, { size: 30 }), file(1, { size: 30 })] });
+    clock += 10;
+    s.addMessage(t.id, { from: 'peer', body: 'two', files: [file(2, { size: 30 })] });
+    clock += 2 * HOUR;
+    expect(s.makeFileRoom(50, 100)).toEqual({ ok: true, removed: [fid(0), fid(1)] }); // 90 + 50 over by 40: two files
+    const msgs = s.thread(t.id).messages;
+    expect(msgs.map((m) => m.body)).toEqual(['one', 'two']);
+    expect(msgs[0].files.map((f) => f.removed)).toEqual(['storage limit', 'storage limit']);
+    expect(msgs[0].files.map((f) => f.name)).toEqual(['report-0.txt', 'report-1.txt']);
+    expect(Object.hasOwn(msgs[1].files[0], 'removed')).toBe(false);
+  });
+
+  test('makeFileRoom never removes a file under an hour old, and then changes nothing', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    clock += 30 * MIN;
+    await s.whenIdle();
+    const before = s.thread(t.id);
+    expect(s.makeFileRoom(40, 100)).toEqual({ ok: false, removed: [] });
+    expect(s.thread(t.id)).toEqual(before);
+    expect(s.attachedBytes()).toBe(80);
+    // Exactly an hour is still recent, as for threads; a millisecond more is not.
+    clock += 30 * MIN;
+    expect(s.makeFileRoom(40, 100)).toEqual({ ok: false, removed: [] });
+    clock += 1;
+    expect(s.makeFileRoom(40, 100)).toEqual({ ok: true, removed: [fid(0)] });
+  });
+
+  test('makeFileRoom that cannot reach room by removing what it may removes nothing at all', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'old', files: [file(0, { size: 10 })] });
+    clock += 3 * HOUR;
+    s.addMessage(t.id, { from: 'peer', body: 'fresh', files: [file(1, { size: 90 })] });
+    await s.whenIdle();
+    const before = s.thread(t.id);
+    // Removing the old 10 bytes would leave 90 + 40 over a limit of 100.
+    expect(s.makeFileRoom(40, 100)).toEqual({ ok: false, removed: [] });
+    expect(s.thread(t.id)).toEqual(before);
+    expect(s.attachedBytes()).toBe(100);
+  });
+
+  test('makeFileRoom for more bytes than the limit is refused whatever is attached', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'old', files: [file(0)] });
+    clock += 5 * HOUR;
+    expect(s.makeFileRoom(101, 100)).toEqual({ ok: false, removed: [] });
+    expect(Object.hasOwn(s.findFile(fid(0)).file, 'removed')).toBe(false);
+    expect(s.makeFileRoom(100, 100)).toEqual({ ok: true, removed: [fid(0)] });
+  });
+
+  test('makeFileRoom refuses a size or limit it cannot compare, and changes nothing', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    clock += 3 * HOUR; // both files are old enough to be removed
+    await s.whenIdle();
+    const before = s.thread(t.id);
+    const bad = [
+      [NaN, 100], [40, NaN], [40, undefined], [undefined, 100], [undefined, undefined],
+      [-1, 100], [-40, 0], [40.5, 100], [40, 100.5], ['40', 100], [40, '100'], [null, 100], [40, null],
+      [Infinity, 100], [40, Infinity], [40, -Infinity], [Number.MAX_SAFE_INTEGER + 1, 100], [40, Number.MAX_SAFE_INTEGER + 1],
+    ];
+    for (const [bytes, limit] of bad) {
+      expect(s.makeFileRoom(bytes, limit), `makeFileRoom(${String(bytes)}, ${String(limit)})`).toEqual({ ok: false, removed: [] });
+    }
+    expect(s.makeFileRoom(), 'no arguments').toEqual({ ok: false, removed: [] });
+    expect(s.thread(t.id)).toEqual(before);
+    expect(s.attachedBytes()).toBe(80);
+    // The same two files are still given up for a size and limit that do compare.
+    expect(s.makeFileRoom(40, 80)).toEqual({ ok: true, removed: [fid(0)] });
+    // Zero bytes is a size, and fits whatever is attached.
+    expect(s.makeFileRoom(0, 40)).toEqual({ ok: true, removed: [] });
+  });
+
+  test('a removed file keeps its catalogue entry and stops counting', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    s.noteFetch(fid(0), B);
+    clock += 2 * HOUR;
+    expect(s.attachedBytes()).toBe(80);
+    expect(s.makeFileRoom(40, 80).removed).toEqual([fid(0)]);
+    expect(s.attachedBytes()).toBe(40);
+    expect(s.fileRows().map((r) => r.file.id)).toEqual([fid(0), fid(1)]);
+    expect(s.fileRows()[0].file).toEqual(stored(0, { removed: 'storage limit', fetchCount: 1, fetches: [{ ...B, at: 1_000_000 }] }));
+    // A removed entry is not asked again.
+    expect(s.makeFileRoom(40, 80)).toEqual({ ok: true, removed: [] });
+    expect(s.makeFileRoom(70, 80)).toEqual({ ok: true, removed: [fid(1)] });
+    expect(s.makeFileRoom(70, 80)).toEqual({ ok: true, removed: [] });
+  });
+
+  test('a removed entry that shares an id with a live one is not counted or removed again', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'old', files: [file(0, { size: 50 })] });
+    clock += 2 * HOUR;
+    s.makeFileRoom(50, 50);
+    s.addMessage(t.id, { from: 'peer', body: 'new', files: [file(0, { size: 20 })] });
+    expect(s.attachedBytes()).toBe(20);
+    clock += 2 * HOUR;
+    expect(s.makeFileRoom(40, 50)).toEqual({ ok: true, removed: [fid(0)] });
+    const [first, second] = s.thread(t.id).messages;
+    expect(first.files[0]).toMatchObject({ size: 50, removed: 'storage limit' });
+    expect(second.files[0]).toMatchObject({ size: 20, removed: 'storage limit' });
+  });
+
+  test('closeThread leaves files alone', () => {
+    const gone = [];
+    const s = make({ onFilesGone: (ids) => gone.push(ids) });
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0)] });
+    expect(s.closeThread(t.id, 'operator')).toBe(true);
+    expect(s.thread(t.id).messages[0]).toMatchObject({ state: 'dropped', files: [stored(0)] });
+    expect(s.attachedBytes()).toBe(40);
+    expect(s.findFile(fid(0))).toMatchObject({ state: 'dropped' });
+    expect(gone).toEqual([]);
+  });
+
+  test('trimming past 500 messages reports the trimmed messages\' files once', () => {
+    const calls = [];
+    const s = make({ onFilesGone: (ids) => calls.push(ids) });
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'm0', files: [file(0), file(1)] });
+    s.addMessage(t.id, { from: 'peer', body: 'm1', files: [file(2)] });
+    s.addMessage(t.id, { from: 'starter', body: 'm2', files: [file(3)] });
+    for (let i = 3; i < 500; i++) s.addMessage(t.id, { from: 'peer', body: `m${i}` });
+    expect(calls).toEqual([]);
+    s.addMessage(t.id, { from: 'starter', body: 'm500' }); // m0 trimmed
+    expect(calls).toEqual([[fid(0), fid(1)]]);
+    s.addMessage(t.id, { from: 'starter', body: 'm501' }); // m1 trimmed
+    expect(calls).toEqual([[fid(0), fid(1)], [fid(2)]]);
+    s.addMessage(t.id, { from: 'peer', body: 'm502' }); // m2 trimmed
+    s.addMessage(t.id, { from: 'peer', body: 'm503' }); // a plain one: nothing to report
+    expect(calls).toEqual([[fid(0), fid(1)], [fid(2)], [fid(3)]]);
+    expect(s.thread(t.id).dropped).toBe(4);
+  });
+
+  test('trimming does not name a file that was already removed, nor a re-minted id on its behalf', () => {
+    const calls = [];
+    const s = make({ onFilesGone: (ids) => calls.push(ids) });
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'm0', files: [file(0), file(1)] });
+    clock += 2 * HOUR;
+    s.makeFileRoom(40, 40); // takes both: the new 40 bytes need all of the room
+    expect(s.attachedBytes()).toBe(0);
+    s.addMessage(t.id, { from: 'peer', body: 'm1', files: [file(0)] }); // the id comes back
+    for (let i = 2; i < 500; i++) s.addMessage(t.id, { from: 'peer', body: `m${i}` });
+    s.addMessage(t.id, { from: 'peer', body: 'm500' }); // m0 trimmed: both entries already removed
+    expect(calls).toEqual([]);
+    s.addMessage(t.id, { from: 'peer', body: 'm501' }); // m1 trimmed: its live entry goes
+    expect(calls).toEqual([[fid(0)]]);
+  });
+
+  test('prune reports the files of a thread deleted for age, not those already removed', async () => {
+    const calls = [];
+    const s = make({ onFilesGone: (ids) => calls.push(ids) });
+    const old = s.createThread({ starter: A, peer: B });
+    s.addMessage(old.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    s.addMessage(old.id, { from: 'peer', body: 'y', files: [file(2)] });
+    clock += 2 * HOUR;
+    expect(s.makeFileRoom(40, 120).removed).toEqual([fid(0)]);
+    clock += 29 * DAY;
+    const fresh = s.createThread({ starter: B, peer: A });
+    s.addMessage(fresh.id, { from: 'starter', body: 'z', files: [file(3)] });
+    clock += 2 * DAY;
+    s.prune();
+    expect(calls).toEqual([[fid(1), fid(2)]]);
+    expect(s.thread(old.id)).toBeNull();
+    expect(s.findFile(fid(3))).not.toBeNull();
+    s.prune();
+    expect(calls).toHaveLength(1);
+    await s.whenIdle();
+  });
+
+  test('prune reports the files of the threads it removes for storage, in one call', () => {
+    const calls = [];
+    const s = make({ onFilesGone: (ids) => calls.push(ids) });
+    const closedA = s.createThread({ starter: A, peer: B });
+    s.addMessage(closedA.id, { from: 'starter', body: 'x', files: [file(0)] });
+    s.closeThread(closedA.id, 'operator');
+    clock += 10;
+    const closedB = s.createThread({ starter: A, peer: B });
+    s.addMessage(closedB.id, { from: 'starter', body: 'y', files: [file(1), file(2)] });
+    s.closeThread(closedB.id, 'operator');
+    const keep = s.createThread({ starter: A, peer: B });
+    s.addMessage(keep.id, { from: 'starter', body: 'z', files: [file(3)] });
+    for (let i = 0; i < 997; i++) s.createThread({ starter: A, peer: B });
+    expect(s.count()).toBe(1000);
+    s.prune({ room: 2 }); // two more threads must fit: both closed ones go, the open ones stay
+    expect(s.count()).toBe(998);
+    expect(calls).toEqual([[fid(0), fid(1), fid(2)]]);
+    expect(s.findFile(fid(3))).not.toBeNull();
+  });
+
+  test('prune reports the files of an open thread it closes and removes for storage', () => {
+    const calls = [];
+    const s = make({ onFilesGone: (ids) => calls.push(ids) });
+    const first = s.createThread({ starter: A, peer: B });
+    s.addMessage(first.id, { from: 'starter', body: 'x', files: [file(0)] });
+    for (let i = 0; i < 1000; i++) { clock += 10; s.createThread({ starter: A, peer: B }); }
+    clock += 2 * HOUR;
+    s.prune();
+    expect(s.thread(first.id)).toBeNull();
+    expect(calls).toEqual([[fid(0)]]);
+  });
+
+  test('a throw from onFilesGone is caught and logged and never breaks the mutation', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const s = make({ onFilesGone: () => { throw new Error('disk gone'); } });
+      const t = s.createThread({ starter: A, peer: B });
+      s.addMessage(t.id, { from: 'starter', body: 'm0', files: [file(0)] });
+      for (let i = 1; i < 500; i++) s.addMessage(t.id, { from: 'peer', body: `m${i}` });
+      const m = s.addMessage(t.id, { from: 'peer', body: 'm500' });
+      expect(m.body).toBe('m500');
+      expect(s.thread(t.id).messages).toHaveLength(500);
+      expect(s.thread(t.id).dropped).toBe(1);
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(String(logged.mock.calls[0][0])).toMatch(/agent mail.*disk gone/);
+      clock += 31 * DAY;
+      s.prune(); // the thread has no live file left to report; nothing more is logged
+      expect(s.thread(t.id)).toBeNull();
+      expect(logged).toHaveBeenCalledTimes(1);
+      await s.whenIdle();
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  test('a rejected promise from onFilesGone is logged too', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const s = make({ onFilesGone: async () => { throw new Error('async disk gone'); } });
+      const t = s.createThread({ starter: A, peer: B });
+      s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0)] });
+      clock += 31 * DAY;
+      s.prune();
+      expect(s.thread(t.id)).toBeNull();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(String(logged.mock.calls[0][0])).toMatch(/agent mail.*async disk gone/);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  test('a throw from onFilesGone during prune still deletes the thread', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const s = make({ onFilesGone: () => { throw new Error('nope'); } });
+      const t = s.createThread({ starter: A, peer: B });
+      s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0)] });
+      clock += 31 * DAY;
+      s.prune();
+      expect(s.thread(t.id)).toBeNull();
+      expect(logged).toHaveBeenCalledTimes(1);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  test('reconcileFiles marks missing bytes and returns orphans', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    s.addMessage(t.id, { from: 'peer', body: 'y', files: [file(2)] });
+    await s.whenIdle();
+    const out = s.reconcileFiles([fid(0), fid(2), fid(7), fid(8)]);
+    expect(out).toEqual({ orphans: [fid(7), fid(8)] });
+    const [a, b] = s.thread(t.id).messages;
+    expect(Object.hasOwn(a.files[0], 'removed')).toBe(false);
+    expect(a.files[1].removed).toBe('missing');
+    expect(Object.hasOwn(b.files[0], 'removed')).toBe(false);
+    expect(s.attachedBytes()).toBe(80);
+    await s.whenIdle();
+    const s2 = make(); await s2.load();
+    expect(s2.findFile(fid(1)).file.removed).toBe('missing');
+    // Run again over the same listing: nothing changes, and the missing one is not orphaned.
+    expect(s2.reconcileFiles([fid(0), fid(2)])).toEqual({ orphans: [] });
+    expect(() => s2.reconcileFiles('f-bbbbbbba')).toThrow(/reconcileFiles/);
+  });
+
+  test('reconcileFiles does not let a removed entry protect its id, nor mark it again', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', files: [file(0), file(1)] });
+    clock += 2 * HOUR;
+    s.makeFileRoom(40, 80); // fid(0) removed for storage
+    const before = s.thread(t.id);
+    // Its bytes are still on disk (a removal that did not finish): they are an orphan now.
+    expect(s.reconcileFiles([fid(0), fid(1)])).toEqual({ orphans: [fid(0)] });
+    expect(s.thread(t.id)).toEqual(before);
+    // The same id on disk for a live entry that came after is not an orphan.
+    s.addMessage(t.id, { from: 'peer', body: 'again', files: [file(0)] });
+    expect(s.reconcileFiles([fid(0), fid(1)])).toEqual({ orphans: [] });
+    // With nothing on disk the live entries are marked; the removed one is neither marked again nor named.
+    expect(s.reconcileFiles([])).toEqual({ orphans: [] });
+    expect(s.thread(t.id).messages[0].files[0].removed).toBe('storage limit');
+    expect(s.thread(t.id).messages[1].files[0].removed).toBe('missing');
   });
 });

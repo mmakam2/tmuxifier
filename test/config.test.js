@@ -768,6 +768,73 @@ test('agentMail defaults on and TMUXIFIER_AGENT_MAIL=off turns it off', () => {
   expect(loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL: 'off' }, cwd: '/app' }).agentWatch).toBe(true);
 });
 
+// Agent messaging attachments: the two size limits, in MB and GB in the knobs, bytes derived.
+test('the attachment limits default to 25 MB a file and 5 GB in total, with the derived byte values', () => {
+  const c = loadConfig({}, { env: {}, cwd: '/app' });
+  expect(c.agentMailFileMaxMb).toBe(25);
+  expect(c.agentMailFilesMaxGb).toBe(5);
+  expect(c.agentMailFileMaxBytes).toBe(25 * 1024 * 1024);
+  expect(c.agentMailFilesMaxBytes).toBe(5 * 1024 * 1024 * 1024);
+});
+
+test('TMUXIFIER_AGENT_MAIL_FILE_MAX_MB and _FILES_MAX_GB set the limits and the derived bytes', () => {
+  const c = loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL_FILE_MAX_MB: '100', TMUXIFIER_AGENT_MAIL_FILES_MAX_GB: '20' }, cwd: '/app' });
+  expect(c.agentMailFileMaxMb).toBe(100);
+  expect(c.agentMailFilesMaxGb).toBe(20);
+  expect(c.agentMailFileMaxBytes).toBe(100 * 1024 * 1024);
+  expect(c.agentMailFilesMaxBytes).toBe(20 * 1024 * 1024 * 1024);
+  const lo = loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL_FILE_MAX_MB: '1', TMUXIFIER_AGENT_MAIL_FILES_MAX_GB: '1' }, cwd: '/app' });
+  expect([lo.agentMailFileMaxMb, lo.agentMailFilesMaxGb]).toEqual([1, 1]);
+  // The two are independent, and neither moves the terminal upload limit.
+  const one = loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL_FILE_MAX_MB: '50' }, cwd: '/app' });
+  expect(one.agentMailFileMaxMb).toBe(50);
+  expect(one.agentMailFilesMaxGb).toBe(5);
+  expect(one.uploadMaxMb).toBe(25);
+});
+
+test('an out-of-range or non-numeric attachment limit falls back to its default, never to the nearest bound', () => {
+  const mb = (v) => loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL_FILE_MAX_MB: v }, cwd: '/app' });
+  const gb = (v) => loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL_FILES_MAX_GB: v }, cwd: '/app' });
+  for (const v of ['0', '-5', '101', '9999', 'abc', '25x', '1e9', 'Infinity']) {
+    expect(mb(v).agentMailFileMaxMb, `file MB ${v}`).toBe(25);
+    expect(mb(v).agentMailFileMaxBytes, `file bytes ${v}`).toBe(25 * 1024 * 1024);
+    expect(gb(v).agentMailFilesMaxGb, `total GB ${v}`).toBe(5);
+    expect(gb(v).agentMailFilesMaxBytes, `total bytes ${v}`).toBe(5 * 1024 * 1024 * 1024);
+  }
+  // A blank value is "not set".
+  expect(mb('').agentMailFileMaxMb).toBe(25);
+  expect(gb('').agentMailFilesMaxGb).toBe(5);
+  // Both limits always come out as positive whole numbers of bytes: the hub throws on anything else.
+  for (const v of ['0', 'abc', '101', '50']) {
+    expect(Number.isSafeInteger(mb(v).agentMailFileMaxBytes)).toBe(true);
+    expect(Number.isSafeInteger(gb(v).agentMailFilesMaxBytes)).toBe(true);
+  }
+});
+
+test('config.json carries agentMailFileMaxMb and agentMailFilesMaxGb, below env and above the defaults, and clamps the same way', async () => {
+  const fs = await import('node:fs');
+  const osMod = await import('node:os');
+  const pathMod = await import('node:path');
+  const dir = fs.mkdtempSync(pathMod.join(osMod.tmpdir(), 'tmuxifier-mailfiles-'));
+  try {
+    fs.writeFileSync(pathMod.join(dir, 'config.json'), JSON.stringify({ agentMailFileMaxMb: 10, agentMailFilesMaxGb: 2 }));
+    const fromFile = loadConfig({}, { env: {}, cwd: dir });
+    expect([fromFile.agentMailFileMaxMb, fromFile.agentMailFilesMaxGb]).toEqual([10, 2]);
+    expect(fromFile.agentMailFileMaxBytes).toBe(10 * 1024 * 1024);
+    expect(fromFile.agentMailFilesMaxBytes).toBe(2 * 1024 * 1024 * 1024);
+    const envWins = loadConfig({}, { env: { TMUXIFIER_AGENT_MAIL_FILE_MAX_MB: '40' }, cwd: dir });
+    expect([envWins.agentMailFileMaxMb, envWins.agentMailFilesMaxGb]).toEqual([40, 2]); // env beat the file for one, the file kept the other
+    fs.writeFileSync(pathMod.join(dir, 'config.json'), JSON.stringify({ agentMailFileMaxMb: 500, agentMailFilesMaxGb: 'lots' }));
+    const bad = loadConfig({}, { env: {}, cwd: dir });
+    expect([bad.agentMailFileMaxMb, bad.agentMailFilesMaxGb]).toEqual([25, 5]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // Overrides win over everything, and are clamped too.
+  expect(loadConfig({ agentMailFileMaxMb: 7 }, { env: { TMUXIFIER_AGENT_MAIL_FILE_MAX_MB: '40' }, cwd: '/app' }).agentMailFileMaxBytes).toBe(7 * 1024 * 1024);
+  expect(loadConfig({ agentMailFilesMaxGb: 0 }, { env: {}, cwd: '/app' }).agentMailFilesMaxBytes).toBe(5 * 1024 * 1024 * 1024);
+});
+
 // Where local execution runs (the sandboxed split reads this; nothing does yet): `direct` is
 // today's behaviour. Unlike localShell it refuses a typo, which must not silently pick a mode.
 test('hostRunner defaults to direct', () => {

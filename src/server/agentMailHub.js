@@ -3,8 +3,9 @@ import { mayStart } from './agentMailPolicy.js';
 import { STORAGE_REASON, WORKER_FAILED_REASON } from './agentMailStore.js';
 import { agentKindOf } from './agentKind.js';
 import { START_CODES } from './agentWorkers.js';
+import { MAX_FILES_PER_MESSAGE } from './agentMailFiles.js';
 import {
-  cleanBody, bodyProblem, statusPhrase, agentStatusPhrase, refusalText, renderThread, renderWho, renderInbox, renderReply, wakeText,
+  cleanBody, bodyProblem, statusPhrase, agentStatusPhrase, refusalText, renderThread, renderWho, renderInbox, renderReply, wakeText, attachedLines,
 } from './agentMailText.js';
 
 // The agent-mail hub: what a coding agent on a box can ask of the backend (design 6.5). The
@@ -15,11 +16,15 @@ import {
 //   caller everywhere is { boxId, session }
 //   who(caller)                    sessions this one may start a thread with, and boxes it may
 //                                  start an agent on
-//   send(caller, target, body, { fresh })
+//   send(caller, target, body, { fresh, files })
 //                                  the caller's send switch, then the target, the policy and
 //                                  room in the store; new thread, first message queued. May
-//                                  start a worker for it (below)
-//   reply(caller, threadId, body)  a post by a participant
+//                                  start a worker for it (below). `files`: staged file ids (Files)
+//   reply(caller, threadId, body, { files })
+//                                  a post by a participant
+//   stageFile(caller, { name, size }, readable)
+//                                  an upload: the file is staged for the caller (Files, below)
+//   fetchFile(caller, fileId)      a file of a message the caller can see (Files, below)
 //   read(caller, threadId)         the whole thread; the caller's messages become delivered, and a
 //                                  dropped message addressed to it shows as [not delivered]
 //   inbox(caller)                  undelivered messages for the caller; they become delivered
@@ -162,7 +167,10 @@ import {
 // is boot, and daily from index.js) and `store.hasRoom` before every new thread both close
 // through `endThread` with the reason `storage limit`. A send that finds no room even so (every
 // thread active within the hour: a flood) is refused `store-full` and logged like any refusal.
-// It is the last check of a send: a caller that policy refuses never prunes anything.
+// A caller refused by the first policy check never prunes. A send that starts a worker asks for
+// room before the start, so a permission withdrawn during the start is refused after a prune.
+// It is not the last step of a send with files: `files.take` and `store.makeFileRoom` come after
+// it (Files, below), so a `file-not-staged` or `files-full` refusal can follow a prune.
 //
 // `pending` is the hub's index of where undelivered mail may be: per recipient session, the ids
 // of threads that may hold a `queued`/`handed` message addressed to it. It is a SUPERSET: built
@@ -172,6 +180,45 @@ import {
 // (or the thread gone or closed). So the hot paths (boxChanged after every sweep, a waiter
 // connecting) copy only the threads that have mail for that one session, and only when someone
 // can take it; read/inbox delivering behind the index's back just leaves an entry to drop later.
+//
+// Files (attachments design 5.3, 5.4). A message may carry up to MAX_FILES_PER_MESSAGE files that
+// rest on the host: `files` (agentMailFiles.js) holds the bytes and what is staged, and the store's
+// messages are the catalogue. With `files` null every call about files refuses `file-not-staged`.
+// With `files`, `maxFileBytes` (here only for the MB figure of a refusal: the files object
+// enforces its own) and `maxTotalBytes` must be positive whole numbers, or the hub is not built.
+//   stageFile    the caller (as every call), then agentCheck (a session with no agent stages
+//                nothing), then `files.stage`, which decides name, size, budget and disk before it
+//                reads a byte. The answer's text is the id alone. A refusal is logged with the
+//                target `file <name>`, except `stage-busy`, which is transient.
+//   send, reply  more than five ids is `too-many-files`, a repeated one (or `files` null)
+//                `file-not-staged`, before anything else is decided. `send` also peeks right after
+//                the body check, so a stale id refuses before a worker could be started. The peek
+//                is never trusted later: after every other check come `files.take` (only what this
+//                caller staged; null is `file-not-staged`), `store.makeFileRoom(the sizes,
+//                maxTotalBytes)` (refused: `files-full`; the bytes of the files it pushed out are
+//                deleted without waiting), then `addMessage` with the files. That stretch, from
+//                `store.hasRoom` in `send` and from `files.take` in `reply` to `addMessage`, is
+//                SYNCHRONOUS and must stay so: an await inside it would let another call take,
+//                remove or attach in between, and could store a message with only some of its
+//                files or leave a thread with no message. Every refusal of a send or reply that
+//                named ids deletes what the caller still had staged of them (`files.discard`, which
+//                never touches another session's file or an attached one) and what it had already
+//                taken. The answer is the usual status line, then one `attached` line per file.
+//   delivery     every text that shows a message (the wake, `tmx inbox`, `tmx wait`, `tmx read`)
+//                lists its files; `viewFor` withholds a dropped message's files from the side that
+//                did not send it, as it withholds the body.
+//   fetchFile    the caller, agentCheck, then the file must be on a message the caller can see: on
+//                a thread it is a side of, and a dropped message only for its sender. Every way of
+//                not seeing it, an unknown id included, is the one `not-a-participant` refusal, so a
+//                session learns nothing about other threads' files. Then the thread must be open
+//                and still permitted (`keepIfPermitted`, which closes it otherwise: after the
+//                operator's Stop no new fetch is granted, while a download already granted
+//                finishes), and the bytes still there (`file-removed`, with why). `done()` records
+//                the fetch (`store.noteFetch`) once, however often it is called; the listener
+//                calls it when it has written the whole body, also when the file was removed for
+//                space after the listener opened it (its bytes went out: the store records it).
+// A file goes with its message: the store tells whoever built it (`onFilesGone`) which files lost
+// their message (trimmed, or its thread deleted), and that owner deletes the bytes.
 
 const TARGET_MAX = 200;
 // C0, DEL, C1 and the bidi controls (as status.js cleanWindowName strips).
@@ -282,9 +329,15 @@ const MAIL_KINDS = new Set(['claude', 'opencode', null]);
 // ({ session, pane, cmd, ... }[]), or null when the listing is not known or not complete.
 // `workers` is the starter ({ start }), `workerStore` the worker settings ({ get }), and
 // `mailInstalled(boxId)` whether the box's mail tools are installed; without the first two no
-// send starts a worker.
+// send starts a worker. `files` is the files object (agentMailFiles.js), `maxFileBytes` the
+// per-file limit and `maxTotalBytes` the bound on attached bytes (header: Files).
 // Create the hub after `store.load()`: its delivery index is built from the store here.
-export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf, panesOf = () => null, workers = null, workerStore = null, mailInstalled = () => false, now = () => Date.now(), holdMs = 300000 }) {
+export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf, panesOf = () => null, workers = null, workerStore = null, mailInstalled = () => false, files = null, maxFileBytes, maxTotalBytes, now = () => Date.now(), holdMs = 300000 }) {
+  // A missing limit would read as "no limit" to makeFileRoom's caller, or as NaN in a refusal.
+  if (files && ![maxFileBytes, maxTotalBytes].every((n) => Number.isSafeInteger(n) && n > 0)) {
+    throw new Error('createAgentMailHub: with files, maxFileBytes and maxTotalBytes must be positive whole numbers');
+  }
+
   // ---- callers ----
 
   // A copy of the caller when it is well formed, else null.
@@ -604,11 +657,16 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   }
 
   // The thread as the participant on `side` may read it: a dropped message it did not send never
-  // reached it, so its body is withheld. The sender still sees its own words.
+  // reached it, so its body and its files are withheld. The sender still sees its own words and files.
   function viewFor(thread, side) {
     return {
       ...thread,
-      messages: thread.messages.map((m) => (m.state === 'dropped' && m.from !== side ? { ...m, body: NOT_DELIVERED } : m)),
+      messages: thread.messages.map((m) => {
+        if (m.state !== 'dropped' || m.from === side) return m;
+        const withheld = { ...m, body: NOT_DELIVERED };
+        delete withheld.files;
+        return withheld;
+      }),
     };
   }
 
@@ -695,10 +753,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const from = nameOf(boxes, thread[otherSide(side)]);
       if (wait) {
         markDelivered(thread.id, m.id);
-        wait.settle({ got: true, text: renderReply({ from, threadId: thread.id, body: m.body, role: side }) });
+        wait.settle({ got: true, text: renderReply({ from, threadId: thread.id, body: m.body, role: side, files: m.files }) });
       } else {
         store.setMessageState(thread.id, m.id, 'handed', { handedAt: now(), handedPane: waiter.pane });
-        waiter.settle({ text: wakeText({ messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side }), messageId: m.id });
+        waiter.settle({ text: wakeText({ messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files }), messageId: m.id });
       }
     }
   }
@@ -721,6 +779,48 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     pending.add(recipient.boxId, recipient.session, threadId);
     if (canTake(recipient)) deliverTo(recipient, boxes, policies);
   }
+
+  // ---- files (header) ----
+
+  // The refusal that a send's or reply's file ids earn before anything else is looked at, or null.
+  function idsProblem(ids) {
+    if (!Array.isArray(ids)) return refusalText('file-not-staged');
+    if (ids.length === 0) return null;
+    if (ids.length > MAX_FILES_PER_MESSAGE) return refusalText('too-many-files');
+    if (!files || new Set(ids).size !== ids.length) return refusalText('file-not-staged');
+    return null;
+  }
+
+  // The files of the message about to be stored, taken from `me`'s staged `ids` with room made for
+  // them: `{ entries }` for addMessage, or `{ text, taken }`, a refusal (`taken`: ids no longer
+  // staged, whose bytes the refusal deletes). Synchronous: it sits inside the stretch that ends at
+  // addMessage, so it starts the deletion of what it pushed out and does not wait for it.
+  function attach(me, ids) {
+    if (ids.length === 0) return { entries: [] };
+    const taken = files.take(me, ids);
+    if (!taken) return { text: refusalText('file-not-staged'), taken: [] };
+    const room = store.makeFileRoom(taken.reduce((n, f) => n + f.size, 0), maxTotalBytes);
+    if (!room.ok) return { text: refusalText('files-full'), taken: taken.map((f) => f.id) };
+    if (room.removed.length > 0) {
+      files.remove(room.removed).catch((e) => console.error(`[tmuxifier] agent mail: removing the bytes of ${room.removed.length} file(s) for space failed: ${e?.message ?? e}`));
+    }
+    return { entries: taken };
+  }
+
+  // A refused send or reply that named ids: what `me` still had staged of them is deleted, and so is
+  // what it had already taken (no longer staged, so `discard` would not find it).
+  async function letGo(me, ids, taken = []) {
+    if (!files || !Array.isArray(ids) || ids.length === 0) return;
+    try {
+      await files.discard(me, ids);
+      if (taken.length > 0) await files.remove(taken);
+    } catch (e) {
+      console.error(`[tmuxifier] agent mail: deleting the files of a refused message failed: ${e?.message ?? e}`);
+    }
+  }
+
+  // The answer to a send or reply: its status line, then one line per file it attached.
+  const withAttached = (text, entries) => [text, ...attachedLines(entries)].join('\n');
 
   // Boot: the store as loaded is brought inside its bounds before anything is indexed.
   prune();
@@ -761,10 +861,19 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return { ok: true, text: renderWho(rows, starters) };
   }
 
-  async function send(caller, target, rawBody, { fresh } = {}) {
+  async function send(caller, target, rawBody, { fresh, files: ids = [] } = {}) {
     const me = callerOf(caller);
     if (!me) return badCaller();
+    const { taken, ...out } = await sendFrom(me, target, rawBody, fresh, ids);
+    if (!out.ok) await letGo(me, ids, taken);
+    return out;
+  }
+
+  // send for a valid caller. A refusal may carry `taken` (letGo).
+  async function sendFrom(me, target, rawBody, fresh, ids) {
     const typed = cleanTarget(target);
+    const early = idsProblem(ids);
+    if (early) return refuse(me, typed, early);
     let boxes = await boxesNow();
     let policies = await readPolicies();
     const denied = agentCheck(me, boxes);
@@ -782,6 +891,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const body = cleanBody(rawBody);
     const problem = bodyProblem(body);
     if (problem) return refuse(me, typed, refusalText(problem === 'empty' ? 'empty' : 'too-large'));
+    // Read-only, and asked again when the files are taken: a stale id must start no worker.
+    if (ids.length > 0 && !files.peek(me, ids)) return refuse(me, typed, refusalText('file-not-staged'));
     const allowed = mayStart(policies, me.boxId, peer.boxId);
     if (!allowed.ok) return refuse(me, typed, refusalText(allowed.code, { target: typed }));
     const { reachable, running } = readMark(peer);
@@ -819,17 +930,29 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       // From here to the thread's entry in `start.threadIds` nothing awaits.
       if (!starts.includes(start) && !readMark(peer).running) return refuse(me, typed, refusalText('start-failed', { target: where }));
     }
+    // From here to addMessage nothing awaits (header: Files), so a refused attach leaves no thread.
     if (!store.hasRoom(closeForStorage)) return refuse(me, typed, refusalText('store-full'));
+    const got = attach(me, ids);
+    if (got.text) return { ...refuse(me, typed, got.text), taken: got.taken };
     const thread = store.createThread({ starter: me, peer });
-    const m = store.addMessage(thread.id, { from: 'starter', body });
+    const m = store.addMessage(thread.id, { from: 'starter', body, files: got.entries });
     start?.threadIds.push(thread.id);
     queued(peer, thread.id, boxes, policies);
-    return { ok: true, threadId: thread.id, text: sentText(boxes, thread.id, m.id) };
+    return { ok: true, threadId: thread.id, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };
   }
 
-  async function reply(caller, threadId, rawBody) {
+  async function reply(caller, threadId, rawBody, { files: ids = [] } = {}) {
     const me = callerOf(caller);
     if (!me) return badCaller();
+    const { taken, ...out } = await replyFrom(me, threadId, rawBody, ids);
+    if (!out.ok) await letGo(me, ids, taken);
+    return out;
+  }
+
+  // reply for a valid caller. A refusal may carry `taken` (letGo).
+  async function replyFrom(me, threadId, rawBody, ids) {
+    const early = idsProblem(ids);
+    if (early) return refuse(me, threadId, early);
     const boxes = await boxesNow();
     const policies = await readPolicies();
     // Everything below is synchronous on the store, so the thread cannot change under it.
@@ -844,9 +967,11 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const problem = bodyProblem(body);
     if (problem) return refuse(me, threadId, refusalText(problem === 'empty' ? 'empty' : 'too-large'));
     const recipient = thread[otherSide(side)];
-    const m = store.addMessage(thread.id, { from: side, body });
+    const got = attach(me, ids);
+    if (got.text) return { ...refuse(me, threadId, got.text), taken: got.taken };
+    const m = store.addMessage(thread.id, { from: side, body, files: got.entries });
     queued(recipient, thread.id, boxes, policies);
-    return { ok: true, text: sentText(boxes, thread.id, m.id) };
+    return { ok: true, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };
   }
 
   async function read(caller, threadId) {
@@ -875,11 +1000,56 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const pending = undeliveredFor(thread, side);
       if (pending.length === 0 || !keepIfPermitted(thread, policies)) continue;
       const from = nameOf(boxes, thread[otherSide(side)]);
-      for (const m of pending) items.push({ messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, at: m.at });
+      for (const m of pending) items.push({ messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, at: m.at });
     }
     items.sort((a, b) => a.at - b.at); // oldest first; stable within one timestamp
     for (const i of items) markDelivered(i.threadId, i.messageId);
-    return { ok: true, text: renderInbox(items.map(({ messageId, threadId, from, body, kind, role }) => ({ messageId, threadId, from, body, kind, role }))) };
+    return { ok: true, text: renderInbox(items.map(({ messageId, threadId, from, body, kind, role, files: f }) => ({ messageId, threadId, from, body, kind, role, files: f }))) };
+  }
+
+  // An upload (header: Files). Everything is decided before `files.stage` reads the stream, and
+  // that refuses before it reads a byte too, so a refused upload leaves the body unread.
+  async function stageFile(caller, spec, readable) {
+    const me = callerOf(caller);
+    if (!me) return badCaller();
+    const target = `file ${typeof spec?.name === 'string' ? spec.name : ''}`;
+    if (!files) return refuse(me, target, refusalText('file-not-staged'));
+    const boxes = await boxesNow();
+    const denied = agentCheck(me, boxes);
+    if (denied) return refuse(me, target, denied);
+    const out = await files.stage({ boxId: me.boxId, session: me.session, name: spec?.name, size: spec?.size }, readable);
+    if (out.ok) return { ok: true, id: out.file.id, text: out.file.id };
+    const text = refusalText(out.code, { mb: maxFileBytes / (1024 * 1024) });
+    return out.code === 'stage-busy' ? { ok: false, text } : refuse(me, target, text);
+  }
+
+  // A file for the caller to download (header: Files): its path and what the listener sends with
+  // it, and `done`, which records the fetch once the whole body was written.
+  async function fetchFile(caller, fileId) {
+    const me = callerOf(caller);
+    if (!me) return badCaller();
+    if (!files) return refuse(me, fileId, refusalText('file-not-staged'));
+    const boxes = await boxesNow();
+    const policies = await readPolicies();
+    // Synchronous on the store from here.
+    const denied = agentCheck(me, boxes);
+    if (denied) return refuse(me, fileId, denied);
+    const hit = store.findFile(fileId);
+    const thread = hit ? store.thread(hit.threadId) : null;
+    const side = sideOf(thread, me);
+    // Not a side of the thread, or a dropped message of the other side: one refusal for both.
+    if (!side || (hit.state === 'dropped' && hit.from !== side)) return refuse(me, fileId, refusalText('not-a-participant'));
+    if (thread.state !== 'open') return refuse(me, fileId, closedText(thread));
+    if (!keepIfPermitted(thread, policies)) return refuse(me, fileId, closedText(store.thread(thread.id)));
+    const { file } = hit;
+    if (file.removed !== undefined) return refuse(me, fileId, refusalText('file-removed', { reason: file.removed }));
+    let recorded = false;
+    const done = () => {
+      if (recorded) return;
+      recorded = true;
+      store.noteFetch(file.id, me);
+    };
+    return { ok: true, path: files.pathOf(file.id), name: file.name, size: file.size, sha256: file.sha256, done };
   }
 
   // The waiter's held request. A malformed caller or pane, or an aborted signal, is answered idle
@@ -940,7 +1110,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (taken.length > 0) {
       taken.sort((a, b) => a.m.at - b.m.at);
       for (const { t, m } of taken) markDelivered(t.id, m.id);
-      const text = taken.map(({ t, side, m }) => renderReply({ from: nameOf(boxes, t[otherSide(side)]), threadId: t.id, body: m.body, role: side }));
+      const text = taken.map(({ t, side, m }) => renderReply({ from: nameOf(boxes, t[otherSide(side)]), threadId: t.id, body: m.body, role: side, files: m.files }));
       return { got: true, text: text.join('\n\n') };
     }
     if (closed) return { got: false, text: statusLines(me, ids, boxes) };
@@ -1041,7 +1211,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   }
 
   return {
-    who, send, reply, read, inbox,
+    who, send, reply, read, inbox, stageFile, fetchFile,
     waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, closeThread, listening, threadStatus, prune,
   };
 }
