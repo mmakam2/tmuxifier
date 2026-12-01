@@ -216,3 +216,116 @@ Wants=user@<uid>.service
 ```
 
 `MemoryDenyWriteExecute` stays out: it kills Node at start (design fact F9).
+
+## Moving an instance: what the first real move showed (2026-12-01)
+
+The plan's Task 12 was carried out on one real root install, following the guide's "Moving a
+root install". What is recorded here is what the move taught about the product and the guide.
+Details of that host (accounts, names, sizes) are left out on purpose.
+
+### The home copy
+
+What a root install's home holds for the Host Shell and the agent sessions, by category: the
+SSH identity and `known_hosts`; agent settings, logins and plugins; shell rc files and
+frameworks; tools installed under the home. Caches were not copied. The `.tmuxifier-*`
+directories and the voice link's `.asoundrc` were not copied either: `~/.tmuxifier-agent` and
+`~/.tmuxifier-uploads` are created empty and the rest is reinstalled from the Host Shell's
+settings. Every `.env` value naming a file outside the repo folder was copied into `data/` and
+repointed with a relative path.
+
+Absolute paths that had to change after the copy: symlinks in `~/.local/bin`, lines in the rc
+files, agent settings (a plugin registry, a permission list, MCP server paths), and the
+launchers of tools installed under the home.
+
+**Found by the copy, not predicted:** a `uv` tool is not relocatable by a plain copy. Each of
+its launchers starts with an absolute path into the tool's own environment, so every launcher
+has to be rewritten, or the tool reinstalled. The guide's step 5 now says so.
+
+### The fleet key check
+
+The guide's step 9 check is worth its place: on this install it named `authorized_keys` files
+that trusted the fleet key, and before the lines were removed the key did open those accounts
+from the host itself (`ssh ... true` succeeded). After the removal it is refused. The check also
+prints renamed backup copies that sshd does not read, because it globs `authorized_keys*`; that
+is harmless. An account whose home is outside `/home` is outside the check's glob and has to be
+looked at by hand, as the guide says.
+
+### Before the cutover
+
+| Step | Result |
+|---|---|
+| user, sudo group, lingering | user manager `running`, both sockets present |
+| sudoers line, staged form | parsed OK, installed 0440 |
+| sshd `DenyUsers`, `sshd -t`, reload | `sshd -T` prints the rule |
+| tmpfiles entry | the tmux socket directory exists, 0700, owned by the user |
+| the generated unit | byte-identical to `deploy/tmuxifier.service` when every default is kept |
+| tools as the user | the copied agents and tools all run |
+| `npm test` as the user, branch head | 282 files, **5125 of 5125** pass |
+| `npm run test:e2e` as the user, branch head | 181 of 184 pass; 3 fail (below) |
+| fleet reach as the user (`BatchMode`, no shared connection) | every box tried |
+
+The three browser-suite failures, each rerun alone:
+
+- the phone touch-drag test: passes alone (the load-dependent failure already known on main);
+- `boxModalPicker.spec.ts` "killing a session from the modal picker..." and `fontRefit.spec.ts`
+  "the size tmux ends up with...": fail every time, **and fail the same way on the branch base**
+  (a throwaway worktree of main, same user, same build). The branch changes no web source, so
+  they are not its doing. Their cause is not established: the two candidates (a freshly
+  installed Chromium and its fonts, or the non-root account) were not separated. Open, outside
+  this change.
+
+`sudo` itself could not be tried from the migrating session (it ran with `NoNewPrivs`); it is
+part of the live walk, from the new Host Shell.
+
+Not anticipated by the guide: between an early `chown` and the cutover the old root service
+keeps writing `data/` files as root (atomic rename makes each a new root-owned file), so the
+`chown` has to be repeated after the old service stops. The guide's cutover already has that
+order (stop, then step 5); doing the `chown` early, to run the suites, is what makes the second
+one necessary.
+
+### The cutover
+
+One script, in the guide's order: refuse if a job is running or the fleet key still opens an
+account; stop; save the old unit; `chown` again; delete the stale control and mail sockets under
+`data/`; install the unit; start; health gate.
+
+| Check | Result |
+|---|---|
+| `GET /`, one hashed asset, `/api/me` | 200, `application/javascript`, 401 |
+| the process | not root, `CapBnd` all zeros, `NoNewPrivs` 1, `Seccomp` 2 |
+| `systemd-analyze security` | 1.6 OK |
+| restarts, service log | 0, no error line |
+| ssh connections to the fleet, as the service user | re-established for every reachable box |
+| status of every box, Proxmox power states, agent states | all present: the sealed secrets open under the new user |
+
+### Live walk
+
+| Item | Result |
+|---|---|
+| Host Shell is the service user's shell | pass |
+| `sudo` in the Host Shell | **failed on the first Host Shell, pass after the fix below** |
+| `sudo -i` with the service user's password, root shell | pass |
+| hooks, OSC reporter and voice link reinstalled from the Host Shell's settings | pass: the voice writer and the reporter loop run as host-runner units, `NoNewPrivs` 0 |
+| the rest of the app (box terminals and day-to-day use) | reported working by the operator; not itemised |
+| `sudo systemctl restart tmuxifier` with the Host Shell surviving | exercised by the release's own restart |
+
+Not walked: a real reboot, the in-app voice install confined, an APK build, a provision,
+`rm -r ~/.tmuxifier-agent`.
+
+**The one fault.** The first Host Shell refused `sudo` with "the no new privileges flag is
+set". Measured cause: the browser suite had been run as the service user from the migrating
+session, which itself carried `NoNewPrivs`. The suite's server opens its own Host Shell, in
+`direct` mode, on the default tmux server of whoever runs it, so it left a tmux server with a
+`local` session, `NoNewPrivs` 1, in a login-session scope. After the cutover the real service
+found `=local` visible, reported `{ created: false }` and attached. Nothing in the product path
+was wrong: every host-runner unit measured `NoNewPrivs` 0, and once the leftover server was
+ended the next open created the session through the host runner (`tmuxifier-host-*.service`,
+server and pane both `NoNewPrivs` 0).
+
+Two things follow, and only the first is in this change:
+
+- the guide now states the limit (an existing `local` session is adopted as found) and the fix,
+  and says the service user's password is the one `sudo` asks for;
+- the browser suite's server does not isolate its tmux (`test/e2e/global-setup.js` sets no
+  `TMUX_TMPDIR`), so on any host it opens, or attaches, the runner's real `local` session. That
+  predates this branch and breaks the repo's own isolation rule. Open.

@@ -478,7 +478,10 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   the session is judged AFTER the start, by a second `has-session`, never by looking for the tmux
   socket directory first: the unit's private `/tmp` always holds a `tmux-<uid>` directory made by
   the server's own tmux calls, so a pre-check can never fire. Verdicts: visible before the
-  start is `{ created: false }`; runner unreachable is `HOST_RUNNER_DOWN`; visible after a
+  start is `{ created: false }` (adopted as found: the server cannot tell who started the tmux
+  server under it, so one started from a `NoNewPrivs` context, as the e2e suite run as the
+  service user does, gives a Host Shell where `sudo` is refused; `docs/DEPLOY.md` has the limit
+  and the fix); runner unreachable is `HOST_RUNNER_DOWN`; visible after a
   successful start is `{ created: true }`; visible after a rejected start is `{ created: false }`
   with no error (another viewer won); started but still invisible is
   `HOST_SHELL_SOCKET_DIR_MISSING` (its shell exited at once, or the socket directory is not

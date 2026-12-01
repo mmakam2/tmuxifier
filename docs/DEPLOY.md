@@ -599,6 +599,7 @@ fails. When something is missing, the failing action ends with one line that say
 | `cmake is not installed. Install it as root, then retry: apt-get install -y cmake` | the failed voice install job (Settings → Voice) | A server that is not root never runs `apt-get`. Install `cmake` as root, then run the install again. |
 | `the APK build needs the unit's "host access" block. Build by hand: cd android && ./gradlew --no-daemon assembleRelease` | the failed Build app job (Settings → Devices) | The host access block is missing. Build by hand (see [Running without host access](#running-without-host-access)). |
 | `The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.` | the Host Shell's ✎ dialog, after choosing a shell framework | A package the framework installer needs is missing (the line names `zsh`, `git` and `curl`), and only root can install it. Install it as root, then retry. |
+| `sudo: The "no new privileges" flag is set, which prevents sudo from running as root.` (the wording is sudo's and varies) | a `sudo` command typed in the Host Shell | The Host Shell is attached to a tmux server the service did not start: one the service user already had, started from a restricted context (see [Limits to know](#limits-to-know)). End that tmux server from an admin shell outside the Host Shell, `sudo -iu tmuxifier tmux kill-server` (it closes every session in it), then open the Host Shell again: the service starts a fresh one, where `sudo` asks for the service user's password. |
 
 ## What the sandbox protects
 
@@ -710,6 +711,14 @@ box list) is a way back to the host that no unit file can close.
 - **The Android build runs outside the sandbox,** as the service user, with that user's own
   environment and not the service's. Point Gradle at the SDK with `android/local.properties`,
   not with `ANDROID_HOME` in the unit.
+- **The Host Shell uses a `local` session it finds.** If the service user already has a tmux
+  server running with a session called `local` when the Host Shell is opened, the server attaches
+  to that one and starts nothing: it cannot tell who started the tmux server underneath. A tmux
+  server started from a restricted context (a session that sets "no new privileges", a test run)
+  then gives a Host Shell where `sudo` is refused. So do not start tmux as the service user
+  before the first Host Shell is opened, and do not run the repo's browser suite
+  (`npm run test:e2e`) as the service user on the host: the server it starts opens its own Host
+  Shell on that user's tmux server. The fix is under [Lines you may meet](#lines-you-may-meet).
 
 ### Settings that name a file
 
@@ -797,7 +806,9 @@ server, no longer root, cannot bind it. Move it to a port of 1024 or above first
 5. Copy what you use in the Host Shell from root's home into `/home/tmuxifier`, then
    `sudo chown -R tmuxifier:tmuxifier /home/tmuxifier`: shell rc files, agent settings and
    logins (`~/.claude`, `~/.codex`), git and `gh` credentials, the Gradle cache. Fix absolute
-   `/root` paths inside what you copied. The Claude Code hooks and voice link you installed from
+   `/root` paths inside what you copied: besides rc files and agent settings, look at symlinks
+   in `~/.local/bin` and at tools installed under the home (a `uv` tool's launchers each start
+   with an absolute path into the old home; reinstall the tool or rewrite those lines). The Claude Code hooks and voice link you installed from
    the Host Shell's ✎ dialog went into root's home: tick them again after the move so they land
    in the new account.
 6. Find every setting in `.env` (or `config.json`) that names a file by a path outside the repo
@@ -806,6 +817,11 @@ server, no longer root, cannot bind it. Move it to a port of 1024 or above first
    the FCM files and TLS files kept under root's home. Write the new path relative to the repo
    folder (`./data/fcm-service-account.json`, as `.env.example` does) so it survives a copy of the
    checkout. The old service can still read the new paths, so rollback keeps working.
+
+Until the Host Shell has been opened once under the new unit, start no tmux as the service user
+(see "The Host Shell uses a `local` session it finds" under [Limits to know](#limits-to-know)).
+In the Host Shell, `sudo` asks for the **service user's** password, the one from step 1, not
+the password of the admin account you used before.
 
 **The cutover** (with no setup, provision, lifecycle, fleet, voice-install or apk-build job
 running: a restart interrupts them):
