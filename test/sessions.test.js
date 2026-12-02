@@ -619,3 +619,13 @@ test('a terminal entry records its exit code, so the route can tell "no such ses
   expect(seen).toBe(94);
   expect(entry.exited).toBe(true);
 });
+
+test('ensureSizedViewer attaches only, when told the session is not the terminal\'s to create', () => {
+  const spawned = [];
+  const mgr = createSessionManager({ spawn: (cmd, argv) => { spawned.push(argv); return fakePty(); } });
+  mgr.ensureSizedViewer({ box: BOX, session: 'worker-site-1', clientId: 'dev1', cols: 48, rows: 90, attachOnly: true });
+  mgr.ensureSizedViewer({ box: BOX, session: 'main', clientId: 'dev2', cols: 48, rows: 90 });
+  expect(spawned[0].at(-1)).toContain("attach-session -t '=worker-site-1'");
+  expect(spawned[0].at(-1)).not.toContain('new-session');
+  expect(spawned[1].at(-1)).toBe('tmux -u new-session -A -s main');
+});

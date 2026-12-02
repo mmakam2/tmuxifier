@@ -248,12 +248,14 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
   // tmux's own rule, identical to closing one of two browsers.
   const SIZED_TTL_MS = 30_000;
   const SIZED_ID = /^[A-Za-z0-9_-]{1,60}$/;
-  function ensureSizedViewer({ box, session, clientId, cols, rows }) {
+  function ensureSizedViewer({ box, session, clientId, cols, rows, attachOnly = false }) {
     // Refused, not collapsed: safeClientId's 'shared' fallback would let a
     // malformed id resize a browser viewer's PTY out from under it.
     if (!SIZED_ID.test(String(clientId ?? ''))) return null;
     const key = terminalKey(box.id, `app-${clientId}`);
-    const entry = open({ key, box, session, size: { cols, rows } });
+    // `attachOnly` as for a browser pane: a session that is not the terminal's
+    // to create (a device's view of a worker's session) is attached, never made.
+    const entry = open({ key, box, session, size: { cols, rows }, attachOnly });
     entry.headless = true;
     if (!entry.exited && (entry.pty.cols !== cols || entry.pty.rows !== rows)) {
       resize(entry, { cols, rows });

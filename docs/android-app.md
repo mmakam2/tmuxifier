@@ -52,19 +52,19 @@ Sign out only forgets the token locally.
   urgent agent, blocked first, then done, working and idle, with boxes that have no agent last
   and the box name deciding between equals. The Host Shell has no rows in the app. Polls every 10 s
   while open; never in the background. **Tap an agent row** to go to that agent: if it is in a
-  different session than the one the box is set to, the box is switched to that session (the
-  same change the session sheet makes, so the browser sees it too and reconnects its terminals
-  for that box), then the agent's window and pane are selected (every client attached to that
-  session follows), then the session screen opens. If the window or pane has just closed, or a
+  different session than the one this phone shows for the box, the phone is switched to that
+  session (the same change the session sheet makes: it is this phone's own, see below), then the
+  agent's window and pane are selected (every client attached to that session follows), then the
+  session screen opens. If the window or pane has just closed, or a
   setup job is running on the box, the session screen still opens and says `agent not selected:`
   and the reason for a few seconds; a session switch that was already made is not undone. While a
   jump is running the list says `opening…` and ignores further row taps. When it finishes, the
   session screen opens only if you are still on the screen you tapped from and still signed in
   to the same server; a later tap (a card, or a notification) wins over an earlier jump still
-  running. **Tap anywhere else on a card** to open the box as it is, on the session it is set
-  to. **Long-press** a card for its session sheet:
+  running. **Tap anywhere else on a card** to open the box as it is, on the session this phone
+  last showed for it. **Long-press** a card for its session sheet:
   every tmux session on the box with its windows beneath it, a ✓ on the one you're looking
-  at. Tap a row to switch the box to that session or window, `×` to kill it (two taps — the
+  at. Tap a row to switch to that session or window, `×` to kill it (two taps — the
   first arms and says what it will take, including when a window is the session's last), or
   **+ New session…** to create one without switching to it.
 - **Session** — the pane snapshot at 1 s cadence: full terminal colors, cursor marker,
@@ -91,9 +91,16 @@ Sign out only forgets the token locally.
   up into stale shell output), and "▲ older" / "▼ newer" chips on the right edge scroll the
   app's own transcript instead, by sending it the same wheel events a desktop scroll would.
   Plain shell panes keep their ordinary scrollback. The header's `web ▾` chip opens the same
-  session sheet, so you can retarget without leaving the pane. Switching the **session**
-  repoints the box everywhere — open browsers reconnect to it; switching a **window** needs
-  no reconnect at all. Killing the session the app is showing is allowed: the pane goes dark
+  session sheet, so you can retarget without leaving the pane. Switching the **session** is
+  this phone's own choice: the server remembers, per phone and per box, which session the phone
+  shows, and reads its screen and sends its keys there. The box's default session, the browser's
+  panes and your other devices stay where they are, so opening a worker's agent from a
+  notification never changes what the browser's Reconnect leads to. The default changes only in
+  the browser's **Edit Box**. When the session the phone was showing ends (a worker finishes),
+  the phone goes back to the box's default on its next refresh. Until the app is updated its
+  session sheet still says a switch "repoints this box everywhere"; with this server it does
+  not. Switching a **window** moves every viewer of that session, the browser included, and
+  needs no reconnect. Killing the session the app is showing is allowed: the pane goes dark
   and the row it leaves behind recreates it in one tap. The header's state chip is the state of
   the pane on screen, the one the snapshot shows, not of the session as a whole. While the
   session screen is in front (the app on screen and the session sheet closed) and the pane on screen
@@ -146,8 +153,9 @@ state of the pane on screen.
 The app's main screen can be opened by other apps on the same phone, with a box and an agent
 named in the request. A notification tap is such a request, and any app can send one. The app
 checks every value in it, and jumps only to a session and window the server currently lists, but
-such a request can still change a box's configured session and switch its window and pane, which
-moves every viewer of that session, the browser included. It cannot type anything, read anything
+such a request can still change which session this phone shows for a box, and switch that
+session's window and pane, which moves every viewer of that session, the browser included. It
+cannot change a box's default session. It cannot type anything, read anything
 out, or reach a box or session the server does not list, and the app comes to the front when it
 happens. Before version 1.3.0 such a request could only open a box. Whether that is acceptable on
 a given phone is for you to decide. Two more facts bear on it:
@@ -156,9 +164,9 @@ a given phone is for you to decide. Two more facts bear on it:
   the phone and is not in any notification's text. And Android does not let an app in the
   background start another app's screen, so the sending app has to be in front, or get you to tap
   something of its own.
-- The request itself cannot type, but changing a box's configured session changes where your own
-  later input from the app goes: the keys and text you send, uploads and dictation all use the
-  configured session. The browser's terminals for that box reconnect when it changes.
+- The request itself cannot type, but changing the session this phone shows for a box changes
+  where your own later input from the app goes: the keys and text you send from the app go to
+  the session it shows. The browser is not affected.
 
 ## Building and releasing
 

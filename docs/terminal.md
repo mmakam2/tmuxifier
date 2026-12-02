@@ -151,6 +151,11 @@ The picker always lists the box's own session, whether or not it is running at t
 pane that is on another session has a row that leads back. Picking it attaches, and starts the
 session if the box has none by that name.
 
+Which session is the box's own changes only when you save it in Edit Box. Nothing does it for
+you: not agent messaging, not a worker starting, and not the [Android app](android-app.md),
+whose session switch (the one it makes when you open a worker's agent from a notification
+included) is that phone's own and leaves the box and the browser alone.
+
 ## Pasting images & files
 
 Pasting an image (Ctrl/Cmd+V) or dropping any file onto a terminal uploads it to

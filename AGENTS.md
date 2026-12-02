@@ -33,7 +33,7 @@ Configuration, secrets, and runtime state all live **inside the repo** (all giti
   | `netbox.json` | NetBox settings | API token **sealed** |
   | `services.json` | dashboard service tiles | a tile's credential **sealed**; switching credential kind drops it |
   | `passkeys.json` | WebAuthn credentials, pinned RP id, passkey-only flag | public keys only, nothing sealed |
-  | `devices.json` | Android device tokens, FCM tokens, notify toggles | SHA-256 digests only |
+  | `devices.json` | Android device tokens, FCM tokens, notify toggles, each device's per-box session view | SHA-256 digests only |
   | `mcp-token.json` | the MCP server's device token (`npm run mcp-enroll`) | **plaintext** — revoke in Settings → Devices |
   | `auth-state.json` | logout session-revocation watermark | — |
   | `fleet-scripts.json` | Fleet Command saved scripts | plaintext by design |
@@ -163,6 +163,13 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   `refreshAgents` all read a box's agent state (`sessions`, `panes`, `paneMarks`) and can finish in any order, so one rule orders
   them (`seq`/`applied`/`readBox`/`settle` in `statusPoller.js`): a read is applied only if it
   started after the previously applied one. Breaking that shows up as a duplicate "needs you" push.
+- **Only a browser session changes a box's default session.** `box.sessionName` is written by
+  one route, `PATCH /api/boxes/:id`, and only for a browser session (Edit Box). A device token's
+  `PATCH { sessionName }` (the phone app's session switch, which it also makes by itself when an
+  agent in another session is opened from a row or a notification) sets that device's own view
+  of the box (`deviceStore.setView`) and writes nothing to the box: a tap on a worker's
+  notification once made `worker-<project>-<n>` a box's default, and the pane's Reconnect then
+  led there. Agent messaging and the worker starter never write it either.
 - **Never auto-promote best-effort phases.** Setup's seed/statusline/hooks/voice-link/script
   phases record their result and never fail the job; a failed setup never removes the box.
 - **Every web fetch goes through `http.ts`** (the 401 → login seam); `test/webHttp.test.js`
@@ -308,7 +315,11 @@ injected as arguments — that is what makes them testable without mocks. Follow
 - `deviceHostGuard.js` — refuses a device-token `POST /api/boxes` whose host or jump hop resolves
   to this machine or can't be resolved. A speed bump, not a boundary (see its header).
 - `deviceStore.js` — Android/MCP device tokens: SHA-256 digests of 32-byte tokens, `timingSafeEqual`,
-  `touch` throttled to once a minute, corrupt fails open.
+  `touch` throttled to once a minute, corrupt fails open. Also each device's **views**
+  (`views(id)`, `setView(id, boxId, session | null)`, `forgetBox(boxId)`): per box, the session
+  that device shows when it is not the box's default. Names are validated on write and again on
+  read (a hand-edited entry drops), the map is null-prototype, at most 64 per device (oldest
+  first), never part of a device listing; `index.js` forgets a removed box's.
 - `pairingCodes.js` — single-use 120s pairing codes (≤4 outstanding), minted only by a browser
   session; human-typed alphabet without 0/1/I/O.
 - `fcmPush.js` — subscribes to `healthHistory.onEvent`; agent events → FCM HTTP v1
@@ -326,8 +337,10 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
 
 - **Auth.** `requireAuth` is async: signed session cookie first, then `Authorization: Bearer
   <device token>` (sets `req.deviceId` and enforces the default-deny `DEVICE_ALLOWED_ROUTES`
-  allowlist — Android + MCP routes only, with `PATCH /api/boxes/:id` restricted to `sessionName`
-  and `POST /api/proxmox/lifecycle-jobs` to power actions; `seedAiAuth` is refused on setup and
+  allowlist — Android + MCP routes only, with `PATCH /api/boxes/:id` restricted to `sessionName`,
+  which for a device sets its own view of the box and never the box's default (400 for a name
+  outside `SESSION_NAME_RE`, never rewritten; no PTY group is closed, only that device's sizing
+  client), and `POST /api/proxmox/lifecycle-jobs` to power actions; `seedAiAuth` is refused on setup and
   provisioning, and `POST /api/boxes` goes through `deviceHostGuard`). Passkey routes mount in both
   auth modes.
   `POST /api/devices/enroll` bypasses `requireAuth` — it authenticates with the password (403
@@ -343,8 +356,9 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   no longer in that window), answering `{ ok, windowId, paneId? }`.
   `POST /api/boxes/:id/kill` `{ session, windowId? }` kills a session or one window; killing the
   pane's own session is allowed (the pane reconnects: to a fresh session of that name when the
-  terminal owns it, else to the box's own, see **Term close**). Session switching is just
-  `PATCH /api/boxes/:id`, which closes the box's terminal PTY group. Window/kill await a
+  terminal owns it, else to the box's own, see **Term close**). A box's default session
+  changes only through a browser session's `PATCH /api/boxes/:id` (Edit Box), which closes the
+  box's terminal PTY group; a device's `PATCH` is that device's view (**App/MCP reads**). Window/kill await a
   best-effort `statusPoller.probeOne` so the next `/api/status` is fresh, then a best-effort
   `refreshAgents`, so the health series follows (the select's `visible`/`focused` flags, a killed
   pane's row gone); neither after a failure.
@@ -353,8 +367,17 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `refreshAgents('__local__')`.
   `POST /api/boxes/:id/probe` re-probes one box and returns its entry in `/api/status` shape
   (ungated — read-only; 502 on failure). Nothing about windows is persisted.
-- **App/MCP reads.** `GET /api/boxes/:id/pane` — `capture-pane` snapshot of the configured
-  session's active pane, merged with the state of the pane the capture says it read (`agent`,
+- **App/MCP reads.** A device with a view of a box (`deviceViewOf`: the session the phone
+  switched to, kept in `deviceStore`) is answered on that session everywhere it reads the box:
+  `GET /api/boxes` gives it as the box's `sessionName`, the pane route captures it, the keys
+  route types into it. Everyone else gets the box's default. A view whose session has ended is
+  dropped by the pane route alone: on a failed capture, when the status snapshot shows the box
+  up, fully listed and without that session (`sessionEnded`, no ssh of its own), and that same
+  read answers the default. The keys route never falls back, so nothing is typed into a screen
+  the sender has not been shown. The sizing client of a view the terminal does not own is
+  attach-only (`terminalOwnsSession`).
+  `GET /api/boxes/:id/pane` — `capture-pane` snapshot of that session's active pane (the box's
+  default for a browser session and for a device with no view), merged with the state of the pane the capture says it read (`agent`,
   `agentCause`, `agentTs` when it has a marker), plus `pane` and `sessionName`, so a client that
   only sees captures can acknowledge; on an alt-screen pane only the visible screen ships. Optional `cols`/`rows` keep an invisible
   sizing client attached (`sessions.ensureSizedViewer`, rolling ~30s TTL, only after a successful
@@ -1468,7 +1491,9 @@ retried, a failed key spaced 5 s doubling to 60 s (`ackNext`/`ackFinished`, time
 foreground notification is posted in the background push's slot (`notificationSlotOf`: the
 server's `<boxId>:<pane>` tag and id 0, as the Firebase SDK posts it), so a pane holds one. Push and intent extras (the main activity is exported) are read
 only through `pushTargetOf`, which validates the box id and builds a `JumpTarget` only through
-`jumpTargetOf`; a tap never repoints a box at a session the server does not list. Build with Gradle (`android/README.md`: toolchain, memory caps,
+`jumpTargetOf`; a tap never repoints a box at a session the server does not list. What the app calls
+repointing the box (`setSession`: the session sheet, and a jump's first step when the agent is in
+another session) is, on the server, this device's own view of the box and never the box's default. Build with Gradle (`android/README.md`: toolchain, memory caps,
 signing, the **keystore backup obligation**), separate from `npm test`; Compose UI is validated on
 a real device only. Firebase is initialized at runtime from `GET /api/devices/fcm-config` — nothing
 project-specific in the APK. Release signing needs the gitignored `keystore.properties`. Each app
@@ -1587,7 +1612,9 @@ Passkeys mount in both modes.
   i.e. IP-derived, or doesn't match the enrolled credentials); removing the last credential
   disarms it; `TMUXIFIER_PASSKEY_ONLY=off` in `.env` is the break-glass (takes effect on restart).
 - **Device tokens** (Android app, MCP): the pane route's `pane` parameter, `GET /api/local-shell/pane`
-  and `POST /api/local-shell/window` are refused for them; enrollment uses the password (403 under passkey-only, 501
+  and `POST /api/local-shell/window` are refused for them; a device cannot change a box's default
+  session (its `PATCH { sessionName }` moves only what that device itself reads and types into,
+  which may be any session of the box); enrollment uses the password (403 under passkey-only, 501
   in OAuth mode) or a single-use 2-minute pairing code (works in every mode; minting needs a
   browser session, so it inherits that session's gate), over the login bucket. Only digests are
   stored; the plaintext is shown once. Revocation applies on the device's next request. A device

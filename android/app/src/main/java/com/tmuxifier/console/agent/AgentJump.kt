@@ -13,6 +13,10 @@ package com.tmuxifier.console.agent
 // `ui/SessionSheet.kt` keeps its own window-then-repoint order for its rows, for
 // reasons of its own, and is not changed by this.
 //
+// "Repoint" is the app's word. On the server a device's `PATCH { sessionName }` sets
+// that device's own view of the box (what it reads and types into) and never the
+// box's default session: browsers and other devices do not move.
+//
 //  - Every id is checked with its regex here, before it can reach a request. A
 //    value that fails is dropped (no target), never rewritten; the server checks
 //    again, and checks the pane still exists in that window before it moves

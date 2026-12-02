@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { readJson, writeJson } from './jsonFile.js';
+import { SESSION_NAME_RE } from './sshCommand.js';
 
 const VERSION = 1;
 export const NOTIFY_KINDS = ['agent-blocked', 'agent-input', 'agent-done'];
@@ -16,6 +17,28 @@ export const NOTIFY_KINDS = ['agent-blocked', 'agent-input', 'agent-done'];
 const digest = (token) => createHash('sha256').update(String(token)).digest();
 
 const NAME_RE = /^[^\u0000-\u001f\u007f]{1,64}$/;
+
+// A device's VIEWS: per box, the tmux session that device's screen shows there
+// when it is not the box's default. The phone app can only show "the box's
+// session", so its session switch used to rewrite the box's default for every
+// browser pane too: tapping a notification about a worker made
+// `worker-<project>-<n>` the box's default for good. A view is the same choice
+// kept where it belongs, with the device, as a browser pane keeps its own.
+// Nothing here is a tmux target yet: server.js reads a view per request and the
+// name is validated on the way in and again on the way out (a hand-edited file
+// drops the entry, it is never rewritten). Box ids are keys someone else chose,
+// so the map is null-prototype. Bounded per device: the oldest view goes first.
+const VIEW_BOX_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const VIEW_MAX = 64;
+function viewsOf(dev) {
+  const out = Object.create(null);
+  const raw = dev?.views;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [boxId, session] of Object.entries(raw)) {
+    if (VIEW_BOX_RE.test(boxId) && typeof session === 'string' && SESSION_NAME_RE.test(session)) out[boxId] = session;
+  }
+  return out;
+}
 
 export function createDeviceStore({ dataDir, now = () => Date.now(), log = (msg) => console.error(msg) }) {
   const file = path.join(dataDir, 'devices.json');
@@ -125,6 +148,53 @@ export function createDeviceStore({ dataDir, now = () => Date.now(), log = (msg)
         }
         await save(data);
         return publicView(dev);
+      });
+    },
+
+    // The device's views, `{ [boxId]: session }` (null-prototype; empty for an
+    // unknown device).
+    async views(id) {
+      const { devices } = await readAll();
+      return viewsOf(devices.find((x) => x.id === id));
+    },
+
+    // Set this device's view of a box, or clear it with null. Resolves false for
+    // an unknown device; a name that breaks the rules throws and stores nothing.
+    setView(id, boxId, session) {
+      if (typeof boxId !== 'string' || !VIEW_BOX_RE.test(boxId)) return Promise.reject(new Error('box id is not valid'));
+      if (session !== null && (typeof session !== 'string' || !SESSION_NAME_RE.test(session))) {
+        return Promise.reject(new Error('session name must be 1-64 letters, digits, _ or -'));
+      }
+      return withLock(async () => {
+        const data = await readAll();
+        const dev = data.devices.find((x) => x.id === id);
+        if (!dev) return false;
+        const views = viewsOf(dev);
+        if ((views[boxId] ?? null) === session) return true;
+        // Deleted first, so a changed view is re-inserted as the newest.
+        delete views[boxId];
+        if (session !== null) views[boxId] = session;
+        const keys = Object.keys(views);
+        for (const old of keys.slice(0, Math.max(0, keys.length - VIEW_MAX))) delete views[old];
+        dev.views = { ...views };
+        await save(data);
+        return true;
+      });
+    },
+
+    // A removed box: no device keeps a view of it.
+    forgetBox(boxId) {
+      return withLock(async () => {
+        const data = await readAll();
+        let changed = false;
+        for (const dev of data.devices) {
+          const views = viewsOf(dev);
+          if (!(boxId in views)) continue;
+          delete views[boxId];
+          dev.views = { ...views };
+          changed = true;
+        }
+        if (changed) await save(data);
       });
     },
 

@@ -731,6 +731,31 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return reply.code(401).send({ error: 'unauthorized' });
   }
 
+  // A device's own view of a box (deviceStore.js): the session that device's
+  // screen shows there when it is not the box's default. The phone app can only
+  // show "the box's session", so its session switch (and the one it makes by
+  // itself when an agent in another session is opened from a row or a
+  // notification) is kept with the device instead of rewriting the box's default
+  // for every browser pane. Null for a browser session, for a device with no
+  // view of this box, and for a view that names the default.
+  async function deviceViewOf(req, box) {
+    if (!req.deviceId || !deviceStore?.views) return null;
+    const view = (await deviceStore.views(req.deviceId))[box.id];
+    return view && view !== box.sessionName ? view : null;
+  }
+  // "Has that session ended?", answered only from a status read that reached the
+  // box and listed its sessions in full: a box that is down, mid-login, never
+  // read or holding more sessions than the listing carries says nothing. No ssh
+  // of its own, so a phone polling a dead box costs nothing more.
+  function sessionEnded(boxId, name) {
+    const snapshot = statusPoller?.getSnapshot?.();
+    if (!snapshot || !Object.hasOwn(snapshot, boxId)) return false;
+    const entry = snapshot[boxId];
+    if (!entry || entry.reachable !== true || entry.inUse || entry.needsAuth) return false;
+    if (!Array.isArray(entry.sessions) || entry.sessions.length >= 200) return false;
+    return !entry.sessions.some((s) => s?.name === name);
+  }
+
   app.get('/api/auth/info', async () => {
     // Same fetch-and-fail-open logic as the login gate and OIDC routes
     // below, via the shared passkeySnapshot() helper (see its comment) — one
@@ -980,7 +1005,13 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return updated;
   });
 
-  app.get('/api/boxes', { preHandler: requireAuth }, async () => store.listBoxes());
+  app.get('/api/boxes', { preHandler: requireAuth }, async (req) => {
+    const boxes = await store.listBoxes();
+    if (!req.deviceId || !deviceStore?.views) return boxes;
+    // A device reads each box on the session it is viewing there.
+    const views = await deviceStore.views(req.deviceId);
+    return boxes.map((box) => (views[box.id] ? { ...box, sessionName: views[box.id] } : box));
+  });
   app.post('/api/boxes', { preHandler: requireAuth }, async (req, reply) => {
     try {
       if (req.deviceId) {
@@ -1011,6 +1042,21 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
         if (keys.length === 0 || keys.some((k) => k !== 'sessionName')) {
           return reply.code(403).send({ error: 'browser session required' });
         }
+        // And that switch is the device's own view, never the box's default:
+        // nothing is written to the box, and no browser terminal is dropped.
+        // The name is validated, never rewritten. Naming the default clears
+        // the view. Only the device's own sizing client is closed, so it does
+        // not keep the session it left at phone size until its TTL.
+        const box = await store.getBox(req.params.id);
+        if (!box) return reply.code(400).send({ error: 'box not found' });
+        const name = patch.sessionName;
+        if (typeof name !== 'string' || !SESSION_NAME_RE.test(name)) {
+          return reply.code(400).send({ error: 'session name must be 1-64 letters, digits, _ or -' });
+        }
+        if (!deviceStore?.setView) return reply.code(501).send({ error: 'devices not supported' });
+        await deviceStore.setView(req.deviceId, box.id, name === box.sessionName ? null : name);
+        try { sessions?.closeKey?.(terminalKey(box.id, `app-${req.deviceId}`)); } catch { /* its TTL ends it */ }
+        return { ...box, sessionName: name };
       }
       if ('source' in patch || 'proxmox' in patch) {
         return reply.code(400).send({ error: 'proxmox linkage must use the dedicated link route' });
@@ -1401,13 +1447,31 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     // A sized capture also reads its window's zoom state (one more line from the
     // same ssh run), and the mark is taken before it starts: phoneZoom.js orders
     // what a capture saw against the zoom it may itself have asked for.
-    const zoomMark = sized ? phoneZoom.mark() : 0;
-    const snap = await boxActions.paneSnapshot(box, box.sessionName, sized ? { lines, windowState: true } : { lines });
+    let zoomMark = sized ? phoneZoom.mark() : 0;
+    // A device reads the session it is viewing (its own view, else the default).
+    const view = await deviceViewOf(req, box);
+    let session = view || box.sessionName;
+    const captureOpts = sized ? { lines, windowState: true } : { lines };
+    let snap = await boxActions.paneSnapshot(box, session, captureOpts);
+    // The session a device was viewing has ended (a worker finished): the view
+    // goes and this same read answers with the box's default, as a browser pane
+    // goes back to it. Only on a failed capture AND a status read that saw the
+    // box up without that session, so a hiccup never moves anyone.
+    if (!snap.ok && view && sessionEnded(box.id, view)) {
+      try { await deviceStore.setView(req.deviceId, box.id, null); } catch { /* cleared on the next read */ }
+      session = box.sessionName;
+      zoomMark = sized ? phoneZoom.mark() : 0;
+      snap = await boxActions.paneSnapshot(box, session, captureOpts);
+    }
     if (!snap.ok) return reply.code(502).send({ error: snap.error });
     const { windowState, ...shown } = snap;
     if (sized) {
       let viewer = null;
-      try { viewer = sessions.ensureSizedViewer({ box, session: box.sessionName, clientId: viewerId, cols, rows }); } catch {}
+      try {
+        viewer = sessions.ensureSizedViewer({
+          box, session, clientId: viewerId, cols, rows, attachOnly: !terminalOwnsSession(box.sessionName, session),
+        });
+      } catch {}
       // A split pane gets only its share of a phone-sized window, so while this
       // viewer looks the pane in front is zoomed, and the zoom is undone when the
       // viewer's client exits (its TTL, a session switch, the box closing). Only
@@ -1419,13 +1483,13 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
           zoomWatched.add(viewer);
           try { sessions.onExit(viewer, () => { void phoneZoom.gone(zoomKey); }); } catch {}
         }
-        void phoneZoom.note(zoomKey, box, box.sessionName,
+        void phoneZoom.note(zoomKey, box, session,
           windowState && shown.pane ? { ...windowState, pane: shown.pane } : null, zoomMark);
       }
     }
     // The session's active pane moves, so the state is that of the pane the
     // capture says it read; a tmux too old to say reads as no state.
-    return { ...shown, ...agentFieldsOf(agentEntryOf(latest, shown.pane)), sessionName: box.sessionName };
+    return { ...shown, ...agentFieldsOf(agentEntryOf(latest, shown.pane)), sessionName: session };
   });
 
   app.post('/api/boxes/:id/keys', { preHandler: requireAuth }, async (req, reply) => {
@@ -1438,13 +1502,18 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     if ((hasText ? 1 : 0) + (hasKey ? 1 : 0) + (hasWheel ? 1 : 0) !== 1) {
       return reply.code(400).send({ error: 'exactly one of text, key or wheel' });
     }
+    // Keys go where the sender is looking: a device's own view, else the box's
+    // default. A view whose session has ended fails here; only the pane read
+    // moves a device back to the default, so nothing is typed into a screen
+    // the sender has not been shown.
+    const session = (await deviceViewOf(req, box)) || box.sessionName;
     if (hasWheel) {
       // Wheel = scroll a mouse-aware TUI's own viewport (a Claude transcript);
       // the box-side script refuses panes without mouse tracking → 409.
       if (wheel !== 'up' && wheel !== 'down') return reply.code(400).send({ error: 'unknown wheel direction' });
       const steps = req.body.steps == null ? 3 : req.body.steps;
       if (!Number.isInteger(steps) || steps < 1 || steps > 25) return reply.code(400).send({ error: 'steps out of range' });
-      const res = await boxActions.sendWheel(box, box.sessionName, wheel, { steps });
+      const res = await boxActions.sendWheel(box, session, wheel, { steps });
       if (!res.ok) return reply.code(res.noMouse ? 409 : 502).send({ error: res.error });
       return { ok: true };
     }
@@ -1452,7 +1521,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     if (hasKey && !NAMED_KEYS.has(key)) return reply.code(400).send({ error: 'unknown key' });
     const payload = hasKey ? { key } : { text: sanitizeSendText(text) };
     if (payload.text === '') return { ok: true, skipped: 'empty' }; // sanitizer ate it all
-    const res = await boxActions.sendKeys(box, box.sessionName, payload);
+    const res = await boxActions.sendKeys(box, session, payload);
     if (!res.ok) return reply.code(502).send({ error: res.error });
     return { ok: true };
   });

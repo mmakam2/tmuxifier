@@ -287,7 +287,7 @@ fun SessionSheet(
                 }
             }
             Text(
-                "Switching a session repoints this box everywhere — open browsers reconnect to it.",
+                "Switching a session changes what this device shows. Browsers and the box's default session stay as they are.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

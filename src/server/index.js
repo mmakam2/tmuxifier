@@ -416,6 +416,9 @@ const removeBox = createBoxRemoval({
   // leave the box's threads open and its waiters held. The forward itself is cancelled by the next
   // sweep's sync, which no longer finds the box.
   onRemoved: async (box) => {
+    // No device keeps a view of a box that is gone (deviceStore is built further down; this
+    // runs only when a box is removed).
+    try { await deviceStore.forgetBox(box.id); } catch (err) { console.error(`[tmuxifier] devices: dropping a removed box's views failed: ${err?.message || err}`); }
     if (agentWorkers) {
       try { await agentWorkers.store.removeBox(box.id); } catch (err) { console.error(`[tmuxifier] agent workers: dropping a removed box's settings failed: ${err?.message || err}`); }
     }
