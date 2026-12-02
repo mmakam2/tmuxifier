@@ -108,10 +108,12 @@ other panes, nor any other open browser tab, nor the box's own configured sessio
 result. The **Reconnect** button in a pane's header follows the same split — on a pane still
 showing the box's configured session it does the same full reconnect as the sidebar row's own
 ↻ (SSH plumbing torn down and rebuilt); on a pane you've pointed at a different session, it
-instead just kills *that session* and reconnects this pane (to a fresh session of the same name
-when it was a duplicate pane's `<name>-2`, else to the box's own session: see [When a pane's
-session ends](#when-a-panes-session-ends)),
-leaving the box's SSH connection alone — but not necessarily its other panes: killing a session
+instead just kills *that session* and puts this pane back on the box's own session (the key's
+tooltip names both: `Reconnect: kills worker-api-1 and puts this pane on web`). One case keeps
+its name: a duplicate pane on its own `<name>-2` while another pane of the box shows the box's
+own session gets a fresh, empty `<name>-2`, because two panes on one session would only mirror
+each other. Either way it
+leaves the box's SSH connection alone — but not necessarily its other panes: killing a session
 takes down every client attached to it, browser tab or otherwise, so another pane you've pointed
 at that same session drops right along with it, because it's the session being killed, not just
 this pane's view of it.

@@ -47,7 +47,7 @@ import { createSetupOptionsForm, setupStartPayload, type SetupOptionsValues } fr
 import { BOX_MODAL_TAB_LABELS, boxModalTabs, setupSelectionCount, tabMark, type BoxModalTab } from './boxModalView';
 import { pk, getPasskey, serializeAssertion, hasWebAuthn, evaluateOrigin } from './passkeys';
 import { type PaneNode, type Edge, type DropSpec, panesOf, phonePaneOf, movePane, undockPane, replacePane, setRatio, toggleOrientation, serialize, restore, instanceId, boxOfInstance, ordinalOfInstance, nextOrdinal } from './stageLayout';
-import { chooseDuplicateSession } from './duplicateSession';
+import { chooseDuplicateSession, sessionAfterReconnect } from './duplicateSession';
 import { renderStagePanes, applyRatios, focusMove, dropTargets, type PaneHooks, type PaneRect } from './stagePanes';
 import { paneHeaderModel, buildPaneHeader, isSwitchableSession, sessionTargets, SESSION_NAME_RE, WINDOW_INDENT, type PaneConn, type PaneHeaderModel, type SessionTarget } from './paneHeader';
 import { buildSessionPicker } from './sessionPicker';
@@ -1423,6 +1423,14 @@ function paneSessionGone(iid: string) {
   void pollStatus(); // the list this pane's picker shows still has the old session
 }
 
+// The session a pane shows once its Reconnect has killed the one it shows now
+// (a pane on the box's own session is not asked: that is the box's reconnect).
+function reconnectTarget(iid: string): string {
+  const box = boxOfInstance(iid);
+  const others = instancesOfBox(box).filter((o) => o !== iid).map((o) => attachedSession(o));
+  return sessionAfterReconnect(boxFor(iid)?.sessionName || 'web', attachedSession(iid), others);
+}
+
 // Kill a session or window from the pane header's picker. Nothing is removed
 // locally on the strength of the call — the route re-probes the box before it
 // answers, so ONE poll afterwards is authoritative. Killing the session this
@@ -1550,8 +1558,13 @@ function paneHooks(): PaneHooks {
         wireReconnectButton(built.refreshBtn, `pane:${id}`, `${model.title} terminal`, async () => {
           if (isLocalPane(id)) await api.reconnectLocalShell();
           else if (paneSessions.has(id)) {
+            // Both read before the kill: the answer belongs to the session the
+            // operator confirmed, whatever the pane is pointed at by the time
+            // the route answers.
+            const killed = attachedSession(id);
+            const next = reconnectTarget(id);
             try {
-              await api.killTarget(boxOfInstance(id), attachedSession(id));
+              await api.killTarget(boxOfInstance(id), killed);
             } catch (e: any) {
               // Unlike the box-level reconnectBox path, this session kill can
               // fail outright (502 unreachable, 409 mid-setup) with nothing
@@ -1562,9 +1575,23 @@ function paneHooks(): PaneHooks {
               showToast(e?.message || 'reconnect failed', 'error');
               return;
             }
+            // The session is gone, and the pane goes back to the box's own
+            // one rather than to a new session under the killed name.
+            if (next !== killed && paneSessions.get(id) === killed) {
+              paneSessions.delete(id);
+              void pollStatus(); // the picker's list still has the killed session
+            }
           } else await api.reconnectBox(boxOfInstance(id));
           closeTab(id, { keepPane: true });
           repaintStage();
+        }, () => {
+          const from = attachedSession(id);
+          const to = reconnectTarget(id);
+          if (isLocalPane(id) || !paneSessions.has(id) || to === from) return null;
+          return {
+            idle: `Reconnect: kills ${from} and puts this pane on ${to}`,
+            armed: `Click again to kill ${from} and go to ${to}`,
+          };
         });
       }
       if (terminalPane) {
@@ -2310,16 +2337,20 @@ async function refresh() {
 // in place and are safe; the rebuild paths are not.)
 let armedReconnect: string | null = null;
 let armedReconnectTimer: number | null = null;
-type ReconnectBtn = { btn: HTMLButtonElement; id: string; label: string };
+type ReconnectTitles = { idle: string; armed: string };
+type ReconnectBtn = { btn: HTMLButtonElement; id: string; label: string; titles?: () => ReconnectTitles | null };
 const reconnectBtns = new Set<ReconnectBtn>();
 
 function paintReconnectBtn(entry: ReconnectBtn): void {
   const armed = armedReconnect === entry.id;
   entry.btn.textContent = armed ? '⚠' : '↻';
   entry.btn.classList.toggle('armed', armed);
+  // A pane on another session than the box's own says where its Reconnect
+  // leads; read at paint time, because the pane's session changes under it.
+  const own = entry.titles?.() ?? null;
   entry.btn.title = armed
-    ? 'Click again to kill the tmux session and reconnect'
-    : 'Reconnect — kills the tmux session and starts a fresh one';
+    ? (own?.armed ?? 'Click again to kill the tmux session and reconnect')
+    : (own?.idle ?? 'Reconnect — kills the tmux session and starts a fresh one');
   entry.btn.setAttribute('aria-label', armed
     ? `Confirm reconnect ${entry.label} — this kills the tmux session`
     : `Reconnect ${entry.label}`);
@@ -2353,8 +2384,8 @@ document.addEventListener('mousedown', (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') disarmReconnect(); }, true);
 
 // `fire` runs only on the confirming click.
-function wireReconnectButton(btn: HTMLButtonElement, id: string, label: string, fire: () => void | Promise<void>): void {
-  const entry: ReconnectBtn = { btn, id, label };
+function wireReconnectButton(btn: HTMLButtonElement, id: string, label: string, fire: () => void | Promise<void>, titles?: () => ReconnectTitles | null): void {
+  const entry: ReconnectBtn = { btn, id, label, titles };
   reconnectBtns.add(entry);
   paintReconnectBtn(entry);
   btn.addEventListener('click', (e) => {

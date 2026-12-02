@@ -1300,6 +1300,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   The picker always offers the box's configured session, live or not (`configuredSession`), so a
   pane on another session has a row back; `paneSessionGone` (the terminal's `onSessionGone`, close
   `4005`) drops an override whose session is not on the box and reopens the pane on the box's own.
+  A pane's own Reconnect on another session than the box's kills that session and drops the
+  override itself (`sessionAfterReconnect` in `duplicateSession.ts`: the box's own session, except
+  a duplicate pane's `<configured>-N` beside a pane on the box's own, which keeps its name).
   Pane drag (`text/x-tmuxifier-pane`) moves; sidebar drag of a docked box duplicates; Host Shell
   is move-only and single-instance. `MAX_PANES` is 4.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,

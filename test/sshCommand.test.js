@@ -380,3 +380,17 @@ test('terminalOwnsSession accepts every name chooseDuplicateSession can mint', a
     }
   }
 });
+
+// The browser's own copy of the rule (what Reconnect asks: is this a duplicate
+// pane's session?) is the server's minus the configured name itself.
+test('isDuplicateSessionName is terminalOwnsSession without the configured name', async () => {
+  const { isDuplicateSessionName } = await import('../src/web/duplicateSession.ts');
+  const names = ['web', 'web-1', 'web-2', 'web-02', 'web-17', 'web-2-2', 'webx-2', 'web-', 'dev', 'worker-site-1',
+    'worker-site-1-2', 'worker-site-2', 'a-2', 'x'.repeat(62) + '-2', 'x'.repeat(61) + '-12', 'x'.repeat(64)];
+  for (const configured of ['web', 'a', 'worker-site-1', 'x'.repeat(62), 'x'.repeat(63), 'x'.repeat(64)]) {
+    for (const name of names) {
+      expect(isDuplicateSessionName(configured, name), `${configured} / ${name}`)
+        .toBe(name !== configured && terminalOwnsSession(configured, name));
+    }
+  }
+});

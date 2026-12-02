@@ -20,3 +20,25 @@ export function chooseDuplicateSession(configured: string, liveSessions: string[
     if (!all.has(candidate)) return candidate;
   }
 }
+
+// Whether `name` is a duplicate pane's own session on a box whose session is
+// `configured`: `<configured>-N`, N from 2, trimmed as chooseDuplicateSession
+// trims it. The server's terminalOwnsSession (sshCommand.js) is this rule plus
+// the configured name itself; test/sshCommand.test.js pins the two together.
+export function isDuplicateSessionName(configured: string, name: string): boolean {
+  const m = /-(\d{1,4})$/.exec(name);
+  if (!m) return false;
+  const n = Number(m[1]);
+  if (n < 2 || String(n) !== m[1]) return false;
+  return name === configured.slice(0, 64 - m[0].length) + m[0];
+}
+
+// Where a pane goes after its Reconnect killed `current`, the session it was
+// showing: the box's own session. `others` is what the box's other panes show.
+// One case keeps its name and gets that session back fresh: a duplicate pane's
+// own `<configured>-N` while another pane of the box shows the box's own
+// session, because two panes on one session would only mirror each other.
+export function sessionAfterReconnect(configured: string, current: string, others: string[]): string {
+  if (isDuplicateSessionName(configured, current) && others.includes(configured)) return current;
+  return configured;
+}
