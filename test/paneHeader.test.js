@@ -347,3 +347,35 @@ test('the dropdown lists from the ATTACHED session as current', () => {
   expect(m.targets.options[0]).toMatchObject({ kind: 'session', session: 'dev-2' });
   expect(m.targets.value).toBe('s:dev-2');
 });
+
+// --- the box's own session stays offered to a pane that is on another one ------
+// The picker's `sessionName` became the PANE's session when panes got their own
+// (duplicate panes); the box's configured session then dropped off the list
+// whenever tmux did not list it, and a pane on a worker's session had no row
+// that led back to it.
+test('sessionTargets offers the box\'s configured session to a pane on another session, live or not', () => {
+  const status = { sessions: [{ name: 'worker-site-1' }, { name: 'worker-site-2' }] };
+  expect(sessionTargets(status, 'worker-site-2', undefined, 'web').map((t) => t.value))
+    .toEqual(['s:web', 's:worker-site-1', 's:worker-site-2']);
+  const row = sessionTargets(status, 'worker-site-2', undefined, 'web').find((t) => t.value === 's:web');
+  expect(row).toMatchObject({ kind: 'session', session: 'web', label: 'web' });
+  expect(row.disabled).toBeUndefined();
+});
+
+test('sessionTargets lists the configured session once when it is live, or is the pane\'s own', () => {
+  const live = { sessions: [{ name: 'web' }, { name: 'worker-site-1' }] };
+  expect(sessionTargets(live, 'worker-site-1', undefined, 'web').map((t) => t.value)).toEqual(['s:web', 's:worker-site-1']);
+  expect(sessionTargets({ sessions: [] }, 'web', undefined, 'web').map((t) => t.value)).toEqual(['s:web']);
+  // No configured name given (the Edit Box picker): today's list, unchanged.
+  expect(sessionTargets({ sessions: [{ name: 'a' }] }, 'b').map((t) => t.value)).toEqual(['s:a', 's:b']);
+});
+
+test('the pane header model hands the configured session to its picker; the selected row stays the pane\'s', () => {
+  const m = paneHeaderModel({
+    local: false, label: 'box', host: 'h', state: 'terminal',
+    status: { reachable: true, sessions: [{ name: 'worker-site-2', windowList: [{ id: '@9', index: 1, name: 'bash', active: true }] }] },
+    sessionName: 'worker-site-2', configuredSession: 'web',
+  });
+  expect(m.targets.options.map((t) => t.value)).toEqual(['s:web', 's:worker-site-2', 'w:worker-site-2:@9']);
+  expect(m.targets.value).toBe('w:worker-site-2:@9');
+});

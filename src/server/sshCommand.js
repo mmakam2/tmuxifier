@@ -40,6 +40,29 @@ export const WINDOW_ID_RE = /^@\d{1,9}$/;
 // reaches a tmux target.
 export const PANE_ID_RE = /^%\d{1,9}$/;
 
+// The exit status of an attach-only terminal whose session is not on the box
+// (buildAttachArgv, `attachOnly`). `/term` turns it into TERM_NO_SESSION_CODE.
+export const ATTACH_NO_SESSION_EXIT = 94;
+
+// Which sessions the terminal may CREATE by attaching: the box's configured
+// session, and the `<configured>-N` (N from 2) names a duplicate pane gets
+// (duplicateSession.ts mints them, trimmed to 64 characters the same way;
+// test/sshCommand.test.js pins the two together). Every other name belongs to
+// whoever made it, a worker (`worker-<project>-<n>`, started only by
+// agentWorkers.js) or the operator's own tmux, and is attached, never created:
+// `new-session -A` on such a name after its session had ended left a plain
+// shell under a worker's name, which is not a worker and never goes away.
+export function terminalOwnsSession(configured, name) {
+  const own = configured || 'web'; // store.js defaults an absent name to 'web'
+  if (typeof name !== 'string' || !name) return false;
+  if (name === own) return true;
+  const m = /-(\d{1,4})$/.exec(name);
+  if (!m) return false;
+  const n = Number(m[1]);
+  if (n < 2 || String(n) !== m[1]) return false;
+  return name === own.slice(0, 64 - m[0].length) + m[0];
+}
+
 export function sanitizeSession(name) {
   const cleaned = String(name || '').replace(/[^A-Za-z0-9_-]/g, '-');
   return cleaned.length ? cleaned : 'web';
@@ -111,6 +134,18 @@ export function buildAttachArgv(box, session, opts = {}) {
   // writing to the operator's tmux config on every attach.
   let remote = `tmux -u new-session -A -s ${sess}`;
   if (box.startupCommand) remote += ` ${shSingleQuote(box.startupCommand)}`;
+  if (opts.attachOnly) {
+    // A session the terminal does not own (terminalOwnsSession): attach to it
+    // by its exact name, and when it is not on the box say so with an exit
+    // status of its own instead of creating it. An explicit name, so it is
+    // validated here and never rewritten. Under `sh -c` because the remote
+    // command runs under the box's login shell, whatever that is; the name is
+    // inside SESSION_NAME_RE, so it needs no quoting of its own. `=` pins the
+    // target to the exact name (a bare one prefix-matches). No startup
+    // command: that belongs to a session being created.
+    if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) throw new Error('invalid session name');
+    remote = `exec sh -c "tmux -u has-session -t '=${session}' 2>/dev/null || exit ${ATTACH_NO_SESSION_EXIT}; exec tmux -u attach-session -t '=${session}'"`;
+  }
   argv.push(remote);
   if (opts.sshConfigFile) argv.unshift('-F', opts.sshConfigFile);
   return argv;

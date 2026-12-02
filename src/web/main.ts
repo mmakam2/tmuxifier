@@ -1221,6 +1221,7 @@ function ensureTab(id: string) {
     // (and with it the grace-window reattach), duplicates get their own.
     session: paneSessions.get(id),
     paneOrdinal: ordinalOfInstance(id),
+    onSessionGone: () => paneSessionGone(id),
     voiceMount,
     onConnState: (s) => { connStates.set(id, s); updatePaneHeaders(); },
     // Sticky Ctrl armed on the touch bar masks the next soft-keyboard character
@@ -1339,6 +1340,9 @@ function paneHeaderModelFor(id: string): PaneHeaderModel {
     // The chip indexes `agents` by this; for a real box it is the attached
     // session (which also drives the picker), for the Host Shell 'local'.
     sessionName: paneAgentSession(id),
+    // The box's own session stays in the picker whatever session this pane is
+    // on, so there is always a row that leads back to it.
+    configuredSession: isLocalPane(id) ? undefined : (box?.sessionName || 'web'),
     // phoneCtl is created in start(); before that there is no stage to paint,
     // so the `?? false` is a boot-order guard, not a default policy.
     phone: phoneCtl?.matches() ?? false,
@@ -1402,12 +1406,32 @@ function switchPaneSession(iid: string, name: string) {
   fastStatusPoll(boxOfInstance(iid));
 }
 
+// The server answered that this pane's session is not on the box and is not
+// the terminal's to create (TERM_NO_SESSION_CODE): a worker whose agent exited,
+// a session killed here or on the box, an override restored from a saved layout
+// after its session ended. Attaching used to recreate it, which left a plain
+// shell on the box under a worker's name. The pane goes back to the box's own
+// session, the one the terminal does create.
+function paneSessionGone(iid: string) {
+  const gone = paneSessions.get(iid);
+  if (!gone) return;
+  paneSessions.delete(iid);
+  closeTab(iid, { keepPane: true });
+  if (!panesOf(stageRoot).includes(iid)) return; // a parked pane: nothing to reopen or to say
+  showToast(`${gone} has ended. This pane is back on ${boxFor(iid)?.sessionName || 'web'}.`);
+  repaintStage();
+  void pollStatus(); // the list this pane's picker shows still has the old session
+}
+
 // Kill a session or window from the pane header's picker. Nothing is removed
 // locally on the strength of the call — the route re-probes the box before it
 // answers, so ONE poll afterwards is authoritative. Killing the session this
 // pane is attached to is allowed under the same uniform rule as every other
-// row: the PTY drops and the attach path's `new-session -A` recreates it empty,
-// which is what the Reconnect cap already does to this very session.
+// row: the PTY drops and the pane reconnects. The box's own session (and a
+// duplicate pane's `<configured>-N`) is recreated empty by the attach path's
+// `new-session -A`, which is what the Reconnect cap already does to it; any
+// other session stays gone and the pane goes back to the box's own
+// (paneSessionGone).
 async function killTarget(id: string, t: SessionTarget) {
   // Defense in depth alongside api.ts's own windowId !== undefined fix: a
   // malformed window target with no id must never fall back to killing the

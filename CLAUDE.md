@@ -129,6 +129,11 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   read-only probe stay ungated.
 - **One tmux attach per viewer**, keyed `terminalKey(boxId, clientId)`; never pass `-D` and never
   write `window-size` into the operator's tmux config — sizing is tmux's own `latest`.
+- **The terminal creates only the sessions it owns.** `new-session -A` is for the box's configured
+  session and a duplicate pane's `<configured>-N`. Every other name (a worker's, the operator's
+  own) is attached by exact target and never created: a pane left on an ended worker session
+  used to recreate it as a plain shell under the worker's name. The decision is the server's
+  (`terminalOwnsSession` in `/term`), never a client flag.
 - **Box output is untrusted input.** Everything parsed from a probe (`__META__`, `__AGENT__`,
   `__WIN__`, `__PANE__`, window names, `/etc/os-release`) goes through an allowlisting parser with length/row
   caps; files on the box are read, never sourced. Box-side snippets run under the box's login
@@ -337,7 +342,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   follows — and with `paneId` also focuses that pane (`buildSelectPaneRemote`; 502 when the pane is
   no longer in that window), answering `{ ok, windowId, paneId? }`.
   `POST /api/boxes/:id/kill` `{ session, windowId? }` kills a session or one window; killing the
-  pane's own session is allowed (it reconnects to a fresh one). Session switching is just
+  pane's own session is allowed (the pane reconnects: to a fresh session of that name when the
+  terminal owns it, else to the box's own, see **Term close**). Session switching is just
   `PATCH /api/boxes/:id`, which closes the box's terminal PTY group. Window/kill await a
   best-effort `statusPoller.probeOne` so the next `/api/status` is fresh, then a best-effort
   `refreshAgents`, so the health series follows (the select's `visible`/`focused` flags, a killed
@@ -386,7 +392,13 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   package as root (zsh, git, curl), then retry." appended, except `HOST_RUNNER_DOWN`, which names
   its own step.
 - **Term close.** A `/term` close with code `4000` (`TERM_RELEASE_CODE`, `sessions.js`) drops the viewer's
-  PTY at once via `closeIfUnwatched`; every other close keeps the grace window.
+  PTY at once via `closeIfUnwatched`; every other close keeps the grace window. The server closes
+  `4005` (`TERM_NO_SESSION_CODE`, reason `no session`) when a `session` the terminal does not own
+  (`terminalOwnsSession`: anything but the box's configured session and its `<configured>-N`
+  duplicates) is not on the box: such a session is opened `attachOnly`, the client exits
+  `ATTACH_NO_SESSION_EXIT` (94) having created nothing, and the browser drops the pane's override
+  and reopens on the box's own session. Any other exit, a session that ended while attached
+  included, is the ordinary `1000`; the reconnect after it is what finds the session gone.
 - **Live.** `/live` (WebSocket, browser session + trusted Origin only, one-way) registers the tab
   with `liveHub.js`; logout closes every stream. `GET /api/status?box=` and
   `GET /api/health/series?box=` return one box in `{ [id]: … }` shape, which is what a nudged tab
@@ -426,7 +438,11 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `readdressBox` writes host + NetBox id together.
 - `sshCommand.js` — ssh argv builders; **every box field passes `assertBoxSafe` and is never
   shell-interpolated unquoted** (the command-injection surface). ControlMaster args,
-  `SESSION_NAME_RE`, `WINDOW_ID_RE`, `PANE_ID_RE` (`/^%\d{1,9}$/`), `sanitizeSession`. `buildControlForwardArgv`/`buildControlCancelArgv` (agent
+  `SESSION_NAME_RE`, `WINDOW_ID_RE`, `PANE_ID_RE` (`/^%\d{1,9}$/`), `sanitizeSession`.
+  `terminalOwnsSession(configured, name)` says which sessions an attach may create (the configured
+  one and `<configured>-N` from 2, the names `duplicateSession.ts` mints, pinned equal by test);
+  for any other, `buildAttachArgv`'s `attachOnly` builds `has-session -t '=name' || exit 94`, then
+  `attach-session`, under `sh -c`, the name validated, never rewritten. `buildControlForwardArgv`/`buildControlCancelArgv` (agent
   mail's `-O forward|cancel -R <box path>:<local path>`) re-check both paths, the box one built
   from a box-reported `$HOME`, right before they become one argv element.
 - `sshRun.js` — one-shot ssh, `sshStream` (streaming; `timeout: 0` = resident, no kill timer),
@@ -1281,6 +1297,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `duplicateSession.ts` + `freshProbe.ts` (duplicate panes adopt a free live session, else create
   `<configured>-2`…, after a fresh probe), `statusDot.ts`. Picking a different session in a pane
   is **pane-local** (`paneSessions` override via `/term`'s `session` param), not a box PATCH.
+  The picker always offers the box's configured session, live or not (`configuredSession`), so a
+  pane on another session has a row back; `paneSessionGone` (the terminal's `onSessionGone`, close
+  `4005`) drops an override whose session is not on the box and reopens the pane on the box's own.
   Pane drag (`text/x-tmuxifier-pane`) moves; sidebar drag of a docked box duplicates; Host Shell
   is move-only and single-instance. `MAX_PANES` is 4.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,

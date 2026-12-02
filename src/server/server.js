@@ -11,9 +11,9 @@ import { createOidcClient, OidcError, pkcePair, randomState } from './oidcAuth.j
 import { buildEnsureTmuxRemote, buildEnsureSessionRemote, buildSelectWindowRemote, buildSelectPaneRemote, buildKillSessionRemote, buildKillWindowRemote, resolveTools } from './boxActions.js';
 import { LOCAL_BOX_ID } from './localAgent.js';
 import { HOST_RUNNER_DOWN } from './hostRunner.js';
-import { assertBoxSafe, SESSION_NAME_RE, WINDOW_ID_RE, PANE_ID_RE } from './sshCommand.js';
+import { assertBoxSafe, SESSION_NAME_RE, WINDOW_ID_RE, PANE_ID_RE, ATTACH_NO_SESSION_EXIT, terminalOwnsSession } from './sshCommand.js';
 import { createDeviceHostGuard } from './deviceHostGuard.js';
-import { provisionKey, terminalKey, localKey, LOCAL_GROUP, TERM_RELEASE_CODE } from './sessions.js';
+import { provisionKey, terminalKey, localKey, LOCAL_GROUP, TERM_RELEASE_CODE, TERM_NO_SESSION_CODE } from './sessions.js';
 import { readJsonSync, writeJsonSync } from './jsonFile.js';
 import { parseEndpoint, assertProxmoxLinkInput } from './proxmoxValidate.js';
 import { parseNet0, describeNet0, cleanGuestName, qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled } from './proxmoxParams.js';
@@ -1211,9 +1211,12 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   // bare '@7' names two windows and tmux resolves whichever it finds first.
   //
   // Killing the session the pane is attached to is allowed, deliberately and
-  // under one uniform rule: the PTY drops and the attach path's `new-session -A`
-  // recreates it empty on reconnect — the same observable outcome as the header's
-  // Reconnect cap, which does exactly this to the pane's own session already.
+  // under one uniform rule: the PTY drops and the pane reconnects. A session
+  // the terminal owns (the box's own, or a duplicate pane's `<configured>-N`)
+  // is then recreated empty by the attach path's `new-session -A`, the same
+  // outcome as the header's Reconnect cap. Any other session (a worker's, the
+  // operator's own) stays gone: that reconnect is attach-only, ends with
+  // TERM_NO_SESSION_CODE, and the pane goes back to the box's own session.
   app.post('/api/boxes/:id/kill', { preHandler: requireAuth }, async (req, reply) => {
     const box = await store.getBox(req.params.id);
     if (!box) return reply.code(404).send({ error: 'box not found' });
@@ -2793,7 +2796,16 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
         // of Tmuxifier mirroring one screen at one size to all of them. The
         // client id is stable across that browser's reconnects, so the grace
         // window still hands the same PTY back.
-        entry = sessions.open({ key: terminalKey(boxId, req.query.client), box, session: requestedSession || box.sessionName, size });
+        // The terminal creates only the box's own session and its duplicates
+        // (terminalOwnsSession). A pane pointed anywhere else, at a worker's
+        // session or one the operator made, attaches and never creates: when
+        // that session has ended the pane is told so below, instead of a plain
+        // shell appearing on the box under the old name.
+        // No override is the box's own session by definition, whatever the
+        // record holds, so only an explicit name can be attach-only.
+        const session = requestedSession || box.sessionName;
+        const attachOnly = requestedSession !== undefined && !terminalOwnsSession(box.sessionName, requestedSession);
+        entry = sessions.open({ key: terminalKey(boxId, req.query.client), box, session, size, attachOnly });
       } catch (err) {
         const msg = err?.message || 'session error';
         try { socket.send(msg); } catch {}
@@ -2810,7 +2822,17 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       const off = sessions.attach(entry, (d) => {
         try { if (socket.readyState === 1) socket.send(d); } catch { /* socket closing */ }
       });
-      const offExit = sessions.onExit(entry, () => { try { socket.close(1000); } catch {} });
+      // An attach-only client that found no such session says so with its own
+      // close code: the browser puts the pane back on the box's own session
+      // and does not retry. Every other exit is the ordinary close (a session
+      // that ended while attached exits 0; the reconnect that follows is what
+      // finds it gone).
+      const offExit = sessions.onExit(entry, () => {
+        try {
+          if (entry.attachOnly && entry.exitCode === ATTACH_NO_SESSION_EXIT) socket.close(TERM_NO_SESSION_CODE, 'no session');
+          else socket.close(1000);
+        } catch {}
+      });
       onSocketClose = (release) => {
         if (typeof off === 'function') off();
         if (typeof offExit === 'function') offExit();

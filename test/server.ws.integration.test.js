@@ -6,7 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildServer } from '../src/server/server.js';
 import { createStore } from '../src/server/store.js';
-import { createSessionManager, terminalKey, localKey } from '../src/server/sessions.js';
+import { createSessionManager, terminalKey, localKey, TERM_NO_SESSION_CODE } from '../src/server/sessions.js';
+import { ATTACH_NO_SESSION_EXIT } from '../src/server/sshCommand.js';
 import { hashPassword, COOKIE_NAME } from '../src/server/auth.js';
 import { resolveTools, buildEnsureTmuxRemote } from '../src/server/boxActions.js';
 import { setupLocalBox } from './helpers/localBox.js';
@@ -728,6 +729,66 @@ test('/term forwards a valid session override to sessions.open, default unchange
   expect(opened[0].session).toBe('altsess');
   expect(opened[0].key).toBe(terminalKey(saved.id, 'dupA'));
   expect(opened[1].session).toBe('web');
+  // The terminal creates only the box's own session and its duplicates
+  // (`<configured>-N`); any other name is attached, never created.
+  await connect('client=dupC&session=web-2');
+  await connect('client=dupD&session=web');
+  await connect('client=dupE&session=worker-site-1');
+  expect(opened.map((o) => !!o.attachOnly)).toEqual([true, false, false, false, true]);
+}, 10000);
+
+// A pane pointed at a session that is not on the box (a worker whose Claude
+// exited, a session someone killed, an old saved layout) used to get that
+// session created under its name by `new-session -A`: a plain shell called
+// worker-<project>-<n>. The attach-only client exits ATTACH_NO_SESSION_EXIT
+// instead, and the route says so with its own close code, so the browser can
+// put the pane back on the box's own session. Real sessions.js, fake node-pty.
+test('/term closes 4005 when an attach-only session is not on the box, 1000 for every other exit', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-ws-nosess-'));
+  const config = {
+    bindAddress: '127.0.0.1', port: 0, hostKeyPolicy: 'accept-new', graceSeconds: 5,
+    passwordHash: await hashPassword('pw'), cookieSecret: 'sek', dataDir: dir,
+    sshConfigPath: path.join(dir, 'nope'),
+  };
+  const store = createStore({ dataDir: dir, sshConfigPath: config.sshConfigPath });
+  const saved = await store.addBox({ host: 'h1', sessionName: 'web' });
+  const spawned = [];
+  const fakeSpawn = (cmd, argv) => {
+    const p = { argv, cols: 80, rows: 24, onData() {}, onExit(cb) { p.exit = cb; }, write() {}, resize() {}, kill() {} };
+    spawned.push(p);
+    return p;
+  };
+  const sessions = createSessionManager({ graceSeconds: 5, spawn: fakeSpawn });
+  const app = buildServer({ config, store, sessions, statusChecker: { checkBox: async () => ({ reachable: true }) } });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const { port } = app.server.address();
+  teardown = async () => { await app.close(); await fs.rm(dir, { recursive: true, force: true }); };
+  const login = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
+  const c = login.cookies.find((x) => x.name === COOKIE_NAME);
+
+  // Open, wait for the route to reach sessions.open, end the PTY with `code`,
+  // and answer the close the browser sees.
+  const closeOf = (qs, code) => new Promise((res, rej) => {
+    const before = spawned.length;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/term?box=${saved.id}&cols=80&rows=24&${qs}`,
+      { headers: { cookie: `${c.name}=${c.value}` } });
+    ws.on('close', (closeCode, reason) => res({ code: closeCode, reason: String(reason) }));
+    ws.on('error', rej);
+    ws.on('open', async () => {
+      for (let i = 0; i < 100 && spawned.length === before; i += 1) await new Promise((r) => setTimeout(r, 10));
+      spawned[spawned.length - 1].exit({ exitCode: code });
+    });
+  });
+
+  expect(await closeOf('client=a&session=worker-site-1', ATTACH_NO_SESSION_EXIT)).toEqual({ code: TERM_NO_SESSION_CODE, reason: 'no session' });
+  expect(spawned.at(-1).argv.at(-1)).not.toContain('new-session');
+  // The session ended while it was attached (tmux exits 0), or ssh failed (255):
+  // an ordinary close, and the reconnect that follows finds out which.
+  expect((await closeOf('client=b&session=worker-site-1', 0)).code).toBe(1000);
+  expect((await closeOf('client=c&session=worker-site-1', 255)).code).toBe(1000);
+  // The box's own session is created on attach, so that exit code means nothing there.
+  expect((await closeOf('client=d', ATTACH_NO_SESSION_EXIT)).code).toBe(1000);
+  expect(spawned.at(-1).argv.at(-1)).toBe('tmux -u new-session -A -s web');
 }, 10000);
 
 // CRITICAL regression guard: a pane-local session switch closes its WS with
@@ -793,7 +854,8 @@ test('/term reopening the same viewer id with a different session spawns a fresh
   await connect('client=paneK&session=altsess');
   expect(spawned).toHaveLength(2);
   const lastArgv = spawned[1].argv;
-  expect(lastArgv[lastArgv.length - 1]).toContain('-s altsess');
+  // A session the terminal does not own is attached, never created.
+  expect(lastArgv[lastArgv.length - 1]).toContain("attach-session -t '=altsess'");
 
   // Reopening the same key with that SAME session again reuses — no further
   // spawn — preserving the existing grace-window reattach story.

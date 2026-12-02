@@ -66,8 +66,10 @@ few seconds, commits; clicking anywhere else, pressing Escape, or just waiting c
 nothing killed. Killing a session's **last** window ends the session itself — that's tmux's own
 rule, not something Tmuxifier is special-casing — and the arming label says so up front ("last
 window — the session goes too") so it's never a surprise. Killing the session your own pane is
-attached to is allowed, and does exactly what the **Reconnect** button already does to that same
-session: the terminal drops and reconnects to a fresh, empty session of the same name. Nothing
+attached to is allowed. What the pane does next depends on whose session it was (see [When a
+pane's session ends](#when-a-panes-session-ends)): the box's own session comes back fresh and
+empty under the same name, which is what the **Reconnect** button does to it; any other session
+stays gone and the pane goes back to the box's own. Nothing
 disappears from the list on the strength of the click alone — Tmuxifier confirms the kill against
 the box first, so a failed attempt (the box went away, say) leaves the row right where it was.
 
@@ -106,7 +108,9 @@ other panes, nor any other open browser tab, nor the box's own configured sessio
 result. The **Reconnect** button in a pane's header follows the same split — on a pane still
 showing the box's configured session it does the same full reconnect as the sidebar row's own
 ↻ (SSH plumbing torn down and rebuilt); on a pane you've pointed at a different session, it
-instead just kills *that session* and reconnects this pane to a fresh one of the same name,
+instead just kills *that session* and reconnects this pane (to a fresh session of the same name
+when it was a duplicate pane's `<name>-2`, else to the box's own session: see [When a pane's
+session ends](#when-a-panes-session-ends)),
 leaving the box's SSH connection alone — but not necessarily its other panes: killing a session
 takes down every client attached to it, browser tab or otherwise, so another pane you've pointed
 at that same session drops right along with it, because it's the session being killed, not just
@@ -126,6 +130,24 @@ move that exact pane to a new spot, using the same stage-edge/pane-edge/replace 
 docking a box from the sidebar. Dragging a box's *sidebar* row is still how you add a pane (or,
 per above, duplicate one that's already docked) — the header is for rearranging what's already
 on the stage, not for adding to it.
+
+### When a pane's session ends
+
+A pane's terminal creates two kinds of session when it attaches and finds none: the box's own
+(the **tmux session** set in Edit Box) and the `<name>-2`, `<name>-3`… sessions of its duplicate
+panes. So a pane on one of those always has a session: after a box reboot, a kill, or the
+session's last shell exiting, the reconnect starts it again, fresh and empty.
+
+Every other session belongs to whoever made it: a worker's `worker-<project>-<n>`
+([Agent workers](boxes-and-setup.md#agent-workers)), or one you made in tmux yourself. A pane
+attaches to such a session and never creates it. When it ends while a pane is on it (its Claude
+Code exits, you kill it with the **×**, the box reboots), the pane goes back to the box's own
+session and a message in the corner says so: `worker-api-1 has ended. This pane is back on web.`
+A saved layout that points a pane at a session that has ended since does the same on reload.
+
+The picker always lists the box's own session, whether or not it is running at the moment, so a
+pane that is on another session has a row that leads back. Picking it attaches, and starts the
+session if the box has none by that name.
 
 ## Pasting images & files
 

@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { buildAttachArgv, buildProbeArgv, buildSetupArgv, buildProvisionArgv, buildControlExitArgv, buildControlCheckArgv, buildControlPathArgv, buildControlForwardArgv, buildControlCancelArgv, sanitizeSession, PANE_ID_RE } from '../src/server/sshCommand.js';
+import { buildAttachArgv, buildProbeArgv, buildSetupArgv, buildProvisionArgv, buildControlExitArgv, buildControlCheckArgv, buildControlPathArgv, buildControlForwardArgv, buildControlCancelArgv, sanitizeSession, PANE_ID_RE, ATTACH_NO_SESSION_EXIT, terminalOwnsSession } from '../src/server/sshCommand.js';
 
 test('buildAttachArgv does not expose an unused size parameter', () => {
   expect(buildAttachArgv).toHaveLength(2);
@@ -320,4 +320,63 @@ test('a remote path with a space, a colon, "..", or over 100 characters is refus
 test('PANE_ID_RE accepts a tmux pane id and nothing else', () => {
   for (const ok of ['%0', '%123456789']) expect(PANE_ID_RE.test(ok)).toBe(true);
   for (const bad of ['%', '%1234567890', '12', '%1a', '@1', '%1\n', '', ' %1', '%-1']) expect(PANE_ID_RE.test(bad)).toBe(false);
+});
+
+// --- attach-only: a session the terminal does not own is never created --------
+test('buildAttachArgv attachOnly: attaches by exact target and never creates', () => {
+  const remote = buildAttachArgv({ host: 'prod', startupCommand: 'htop' }, 'worker-site-1', { attachOnly: true }).at(-1);
+  expect(remote).not.toContain('new-session');
+  expect(remote).not.toContain('htop'); // a startup command belongs to a session being created
+  expect(remote).toContain("has-session -t '=worker-site-1'");
+  expect(remote).toContain("attach-session -t '=worker-site-1'");
+  expect(remote).toContain(`exit ${ATTACH_NO_SESSION_EXIT}`);
+  expect(remote).toContain('tmux -u attach-session'); // glyphs survive a C/POSIX locale here too
+  expect(remote).not.toMatch(/\s-D\b/);
+});
+
+test('buildAttachArgv attachOnly: an explicit name is validated, never rewritten', () => {
+  expect(() => buildAttachArgv({ host: 'prod' }, 'bad name', { attachOnly: true })).toThrow(/session/i);
+  expect(() => buildAttachArgv({ host: 'prod' }, "x'; rm -rf ~; '", { attachOnly: true })).toThrow(/session/i);
+  expect(() => buildAttachArgv({ host: 'prod' }, '', { attachOnly: true })).toThrow(/session/i);
+});
+
+test('buildAttachArgv without attachOnly is unchanged: new-session -A', () => {
+  expect(buildAttachArgv({ host: 'prod' }, 'web').at(-1)).toBe('tmux -u new-session -A -s web');
+  expect(buildAttachArgv({ host: 'prod' }, 'web', { attachOnly: false }).at(-1)).toBe('tmux -u new-session -A -s web');
+});
+
+test('terminalOwnsSession: the configured session and its duplicates, nothing else', () => {
+  expect(terminalOwnsSession('web', 'web')).toBe(true);
+  expect(terminalOwnsSession('web', 'web-2')).toBe(true);
+  expect(terminalOwnsSession('web', 'web-17')).toBe(true);
+  expect(terminalOwnsSession(undefined, 'web')).toBe(true); // an absent name is the store's default
+  expect(terminalOwnsSession('', 'web-2')).toBe(true);
+  expect(terminalOwnsSession('web', 'web-1')).toBe(false);  // duplicates start at 2
+  expect(terminalOwnsSession('web', 'web-02')).toBe(false);
+  expect(terminalOwnsSession('web', 'web-')).toBe(false);
+  expect(terminalOwnsSession('web', 'web-2-2')).toBe(false);
+  expect(terminalOwnsSession('web', 'worker-site-1')).toBe(false);
+  expect(terminalOwnsSession('web', 'worker-site-2')).toBe(false);
+  expect(terminalOwnsSession('web', 'dev')).toBe(false);
+  expect(terminalOwnsSession('web', 'webx-2')).toBe(false);
+  expect(terminalOwnsSession('web', undefined)).toBe(false);
+  // A box whose own session is a worker's still owns it, and its duplicates.
+  expect(terminalOwnsSession('worker-site-1', 'worker-site-1')).toBe(true);
+  expect(terminalOwnsSession('worker-site-1', 'worker-site-1-2')).toBe(true);
+  expect(terminalOwnsSession('worker-site-1', 'worker-site-2')).toBe(false);
+});
+
+// The browser picks a duplicate pane's session name (duplicateSession.ts) and
+// the server decides whether the terminal may create it: one naming rule,
+// spelled twice, pinned together here, the 64-character trim included.
+test('terminalOwnsSession accepts every name chooseDuplicateSession can mint', async () => {
+  const { chooseDuplicateSession } = await import('../src/web/duplicateSession.ts');
+  for (const configured of ['web', 'a', 'x'.repeat(62), 'x'.repeat(63), 'x'.repeat(64)]) {
+    const live = [configured];
+    for (let i = 0; i < 12; i += 1) {
+      const name = chooseDuplicateSession(configured, live, []);
+      expect(terminalOwnsSession(configured, name), `${configured.length} chars -> ${name}`).toBe(true);
+      live.push(name);
+    }
+  }
 });

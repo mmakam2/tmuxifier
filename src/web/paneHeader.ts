@@ -26,6 +26,10 @@ export interface PaneHeaderInput {
   // The session this PANE is attached to (per-pane since the duplicate-panes
   // change); absent means the store's default, 'web'.
   sessionName?: string;
+  // The BOX's configured session. The picker always offers it, live or not, so
+  // a pane on another session (a worker's, a duplicate's) has a row that leads
+  // back; picking it attaches, and creates it when tmux no longer has it.
+  configuredSession?: string;
   // Phone mode (≤720px). The session picker is dropped entirely there: the
   // header row is the most contested space in the app, and sessions are
   // managed from the Edit Box modal off the box list instead.
@@ -89,7 +93,7 @@ export function paneHeaderModel(i: PaneHeaderInput): PaneHeaderModel {
     // Only a live terminal pane on a real box offers the switch: the local
     // shell's session is config, and a stopped/setting-up pane has no attach to
     // move.
-    targets: !i.local && !i.phone && i.state === 'terminal' ? sessionTargetList(i.status, i.sessionName, i.agents) : null,
+    targets: !i.local && !i.phone && i.state === 'terminal' ? sessionTargetList(i.status, i.sessionName, i.agents, i.configuredSession) : null,
   };
 }
 
@@ -145,12 +149,19 @@ function chipFields(worst: ReturnType<typeof worstOf>): Pick<SessionTarget, 'age
 // it) but is NOT hoisted to the top: the order must not depend on which session
 // the pane is on, or every pane shows a different list. Code-unit order, which
 // is tmux's own strcmp order for `tmux ls`.
-export function sessionTargets(status: Status | undefined, sessionName: string | undefined, agents?: Record<string, AgentEntry>): SessionTarget[] {
+//
+// `sessionName` is the session the PANE is on; `configured` is the box's own,
+// when the caller has a pane that can be on another (the pane header). It is
+// offered too, live or not: it is the one session the terminal creates on
+// attach, so its row always works, and without it a pane on a worker's session
+// on a box whose own session has ended had no row leading back.
+export function sessionTargets(status: Status | undefined, sessionName: string | undefined, agents?: Record<string, AgentEntry>, configured?: string): SessionTarget[] {
   const current = sessionName || 'web'; // store.js defaults an absent name to 'web'
   const live = (status?.sessions ?? []).filter((s) => s.name);
-  const rows: { name: string; windowList?: TmuxWindow[] }[] = live.some((s) => s.name === current)
-    ? [...live]
-    : [...live, { name: current }];
+  const rows: { name: string; windowList?: TmuxWindow[] }[] = [...live];
+  for (const name of [current, configured]) {
+    if (name && !rows.some((s) => s.name === name)) rows.push({ name });
+  }
   rows.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const out: SessionTarget[] = [];
   for (const s of rows) {
@@ -181,10 +192,10 @@ export function sessionTargets(status: Status | undefined, sessionName: string |
 // when the snapshot knows it, else the session row. This is what makes the
 // header answer "which window am I looking at" rather than only naming the
 // session the pane belongs to.
-export function sessionTargetList(status: Status | undefined, sessionName: string | undefined, agents?: Record<string, AgentEntry>): SessionTargetList {
+export function sessionTargetList(status: Status | undefined, sessionName: string | undefined, agents?: Record<string, AgentEntry>, configured?: string): SessionTargetList {
   const current = sessionName || 'web';
   const active = (status?.sessions ?? []).find((s) => s.name === current)?.windowList?.find((w) => w.active);
-  return { options: sessionTargets(status, sessionName, agents), value: active ? `w:${current}:${active.id}` : `s:${current}` };
+  return { options: sessionTargets(status, sessionName, agents, configured), value: active ? `w:${current}:${active.id}` : `s:${current}` };
 }
 
 export interface PaneHeaderActions {

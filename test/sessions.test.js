@@ -592,3 +592,30 @@ test('openLocal attachOnly honours a custom local session name, exactly', () => 
   mgr.openLocal({ key: 'l3', shell: 'none', size: { cols: 80, rows: 24 }, attachOnly: true });
   expect(calls).toEqual([['tmux', ['-u', 'attach-session', '-t', '=hostsh']]]);
 });
+
+// --- attach-only viewers -------------------------------------------------------
+test('open passes attachOnly to the attach command, and the default still creates', () => {
+  const spawned = [];
+  const mgr = createSessionManager({ spawn: (cmd, argv) => { spawned.push(argv); return fakePty(); } });
+  const box = { id: 'box1', host: 'h' };
+  const size = { cols: 80, rows: 24 };
+  const only = mgr.open({ key: terminalKey('box1', 'a'), box, session: 'worker-site-1', size, attachOnly: true });
+  const own = mgr.open({ key: terminalKey('box1', 'b'), box, session: 'web', size });
+  expect(spawned[0].at(-1)).toContain("attach-session -t '=worker-site-1'");
+  expect(spawned[0].at(-1)).not.toContain('new-session');
+  expect(spawned[1].at(-1)).toBe('tmux -u new-session -A -s web');
+  expect(only.attachOnly).toBe(true);
+  expect(own.attachOnly).toBe(false);
+});
+
+test('a terminal entry records its exit code, so the route can tell "no such session" apart', () => {
+  let exitCb;
+  const pty = { ...fakePty(), onExit: (cb) => { exitCb = cb; } };
+  const mgr = createSessionManager({ spawn: () => pty });
+  const entry = mgr.open({ key: terminalKey('box1', 'a'), box: { id: 'box1', host: 'h' }, session: 'worker-site-1', size: { cols: 80, rows: 24 }, attachOnly: true });
+  let seen = null;
+  mgr.onExit(entry, () => { seen = entry.exitCode; });
+  exitCb({ exitCode: 94 });
+  expect(seen).toBe(94);
+  expect(entry.exited).toBe(true);
+});

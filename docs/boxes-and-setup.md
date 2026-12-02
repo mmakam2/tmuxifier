@@ -20,6 +20,9 @@ its setup job again, ticked or not, which the Setup tab says in its first line.
 Each terminal runs `ssh -tt <box> "tmux -u new-session -A -s <session>"` (`-u` forces UTF-8
 output so glyphs survive a C/POSIX locale). `<session>` is the box's tmux session
 name — set per box in the Add/Edit dialog's **tmux session** dropdown, defaulting to `web`.
+(A pane you point at a session the terminal did not create, a worker's or one of your own,
+attaches to it and never creates it: see
+[When a pane's session ends](terminal.md#when-a-panes-session-ends).)
 The dropdown carries the same hierarchy as the [pane header's](terminal.md): every live
 session (from the cached status snapshot, or a fresh probe via ⟳) with its windows indented
 beneath it, plus a `Create New Session…` row that reveals a free-text field for a session that
@@ -451,4 +454,6 @@ Choosing one starts a worker in that project and then points *this pane* at the 
 
 A worker you start this way is not tracked for a stuck start, because you are looking at it. If
 Claude Code stops at a question, answer it in the pane. Closing a worker is the **×** beside its
-session in the picker (see [Killing a session or window](terminal.md)).
+session in the picker (see [Killing a session or window](terminal.md)). When a worker ends, by
+the **×** or by its Claude Code exiting, a pane that was showing it goes back to the box's own
+session; nothing creates the worker's session again.

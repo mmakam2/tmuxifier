@@ -580,8 +580,7 @@ named like that yourself.
 When the box is at its limit, a send that would start a worker is refused (`refused: billing
 already runs as many started agents as its operator allows`), and pressing **Start** shows an error message
 instead. Workers stay until you close them: close one with the **×** in a pane's session picker,
-or with `/exit` inside it (see [A worker's name can outlive its
-Claude](#a-workers-name-can-outlive-its-claude)).
+or with `/exit` inside it (see [When a worker ends](#when-a-worker-ends)).
 
 A worker runs with the box's own Claude Code settings, permissions and permission mode, as the
 box's login user. A prompt it raises waits for you and shows as **blocked** like any other, and
@@ -654,17 +653,22 @@ at once; the pane moves when the start is done. Details are in
 [Agent workers](boxes-and-setup.md#agent-workers). A worker you start yourself is not tracked
 for a stuck start: you are looking at it.
 
-### A worker's name can outlive its Claude
+### When a worker ends
 
-A browser pane reattaches to its session by name and reconnects without limit, and a saved
-layout is restored by name. So when a worker's Claude Code ends while a pane is on its session
-(`/exit`, "No" at the trust question, the **×** pressed from that pane), the pane's reconnect
-creates the session again under the same name, as a plain shell. This is how every session
-behaves, and starting a worker from a pane makes it the usual case.
+A worker's session ends with its Claude Code: `/exit`, "No" at the trust question, or the **×**
+in a session picker. A pane that was showing it goes back to the box's own session and says so
+in the corner (`worker-api-1 has ended. This pane is back on web.`). The same happens to a pane
+that a saved layout restores onto a worker that has ended since.
 
-Such a leftover `worker-api-1` keeps its number, so a new worker never takes its name, and does
-not count against the limit. If you start Claude Code by hand in it, it counts again. Close it
-with the **×** in the session picker of a pane that is showing another session.
+Nothing puts the session back. A pane's terminal creates only the box's own session and the
+`<name>-2` sessions of its duplicate panes; a worker's session is created by the worker starter
+and by nothing else. Earlier versions did put it back: a pane's reconnect created the ended
+session again under the same name, as a plain shell. Such a leftover (a `worker-api-1` that
+runs no Claude Code) keeps its number until you close it with the **×** beside it, and does not
+count against the limit.
+
+The picker always lists the box's own session, running or not, so a pane on a worker's session
+has a row that leads back.
 
 ### What is not in this version
 

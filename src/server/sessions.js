@@ -32,6 +32,13 @@ export const localKey = (clientId) => `local:${safeClientId(clientId)}`;
 // Mirrored by src/web/termClose.ts (pinned by test/termClose.test.js).
 export const TERM_RELEASE_CODE = 4000;
 
+// The WebSocket close code `/term` sends when the pane asked for a session the
+// terminal may not create (sshCommand.js, terminalOwnsSession) and that session
+// is not on the box. The browser then drops the pane's override and reopens on
+// the box's own session. Mirrored by src/web/termClose.ts; test/termClose.test.js
+// pins the two together.
+export const TERM_NO_SESSION_CODE = 4005;
+
 // The group a PTY belongs to: a box id for terminals and provisions, this
 // constant for the host's own shell. Callers act on groups ("drop this box's
 // terminals", "is any login live for this box?") because a single box now spans
@@ -109,7 +116,12 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
     });
   }
 
-  function open({ key, box, session, size }) {
+  // `attachOnly`: the session is not the terminal's to create (see
+  // terminalOwnsSession in sshCommand.js). The client attaches by exact name
+  // and, when the session is not on the box, exits ATTACH_NO_SESSION_EXIT
+  // having created nothing; the entry keeps its exit code so the route can say
+  // which exit it was.
+  function open({ key, box, session, size, attachOnly = false }) {
     const existing = entries.get(key);
     if (existing && !existing.exited) {
       if (existing.session === session) {
@@ -134,7 +146,7 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
     // reuse branch above: a viewer already holding a PTY must always be able to
     // reconnect, even once the cap is reached.
     assertViewerRoom(group);
-    const argv = buildAttachArgv(box, session, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+    const argv = buildAttachArgv(box, session, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist, attachOnly: attachOnly === true });
     const pty = spawn('ssh', argv, {
       name: 'xterm-256color',
       cols: size.cols,
@@ -142,10 +154,11 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
       cwd: process.cwd(),
       env: spawnEnv,
     });
-    const entry = { key, group, kind: 'terminal', pty, listeners: new Set(), exitCbs: new Set(), graceTimer: null, exited: false, buffer: '', session };
+    const entry = { key, group, kind: 'terminal', pty, listeners: new Set(), exitCbs: new Set(), graceTimer: null, exited: false, exitCode: null, buffer: '', session, attachOnly: attachOnly === true };
     pipeOutput(entry);
-    pty.onExit(() => {
+    pty.onExit((e) => {
       entry.exited = true;
+      entry.exitCode = e?.exitCode ?? null;
       if (entry.graceTimer) { clearTimeout(entry.graceTimer); entry.graceTimer = null; }
       if (entries.get(key) === entry) entries.delete(key);
       for (const cb of entry.exitCbs) cb();

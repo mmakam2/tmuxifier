@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { setupLocalBox } from './helpers/localBox.js';
 import { createSessionManager } from '../src/server/sessions.js';
 import { sshRun } from '../src/server/sshRun.js';
-import { buildProbeArgv } from '../src/server/sshCommand.js';
+import { buildProbeArgv, ATTACH_NO_SESSION_EXIT } from '../src/server/sshCommand.js';
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, ms = 8000) {
@@ -279,3 +279,49 @@ test('a PTY whose ssh is still connecting has printed nothing; one at a password
   mgr.close(quiet);
   mgr.close(asked);
 }, 30000);
+
+// The attach-only client against a real sshd and a real tmux: the exit status
+// that says "no such session", nothing created on the box, and an ordinary
+// attach when the session is there. A fake PTY can say none of this.
+test('an attach-only client never creates the session: exit 94 when absent, attached when present', async () => {
+  const { box, session, env, sshConfigFile, cleanup } = await setupLocalBox();
+  active = cleanup;
+  const mgr = createSessionManager({ sshConfigFile, spawnEnv: env, graceSeconds: 1 });
+  const size = { cols: 80, rows: 24 };
+  const sessionsOnBox = async () => (await sshRun(buildProbeArgv(box, `tmux list-sessions -F '#{session_name}' 2>/dev/null; true`, { sshConfigFile }), { env }))
+    .stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+  const exitOf = (entry) => new Promise((res) => { mgr.onExit(entry, () => res(entry.exitCode)); });
+
+  // No tmux server at all: still "no session", and none is started.
+  const absent = mgr.open({ key: 'k-absent', box, session: 'worker-site-1', size, attachOnly: true });
+  expect(await exitOf(absent)).toBe(ATTACH_NO_SESSION_EXIT);
+  expect(await sessionsOnBox()).toEqual([]);
+
+  // The box's own session, created the ordinary way, so a tmux server runs.
+  const own = mgr.open({ key: 'k-own', box, session, size });
+  const ownBuf = [];
+  mgr.attach(own, (d) => ownBuf.push(d));
+  await waitFor(() => ownBuf.join('').length > 0);
+  await waitFor(async () => (await sessionsOnBox()).includes(session));
+
+  // A server is up, the session still is not: exit 94, nothing new. A name the
+  // present one is a prefix of must not be created or matched either.
+  const missing = mgr.open({ key: 'k-missing', box, session: 'worker-site-1', size, attachOnly: true });
+  expect(await exitOf(missing)).toBe(ATTACH_NO_SESSION_EXIT);
+  const prefix = mgr.open({ key: 'k-prefix', box, session: session.slice(0, -1), size, attachOnly: true });
+  expect(await exitOf(prefix)).toBe(ATTACH_NO_SESSION_EXIT);
+  expect(await sessionsOnBox()).toEqual([session]);
+
+  // Present: an ordinary attach to that very session, whose end is exit 0.
+  const there = mgr.open({ key: 'k-there', box, session, size, attachOnly: true });
+  const buf = [];
+  mgr.attach(there, (d) => buf.push(d));
+  await waitFor(() => buf.join('').length > 0);
+  expect(there.exited).toBe(false);
+  mgr.write(there, 'echo ATTACH_ONLY_$((40+2))\n');
+  await waitFor(() => buf.join('').includes('ATTACH_ONLY_42'));
+  expect(await sessionsOnBox()).toEqual([session]);
+  const ended = exitOf(there);
+  await sshRun(buildProbeArgv(box, `tmux kill-session -t '=${session}'`, { sshConfigFile }), { env });
+  expect(await ended).toBe(0);
+}, 40000);

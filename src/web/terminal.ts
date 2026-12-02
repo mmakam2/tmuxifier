@@ -11,7 +11,7 @@ import { createTouchGesture, holdKeepsFocus, HOLD_MS, type GestureAction } from 
 import { keyboardOpen } from './phoneMode';
 import { resolveScreenTheme, onThemeChange } from './theme';
 import type { PaneConn } from './paneHeader';
-import { TERM_RELEASE_CODE } from './termClose';
+import { TERM_RELEASE_CODE, TERM_NO_SESSION_CODE } from './termClose';
 
 // Phone mode raises the terminal font two steps for touch legibility. Checked
 // once per openTerminal call: a mid-session flip across the breakpoint keeps
@@ -452,6 +452,10 @@ export function openTerminal(
     // one, and key this viewer's PTY per pane instance (ordinal >1 suffixes
     // the client id, so pane 1 keeps today's key and its grace reattach).
     session?: string; paneOrdinal?: number;
+    // The server answered that `session` is not on the box and is not the
+    // terminal's to create (TERM_NO_SESSION_CODE). This terminal stops there,
+    // with no retry: the caller disposes it and reopens on another session.
+    onSessionGone?: () => void;
   },
 ) {
   const term = new Terminal({
@@ -562,6 +566,12 @@ export function openTerminal(
         emitConn({ kind: 'setup' });
         term.write('\r\n\x1b[33m[setting up — reconnecting when ready…]\x1b[0m\r\n');
         retryTimer = setTimeout(connect, SETUP_RETRY_MS);
+        return;
+      }
+      // The pane's session is gone and attaching must not recreate it: hand
+      // the pane back to its owner. Retrying would only ask the same question.
+      if (ev.code === TERM_NO_SESSION_CODE && opts?.session && opts.onSessionGone) {
+        opts.onSessionGone();
         return;
       }
       failures += 1;
