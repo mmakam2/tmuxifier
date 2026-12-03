@@ -137,9 +137,11 @@ session (in a pane already showing it, if there is one), and its window and pane
 which moves every client attached to that session, as a window pick does. On a phone the drawer
 shows the same rows, and a tap jumps and closes the drawer. The **attention strip** above the box
 list counts agents (`2 need you · 3 working · 1 done`); each segment filters the list to boxes
-with any agent in that state. The engaged
-segment inverts to a solid fill in its state color; click it again, or the search field's ✕
-(which clears the search term and the filter together), to clear it. A filter expands collapsed
+with any agent in that state, and more than one can be on at once: the list then shows boxes with
+an agent in any of the selected states. An engaged
+segment inverts to a solid fill in its state color; click it again to take that state out, or the
+search field's ✕ (which clears the search term and every selected state together) to clear the
+whole filter. A filter expands collapsed
 groups. The standby dashboard has an **Agents** board with Needs you /
 Done / Working / Idle columns, one card per agent, and a card takes you to that agent as a row
 does. The session picker shows the most urgent state of each session and of each window, and the

@@ -1365,7 +1365,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   more than one agent entry, `<session> › ` only when the box's agents span sessions; ordered by
   session, window, pane; a row's `suffix` is its `.<pane index>`, which `dom.ts` `paintAgentName`
   renders in its own span so the window name is what an ellipsis cuts), `worstOf` (display summaries only), `sessionAgents`, `windowAgents`,
-  `visibleDone`, `eventPlace`, `agentChipText`, `agentCounts` (panes), `agentCards`, `fmtAge`;
+  `visibleDone`, `eventPlace`, `agentChipText`, `agentCounts` (panes), `agentCards`, `fmtAge`, and the strip filter's
+  `toggleAgentFilter`, `pruneAgentFilter`, `agentFilterMatches`, `agentFilterEmptyText`;
   every agent surface folds through it). `agentJump.ts` (pure half of a jump to an agent pane:
   `jumpTargetOf` takes `{ session, windowId, focused }` from the pane's own entry, never from a
   row's text; `needsSelect` (only an already-focused pane skips the select); `sidebarAgents`/
@@ -1381,7 +1382,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (seen hold, dock on the session, `POST …/window` with `paneId`, then `pollStatusAfter`, a poll
   whose series fetch starts after the settle; a pane already focused only docks), and
   `reportSeen` posts one `agent-seen` per `visibleDone` pane and marker ts. The attention strip
-  counts panes and its filter keeps a box with any pane in that state.
+  counts panes; its segments are independent toggles (a set of states, empty = no filter), and the
+  filter keeps a box with any pane in any selected state.
 - **Agent messaging** — rendered only when `GET /api/ui-config` says `agentMail: true`
   (`mailEnabledFrom`: anything else is off). `agentMail.ts` (fetch layer; `mailFileHref`, a
   file's download link), `agentMailView.ts`

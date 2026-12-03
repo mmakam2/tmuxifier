@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, agentRows, worstOf, sessionAgents, windowAgents, visibleDone, eventPlace, agentNameParts } from '../src/web/agentState.ts';
+import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, agentRows, worstOf, sessionAgents, windowAgents, visibleDone, eventPlace, agentNameParts, toggleAgentFilter, pruneAgentFilter, agentFilterMatches, agentFilterEmptyText } from '../src/web/agentState.ts';
 
 const S = (agents) => [{ t: 1, up: true, agents }];
 const e = (over) => ({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 1, agent: 'claude', state: 'working', ts: 10, visible: true, focused: false, attached: true, ...over });
@@ -142,4 +142,40 @@ test('agentNameParts splits off the suffix the name ends with, and nothing else'
   expect(agentNameParts('2:frontend', undefined)).toEqual(['2:frontend', '']);
   expect(agentNameParts('2:frontend', '.3')).toEqual(['2:frontend', '']); // not its suffix
   expect(agentNameParts('.2', '.2')).toEqual(['.2', '']); // nothing would be left to cut
+});
+
+// ── The attention strip's multi-select filter ──────────────────────────────
+test('toggleAgentFilter adds and removes one state, kept in precedence order', () => {
+  expect(toggleAgentFilter([], 'working')).toEqual(['working']);
+  expect(toggleAgentFilter(['working'], 'blocked')).toEqual(['blocked', 'working']);
+  expect(toggleAgentFilter(['blocked', 'working'], 'done')).toEqual(['blocked', 'done', 'working']);
+  expect(toggleAgentFilter(['blocked', 'done', 'working'], 'done')).toEqual(['blocked', 'working']);
+  expect(toggleAgentFilter(['working'], 'working')).toEqual([]);
+  const before = ['working'];
+  toggleAgentFilter(before, 'blocked');
+  expect(before).toEqual(['working']); // never mutates its input
+});
+
+test('pruneAgentFilter drops the states whose segment is gone', () => {
+  expect(pruneAgentFilter(['blocked', 'working'], ['working', 'done'])).toEqual(['working']);
+  expect(pruneAgentFilter(['blocked'], [])).toEqual([]);
+  expect(pruneAgentFilter(['done', 'working'], ['blocked', 'done', 'working'])).toEqual(['done', 'working']);
+});
+
+test('agentFilterMatches keeps a box with a pane in ANY selected state', () => {
+  const agents = { '%1': { state: 'blocked' }, '%2': { state: 'idle' }, '%3': {} };
+  expect(agentFilterMatches([], agents)).toBe(true);       // no filter: everything
+  expect(agentFilterMatches([], {})).toBe(true);
+  expect(agentFilterMatches(['blocked'], agents)).toBe(true);
+  expect(agentFilterMatches(['done', 'working'], agents)).toBe(false);
+  expect(agentFilterMatches(['working', 'blocked'], agents)).toBe(true);
+  expect(agentFilterMatches(['working'], {})).toBe(false);
+  expect(agentFilterMatches(['working'], { '%3': {} })).toBe(false); // a stateless pane matches nothing
+});
+
+test('agentFilterEmptyText names every selected state', () => {
+  expect(agentFilterEmptyText(['working'])).toBe('No boxes are working');
+  expect(agentFilterEmptyText(['blocked'])).toBe('No boxes are waiting on you');
+  expect(agentFilterEmptyText(['blocked', 'working'])).toBe('No boxes are waiting on you or working');
+  expect(agentFilterEmptyText(['blocked', 'done', 'working'])).toBe('No boxes are waiting on you, done or working');
 });

@@ -1,6 +1,6 @@
 import { decideLogin, SIGNED_OUT_KEY, type LoginReason } from './loginRoute';
 import { api, onUnauthorized, type AddBoxSpec, type AuthInfo, type AgentState, type Box, type Status, type Sample, type HealthEvent, type PushResult, type SetupJob, type SetupSummary } from './api';
-import { AGENT_LABEL, AGENT_PRECEDENCE, agentChipText, agentCounts, agentRows, latestAgents, visibleDone, type AgentRow } from './agentState';
+import { AGENT_LABEL, AGENT_PRECEDENCE, agentChipText, agentCounts, agentFilterEmptyText, agentFilterMatches, agentRows, latestAgents, pruneAgentFilter, toggleAgentFilter, visibleDone, type AgentRow } from './agentState';
 import { createSeenHold, jumpTargetOf, needsSelect, sidebarAgents, sidebarSeries, type JumpTarget } from './agentJump';
 import { openTerminal, openProvisionTerminal, setTerminalFont, setTerminalUploads } from './terminal';
 import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal } from './setupStatus';
@@ -137,9 +137,10 @@ let latestSeries: Record<string, Sample[]> = {};
 let latestEvents: HealthEvent[] = [];
 let latestEventSeq = 0;
 let lastNotifiedSeq = -1; // -1 until the first poll seeds it (no startup flood)
-// The sidebar attention strip's filter: null shows every box; a state shows
-// only boxes with at least one agent pane in it (the basis the counts use).
-let agentFilter: AgentState | null = null;
+// The sidebar attention strip's filter, a set of states (precedence order):
+// empty shows every box; otherwise only boxes with at least one agent pane in
+// ANY selected state (the basis the counts use).
+let agentFilter: AgentState[] = [];
 // What the last filterAndPaint showed under the agent filter, so a health
 // poll rebuilds the list only when the filtered membership actually moved.
 let lastAgentFilterKey = '';
@@ -301,24 +302,23 @@ function repaintAgentRows() {
 
 // The attention strip above the box list: one segment per non-zero state, in
 // precedence order, counting agent PANES across every series (Host Shell too).
-// A segment filters the list to boxes with a pane in its state; clicking the
-// active one clears the filter. The strip hides, and the filter resets, the
-// moment nothing has a state — a filter on an empty category would otherwise
-// leave an empty list with no visible control to undo it.
+// Segments are independent toggles: each engaged one adds its state to the
+// filter, and the list shows boxes with a pane in ANY engaged state; clicking
+// an engaged segment takes its state out again. The strip hides, and the
+// filter resets, the moment nothing has a state — a filter on an empty
+// category would otherwise leave an empty list with no visible control to undo it.
 function agentStripText(state: AgentState, n: number): string {
   return state === 'blocked' ? `${n} need${n === 1 ? 's' : ''} you` : `${n} ${state}`;
 }
 
-// ANY agent pane in the filtered state keeps the box — the same per-pane basis
-// agentCounts() uses, so "1 working" always finds the box holding that pane
-// even when another of its panes is blocked.
-function agentFilterMatches(b: Box): boolean {
-  if (agentFilter === null) return true;
-  return Object.values(sidebarAgents(b.id, latestAgents(latestSeries[b.id]))).some((e) => e?.state === agentFilter);
+// ANY agent pane in a selected state keeps the box (agentFilterMatches in
+// agentState.ts), judged on the agents the sidebar rows show.
+function boxPassesAgentFilter(b: Box): boolean {
+  return agentFilterMatches(agentFilter, sidebarAgents(b.id, latestAgents(latestSeries[b.id])));
 }
 
 function agentFilterKey(): string {
-  return agentFilter === null ? '' : `${agentFilter}|${allBoxes.filter(agentFilterMatches).map((b) => b.id).join(',')}`;
+  return agentFilter.length ? `${agentFilter.join('+')}|${allBoxes.filter(boxPassesAgentFilter).map((b) => b.id).join(',')}` : '';
 }
 
 function repaintAgentStrip(refilter = false) {
@@ -329,9 +329,9 @@ function repaintAgentStrip(refilter = false) {
   const states = AGENT_PRECEDENCE.filter((st) => counts[st] > 0);
   const active = document.activeElement as HTMLElement | null;
   const refocus = active && strip.contains(active) ? active.dataset.state : undefined;
-  // A filter whose category emptied resets too, not only an all-zero strip:
-  // its segment is gone, so nothing on screen could clear it.
-  if (agentFilter && !states.includes(agentFilter)) agentFilter = null;
+  // A selected state whose category emptied drops out too, not only on an
+  // all-zero strip: its segment is gone, so nothing on screen could clear it.
+  agentFilter = pruneAgentFilter(agentFilter, states);
   strip.hidden = states.length === 0;
   strip.replaceChildren(...states.map((st) => {
     const seg = document.createElement('button');
@@ -339,10 +339,11 @@ function repaintAgentStrip(refilter = false) {
     seg.className = 'agent-strip-seg';
     seg.dataset.state = st;
     seg.textContent = agentStripText(st, counts[st]);
-    seg.setAttribute('aria-pressed', agentFilter === st ? 'true' : 'false');
-    if (agentFilter === st) seg.classList.add('active');
+    const on = agentFilter.includes(st);
+    seg.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (on) seg.classList.add('active');
     seg.addEventListener('click', () => {
-      agentFilter = agentFilter === st ? null : st;
+      agentFilter = toggleAgentFilter(agentFilter, st);
       repaintAgentStrip(true);
     });
     return seg;
@@ -594,7 +595,7 @@ function syncSearchClear() {
   const clear = app.querySelector('#search-clear') as HTMLButtonElement | null;
   if (!input || !clear) return;
   const searching = input.value !== '';
-  const filtering = agentFilter !== null;
+  const filtering = agentFilter.length > 0;
   clear.hidden = !searching && !filtering;
   const label = searching && filtering ? 'Clear search and filter' : filtering ? 'Clear filter' : 'Clear search';
   clear.title = label;
@@ -604,7 +605,7 @@ function syncSearchClear() {
 function filterAndPaint() {
   syncSearchClear();
   const term = getSearchTerm();
-  const filtered = allBoxes.filter(b => boxMatchesSearch(b, term) && agentFilterMatches(b));
+  const filtered = allBoxes.filter(b => boxMatchesSearch(b, term) && boxPassesAgentFilter(b));
   lastAgentFilterKey = agentFilterKey();
   paint(filtered, latestStatus, term);
   // Every box-list change flows through here (boot refresh, add/edit/remove/
@@ -1975,7 +1976,7 @@ async function renderDashboard() {
   // filter (#21). repaintAgentStrip(true) un-presses the segment and repaints.
   searchClear.addEventListener('click', () => {
     searchInput.value = '';
-    agentFilter = null;
+    agentFilter = [];
     searchInput.focus();
     repaintAgentStrip(true);
   });
@@ -2570,7 +2571,7 @@ function paint(boxes: Box[], status: Record<string, Status>, searchTerm = getSea
   const searching = !!searchTerm;
   // An active agent filter expands groups exactly like a search does: a
   // filtered-in box hidden behind a collapsed header would read as no match.
-  const filtering = searching || agentFilter !== null;
+  const filtering = searching || agentFilter.length > 0;
 
   // Fleet mode: a tri-state master checkbox that selects/clears every box
   // currently shown (respects the active search filter, like the group checks).
@@ -2672,8 +2673,8 @@ function paint(boxes: Box[], status: Record<string, Status>, searchTerm = getSea
     li.className = 'boxes-empty';
     // An agent filter that matched nothing is not a fresh install: the state
     // it names may live only on the Host Shell, which is not in this list.
-    if (agentFilter !== null) {
-      li.textContent = `No boxes are ${agentFilter === 'blocked' ? 'waiting on you' : agentFilter}`;
+    if (agentFilter.length) {
+      li.textContent = agentFilterEmptyText(agentFilter);
     } else if (searching) {
       li.textContent = `No boxes match “${searchTerm}”.`;
     } else {
@@ -5307,7 +5308,7 @@ function teardownWorkspace(): void {
   focusedPaneId = null;
   // The strip that owned this filter is in the #app being dropped; a filter
   // carried into the next login would hide boxes behind a control not yet painted.
-  agentFilter = null;
+  agentFilter = [];
   lastAgentFilterKey = '';
   phoneCtl?.dispose(); // bound to elements inside #app, which is about to be replaced
   phoneCtl = null;

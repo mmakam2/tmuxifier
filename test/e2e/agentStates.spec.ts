@@ -152,6 +152,26 @@ test('agent states reach rows, strip, board, chips; a seen done turns idle', asy
     await expect(seg('blocked')).toHaveAttribute('aria-pressed', 'false');
     await expect(strip.locator('.agent-strip-seg[aria-pressed="true"]')).toHaveCount(0);
 
+    // ── Segments are independent toggles: a second one ADDS its state to the
+    // filter (the list keeps boxes with a pane in either), each comes out on
+    // its own, and the search ✕ clears every engaged segment at once.
+    const engaged = strip.locator('.agent-strip-seg[aria-pressed="true"]');
+    await seg('done').click();
+    await seg('blocked').click();
+    await expect(engaged).toHaveCount(2);
+    await expect(seg('done')).toHaveClass(/active/);
+    await expect(seg('blocked')).toHaveClass(/active/);
+    await rowVisible();
+    await expect(page.locator('#boxes .box')).toHaveCount(3);
+    await seg('done').click();
+    await expect(seg('done')).toHaveAttribute('aria-pressed', 'false');
+    await expect(seg('blocked')).toHaveAttribute('aria-pressed', 'true');
+    await seg('done').click();
+    await expect(engaged).toHaveCount(2);
+    await page.locator('#search-clear').click();
+    await expect(engaged).toHaveCount(0);
+    await expect(page.locator('#search-clear')).toBeHidden();
+
     // ── A filter expands a collapsed group: collapse Prod, filter, and the
     // Prod rows show; clearing the filter restores the collapse.
     const prod = page.locator('#boxes .box-group', { has: page.locator('.group-name', { hasText: /^Prod$/ }) });

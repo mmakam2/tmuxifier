@@ -44,6 +44,32 @@ export function agentCounts(series: Record<string, Sample[]>): Record<AgentState
   return out;
 }
 
+// The attention strip's filter is a SET of states, held as a list in
+// precedence order (so two equal selections compare and print the same). An
+// empty list is "no filter". A box passes when ANY of its agent panes is in
+// ANY selected state: the per-pane basis agentCounts() uses, so a segment
+// reading "1 working" always finds the box holding that pane.
+export function toggleAgentFilter(filter: readonly AgentState[], state: AgentState): AgentState[] {
+  const on = !filter.includes(state);
+  return AGENT_PRECEDENCE.filter((st) => (st === state ? on : filter.includes(st)));
+}
+
+// A selected state whose segment is gone has no control left to clear it.
+export function pruneAgentFilter(filter: readonly AgentState[], present: readonly AgentState[]): AgentState[] {
+  return filter.filter((st) => present.includes(st));
+}
+
+export function agentFilterMatches(filter: readonly AgentState[], agents: Record<string, AgentEntry | undefined>): boolean {
+  if (!filter.length) return true;
+  return Object.values(agents).some((e) => !!e?.state && filter.includes(e.state));
+}
+
+export function agentFilterEmptyText(filter: readonly AgentState[]): string {
+  const words = filter.map((st) => (st === 'blocked' ? 'waiting on you' : st));
+  const last = words.pop();
+  return `No boxes are ${words.length ? `${words.join(', ')} or ${last}` : last}`;
+}
+
 export interface AgentCard { boxId: string; label: string; pane: string; session: string; windowId: string; name: string; suffix?: string; state: AgentState; cause?: AgentCause; ts: number }
 
 const LOCAL_SERIES_KEY = '__local__';
