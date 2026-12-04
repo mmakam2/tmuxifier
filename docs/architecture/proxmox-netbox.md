@@ -1,0 +1,66 @@
+# Proxmox and NetBox
+
+Module reference for Tmuxifier, one entry per module. Part of [docs/architecture](README.md);
+the always-loaded map and the load-bearing rules are in `CLAUDE.md` / `AGENTS.md`. A living doc:
+a change to a module updates its entry here in the same commit.
+
+### Proxmox and NetBox
+
+- `proxmoxValidate.js` — pure validators (incl. link `kind`: absent, `'lxc'`, or `'qemu'`).
+  `assertPresetInput` validates per preset kind (absent = `'lxc'`, any other refused): a VM preset
+  names `templateVmid` + `templateName` (`isGuestName`), `storage` null = the template's, and a
+  non-empty `mounts`/`features` is refused, never dropped.
+- `proxmoxStore.js` — `data/proxmox.json`; seals on write, redacts on read
+  (`getHost(id, { withSecret })` is the only decrypting path). A preset record holds only its
+  kind's fields; a container record has no `kind` key (read as `'lxc'`), and an update that
+  changes the kind is refused.
+- `proxmoxApi.js` — PVE client with TLS pinning. Guest power/destroy/list/`guestConfig` take
+  `kind` and re-validate it before it becomes a path segment. `createLxc`, `lxcInterfaces`,
+  `setLxcConfig` are LXC-only. The four qemu methods, `cloneQemu` (on the template's node),
+  `setQemuConfig`, `resizeQemuDisk` (absolute `<n>G` only) and `qemuAgentInterfaces`, re-check the
+  vmid (and disk key and size) right before interpolation.
+- `proxmoxParams.js` — preset → LXC create params; `parseNet0`/`describeNet0`/
+  `buildNet0Readdress` (rewrites only `tag`/`ip`/`gw`), `macOfNet0`. VM readers of cluster and
+  guest output (`qemuBootDisk`: by key through `boot: order=`, never by volume name;
+  `qemuHasCloudInit`, `qemuCpuType`, `qemuAgentEnabled`, `agentIpv4ForMac`) allowlist and answer
+  null; builders `buildQemuCloneParams` (always a full clone), `buildQemuConfigParams`
+  (`ciupgrade: 0` always), `rewriteQemuNet0` (only `bridge`/`tag`), `buildIpconfig0`/`parseIpconfig0`.
+- `defaultKey.js` — the host's SSH public key as the default management key
+  (`TMUXIFIER_PVE_DEFAULT_PUBKEY` overrides).
+- `proxmoxProvision.js` / `provisionStore.js` — create → poll → start → discover → link → auto
+  setup (`waitForSsh: true`), with an `allocate-ip` NetBox phase for `auto-static`. Refuses a
+  hostname/known IP colliding with an existing box **before** creating anything. The preset's
+  `kind` (absent = `'lxc'`) picks the path. A VM's template is checked at request time
+  (`resolveTemplate`: still a template with the saved name, a cloud-init drive, a readable `net0`
+  and boot disk; then `createProvision` refuses a preset disk smaller than it), each refusal a 400
+  ending "— nothing was provisioned".
+  VM phases: `create` is the clone, `configure` the one config write plus disk growth; it lands on
+  the preset's node, else the template's, never `host.defaultNode`; `dhcp` reads the guest agent
+  for the clone's MAC; a started static/auto-static VM whose config enables the agent gets the
+  address check after the link and setup start, before `done` (one `WARNING` log line, never a
+  failure); setup gets `readyTimeoutMs: VM_READY_TIMEOUT_MS` (3 min). A discovered address's
+  host key is forgotten only when `uniquenessConflict` says no box has it (`addBox` still refuses
+  the link). A failed VM job, or one a restart interrupted in `create`…`link` before a box was
+  linked, logs the vmid and node that may exist (`noteVmMayExist`) and destroys nothing.
+- `proxmoxInventory.js` — linked-guest (LXC + QEMU) status authority, one
+  `/cluster/resources?type=vm` per host; rows carry `template`. Follows in-cluster node migrations
+  (CAS + active-job guards) and re-homes orphaned links on a re-added profile. A kind mismatch
+  reports `mismatch` and writes nothing. **Cross-cluster follow**: links carry `fp: { name, mac }`
+  stamped by the inventory; a `missing` link re-homes only on exactly one unlocked, non-template,
+  unlinked same-kind guest with matching name and MAC, failing closed on 0/2+ matches, unreadable
+  profiles, locks (`locked`), and fingerprint twins (`twins`, which stops alias profiles
+  double-linking). `verifyIdentity` reports `mismatch` when a renamed guest's MAC changed.
+  `refreshBox(box, { follow: false })` skips re-home and stamping; `findFollowCandidates` is the
+  read-only search. `listClusterNodes` feeds the dashboard.
+- `proxmoxLifecycle.js` / `proxmoxLifecycleStore.js` — power/deprovision/readdress jobs. `node`
+  comes from the refreshed inventory, `kind` from the stored link; `mismatch` is refused at every
+  stage. Deprovision uses PVE's `forceStop` + `timeout` (`deprovisionGraceSec`, 120s), releases
+  NetBox records, and refuses a fingerprinted `missing` guest that might live elsewhere (checked in
+  `createJob` and again in `runDeprovision`). **Readdress** (LXC only): `inspect` → `allocate-ip` →
+  `apply` → `relink` → `release` → `verify`; failures before `relink` release the new allocation,
+  a `relink` failure releases nothing. `vlan` is the only client value reaching PVE/NetBox and is
+  integer-checked before any I/O; refused while a setup job runs.
+- `netboxValidate.js` / `netboxStore.js` / `netboxApi.js` — sealed settings, connection probe
+  (ca/pin/insecure), `auto-static` allocation/release (stamping `dns_name`), `nextIp` preview
+  (`GET /api/netbox/next-ip`), `listVlanPrefixes` (`GET /api/netbox/vlans`), and the 60s-cached
+  utilization summary (`GET /api/netbox/summary`).

@@ -1,0 +1,47 @@
+# Android app and MCP server
+
+Module reference for Tmuxifier, one entry per module. Part of [docs/architecture](README.md);
+the always-loaded map and the load-bearing rules are in `CLAUDE.md` / `AGENTS.md`. A living doc:
+a change to a module updates its entry here in the same commit.
+
+## Android app (`android/`)
+
+Kotlin/Compose agent console — a **renderer of the server APIs**: it never speaks SSH or emulates
+a terminal (design: `docs/superpowers/specs/2026-08-09-android-agent-console-design.md`).
+`pane/Sgr.kt` parses `capture-pane -e` into spans rendered as inert native text; `agent/`
+(`agentRows` mirrors the browser's row naming, `ackNext`, `planJump`), `keys/` (`armReduce`,
+`sendTextOf` mirror the web/server) and `session/` are pure and JVM-tested; `api/` is OkHttp + a
+Keystore token store. The app acknowledges (`agent-seen`) the pane its session screen shows, only
+while that screen is in front; only 401/403/404 settle an acknowledgement, anything else is
+retried, a failed key spaced 5 s doubling to 60 s (`ackNext`/`ackFinished`, time passed in). A
+foreground notification is posted in the background push's slot (`notificationSlotOf`: the
+server's `<boxId>:<pane>` tag and id 0, as the Firebase SDK posts it), so a pane holds one. Push and intent extras (the main activity is exported) are read
+only through `pushTargetOf`, which validates the box id and builds a `JumpTarget` only through
+`jumpTargetOf`; a tap never repoints a box at a session the server does not list. What the app calls
+repointing the box (`setSession`: the session sheet, and a jump's first step when the agent is in
+another session) is, on the server, this device's own view of the box and never the box's default. Build with Gradle (`android/README.md`: toolchain, memory caps,
+signing, the **keystore backup obligation**), separate from `npm test`; Compose UI is validated on
+a real device only. Firebase is initialized at runtime from `GET /api/devices/fcm-config` — nothing
+project-specific in the APK. Release signing needs the gitignored `keystore.properties`. Each app
+version is attached to an `android-v<version>` GitHub release, which `npm run fetch-apk` pins.
+When writing Kotlin with `\uXXXX` escapes, run `grep -naP '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'`
+before building — generated escapes repeatedly land as raw bytes.
+
+## MCP server (`src/mcp/`)
+
+Dependency-free stdio MCP server, also a renderer of the server APIs — HTTP only, as an enrolled
+device (design: `docs/superpowers/specs/2026-08-19-mcp-server-design.md`). `jsonrpc.js` (framing),
+`mcpServer.js` (transport-agnostic lifecycle; handlers run concurrently), `apiClient.js` (its
+`ROUTES` table **is** the blast-radius boundary — no deprovision, deletes, forget-hostkey, or
+settings/credential CRUD; pinned by `test/mcpApiClient.test.js`), `tools.js` (19 tools;
+`guest_power` excludes `deprovision`; `provision_guest` builds whichever kind the preset
+describes, and `list_presets` lines name `CT`/`VM` and a VM's `clone-of=<vmid> <name>`;
+`read_pane` never sends `cols`/`rows` and reports the state of the pane it captured; `list_boxes`/`box_health` list each agent pane as `name[%N]=state`;
+`wait_for_agent` waits on the focused agent pane of `session` (default the configured one), or
+with `pane` on that pane in whatever session it is, a `session` also given having to be that
+pane's own; `send_key` enum = `NAMED_KEYS`), `shape.js` (strips SGR; `agentNames` is the row
+naming rule, `agentEntryOf`/`agentOf` pick the entry a wait reads), `config.js` (URL: `TMUXIFIER_MCP_URL` → token file →
+`loadConfig()` → default bind; token: `TMUXIFIER_MCP_TOKEN` → token file; trusts the repo's own TLS
+cert additively whenever the resolved URL is this repo's endpoint), `index.js` (redirects
+`console.log` to stderr first — stdout is the protocol). Tool descriptions mark box output as
+untrusted data. Full-stack test: `test/helpers/mcpStdio.js`'s `spawnMcp`.

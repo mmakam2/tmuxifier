@@ -1,0 +1,128 @@
+# server.js: routes and WebSockets
+
+Module reference for Tmuxifier, one entry per module. Part of [docs/architecture](README.md);
+the always-loaded map and the load-bearing rules are in `CLAUDE.md` / `AGENTS.md`. A living doc:
+a change to a module updates its entry here in the same commit.
+
+### `server.js` — Fastify app
+
+Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live` WebSockets. Notable routes
+(gates per the load-bearing rules above):
+
+- **Auth.** `requireAuth` is async: signed session cookie first, then `Authorization: Bearer
+  <device token>` (sets `req.deviceId` and enforces the default-deny `DEVICE_ALLOWED_ROUTES`
+  allowlist — Android + MCP routes only, with `PATCH /api/boxes/:id` restricted to `sessionName`,
+  which for a device sets its own view of the box and never the box's default (400 for a name
+  outside `SESSION_NAME_RE`, never rewritten; no PTY group is closed, only that device's sizing
+  client), and `POST /api/proxmox/lifecycle-jobs` to power actions; `seedAiAuth` is refused on setup and
+  provisioning, and `POST /api/boxes` goes through `deviceHostGuard`). Passkey routes mount in both
+  auth modes.
+  `POST /api/devices/enroll` bypasses `requireAuth` — it authenticates with the password (403
+  under armed passkey-only, 501 in OIDC mode) or a pairing code, over the login rate-limit bucket.
+  `POST /api/devices/pair` is browser-session only (a device must not mint invites).
+- **Setup.** `POST /api/boxes/:id/setup`, `GET /api/setup[/:id]`, `GET /api/boxes/:id/setup`;
+  `/term?mode=provision` is the interactive fallback for sudo/password boxes, reporting via
+  `setupManager.markInteractiveResult`. `GET /api/ai-auth/status` feeds the readiness rows.
+- **tmux.** `POST /api/boxes/:id/sessions` creates a detached session (via
+  `buildEnsureSessionRemote` with the box's `startupCommand`). `POST /api/boxes/:id/window`
+  `{ session, windowId, paneId? }` runs `select-window` — no reattach needed, every attached client
+  follows — and with `paneId` also focuses that pane (`buildSelectPaneRemote`; 502 when the pane is
+  no longer in that window), answering `{ ok, windowId, paneId? }`.
+  `POST /api/boxes/:id/kill` `{ session, windowId? }` kills a session or one window; killing the
+  pane's own session is allowed (the pane reconnects: to a fresh session of that name when the
+  terminal owns it, else to the box's own, see **Term close**). A box's default session
+  changes only through a browser session's `PATCH /api/boxes/:id` (Edit Box), which closes the
+  box's terminal PTY group; a device's `PATCH` is that device's view (**App/MCP reads**). Window/kill await a
+  best-effort `statusPoller.probeOne` so the next `/api/status` is fresh, then a best-effort
+  `refreshAgents`, so the health series follows (the select's `visible`/`focused` flags, a killed
+  pane's row gone); neither after a failure.
+  `POST /api/local-shell/window` `{ windowId, paneId? }` is the Host Shell's counterpart: browser
+  session only, the `local` session only (never created), then a best-effort
+  `refreshAgents('__local__')`.
+  `POST /api/boxes/:id/probe` re-probes one box and returns its entry in `/api/status` shape
+  (ungated — read-only; 502 on failure). Nothing about windows is persisted.
+- **App/MCP reads.** A device with a view of a box (`deviceViewOf`: the session the phone
+  switched to, kept in `deviceStore`) is answered on that session everywhere it reads the box:
+  `GET /api/boxes` gives it as the box's `sessionName`, the pane route captures it, the keys
+  route types into it. Everyone else gets the box's default. A view whose session has ended is
+  dropped by the pane route alone: on a failed capture, when the status snapshot shows the box
+  up, fully listed and without that session (`sessionEnded`, no ssh of its own), and that same
+  read answers the default. The keys route never falls back, so nothing is typed into a screen
+  the sender has not been shown. The sizing client of a view the terminal does not own is
+  attach-only (`terminalOwnsSession`).
+  `GET /api/boxes/:id/pane` — `capture-pane` snapshot of that session's active pane (the box's
+  default for a browser session and for a device with no view), merged with the state of the pane the capture says it read (`agent`,
+  `agentCause`, `agentTs` when it has a marker), plus `pane` and `sessionName`, so a client that
+  only sees captures can acknowledge; on an alt-screen pane only the visible screen ships. Optional `cols`/`rows` keep an invisible
+  sizing client attached (`sessions.ensureSizedViewer`, rolling ~30s TTL, only after a successful
+  capture); such a sized capture also zooms a split pane and restores it when that client exits
+  (`phoneZoom.js`), fired and never awaited, and its `windowState` is never answered. `POST /api/boxes/:id/keys` — exactly one of literal text (`sanitizeSendText`), a
+  `NAMED_KEYS` key, or `wheel` (SGR wheel reports; `exit 93` → 409 unless the pane has SGR mouse
+  tracking on). `POST /api/boxes/:id/pane-kind` is the mic button's link-vs-dictate verdict.
+  An optional `pane=%N` (`PANE_ID_RE`, 400 otherwise; 403 for a device token; 404 when the latest
+  sample has no such agent pane) captures that pane by its exact target, its session and window
+  taken from the server's own sample, ignores `cols`/`rows` and answers that pane's state. The
+  removed `session` parameter is refused, not ignored: 400 naming `pane` for a browser session,
+  403 for a device token (neither the app nor the MCP server sends it).
+  `GET /api/local-shell/pane[?pane=%N]` is the Host Shell's counterpart by the same rule: browser
+  session only, the `local` session only, never creates it, 502 on a failed capture.
+- **Devices.** `GET /api/devices/apk[/info]` (absent = `available: false`),
+  `GET /api/devices/fcm-config`, `POST/GET /api/devices/apk/build` (`apkBuild.js`: single-flight
+  Gradle build, browser-session only; overwrites `data/app/`, so on a server serving the
+  Play-signed build it swaps the signature). In `user-manager` its `run` is `apkRunVia(hostRunner)`:
+  Gradle runs outside the sandbox with the service user's own environment (`android/local.properties`,
+  not `ANDROID_HOME` in the unit), and an unreachable manager ends the job with
+  `APK_HOST_RUNNER_DOWN`, the `gradlew` line to run by hand.
+- **Proxmox.** `PUT /api/boxes/:id/proxmox` writes `kind` from what the cluster reports.
+  `GET /api/boxes/:id/proxmox/net` reads a linked container's live `net0`.
+  `GET /api/proxmox/hosts/:id/nodes/:node/storage` answers `rootdir`/`vztmpl`/`images` groups
+  (`images` rows carry PVE's `shared`). The preset form's two template reads,
+  `GET /api/proxmox/hosts/:id/vm-templates` (`vmTemplatesOf`: the provision job's own rule, rows
+  dropped, never repaired) and `…/vm-templates/:vmid` (digits checked before PVE is asked; 404 when
+  not a template; `cpu`, `cloudInit`, `agent`, `bootDisk` with `shared`), are browser session only
+  (absent from `DEVICE_ALLOWED_ROUTES`).
+- **Host Shell.** `/term` for the local shell asks `localTmuxScope.ensure` first. In
+  `user-manager` an `error` from it is sent as the one line and the socket closes
+  `1008 'host shell unavailable'`; otherwise `sessions.openLocal` attaches only.
+  `PATCH /api/local-shell` runs `ensureReady`, then saves the choice to `data/local-shell.json`.
+  In `user-manager` a failed install gets "The Host Shell user is not root: install the missing
+  package as root (zsh, git, curl), then retry." appended, except `HOST_RUNNER_DOWN`, which names
+  its own step.
+- **Term close.** A `/term` close with code `4000` (`TERM_RELEASE_CODE`, `sessions.js`) drops the viewer's
+  PTY at once via `closeIfUnwatched`; every other close keeps the grace window. The server closes
+  `4005` (`TERM_NO_SESSION_CODE`, reason `no session`) when a `session` the terminal does not own
+  (`terminalOwnsSession`: anything but the box's configured session and its `<configured>-N`
+  duplicates) is not on the box: such a session is opened `attachOnly`, the client exits
+  `ATTACH_NO_SESSION_EXIT` (94) having created nothing, and the browser drops the pane's override
+  and reopens on the box's own session. Any other exit, a session that ended while attached
+  included, is the ordinary `1000`; the reconnect after it is what finds the session gone.
+- **Live.** `/live` (WebSocket, browser session + trusted Origin only, one-way) registers the tab
+  with `liveHub.js`; logout closes every stream. `GET /api/status?box=` and
+  `GET /api/health/series?box=` return one box in `{ [id]: … }` shape, which is what a nudged tab
+  fetches. `POST /api/boxes/:id/agent-seen` `{ pane, ts }` (`PANE_ID_RE`; allowed for device
+  tokens; 400 when there is nothing to acknowledge) publishes its box so other tabs drop `done` at once.
+- **Agent mail.** `GET /api/mail/threads`, `GET /api/mail/threads/:id`,
+  `POST /api/mail/threads/:id/close` (the operator's Stop), `GET /api/mail/refusals`,
+  `GET`/`PUT /api/boxes/:id/mail` (policy + pair results + forward status; the PUT carries
+  `mirror: { sendTo?, receiveFrom? }` and kicks a forward sync, as does a `PATCH /api/boxes/:id`
+  that changed `host`, `user`, `port` or `proxyJump`). The thread list's `status` is
+  `hub.threadStatus(t, 'operator')`. Browser session only: absent from
+  `DEVICE_ALLOWED_ROUTES` **and** 403 for a device id inside the handler; 404 when messaging is off.
+  `GET /api/ui-config` carries `agentMail`. The boxes never reach these: their interface is the
+  per-box listener (`agentMailListener.js`), never mounted on the web listener. Attached files:
+  `GET /api/mail/threads/:id` carries each message's `files`; `GET /api/mail/files` answers
+  `{ used, limit, files }` (every catalogue entry, newest message first, with its sender and
+  recipient, fetch count and newest fetch); `GET /api/mail/files/:id` sends the bytes only as
+  `application/octet-stream` with `Content-Disposition: attachment` and `nosniff`, the name
+  re-checked before it becomes a header, the file opened and its size matched before any header
+  (404 for a bad, unknown, removed or missing id), and never records a fetch. Same gates as the
+  other mail routes. Test: `test/agentMailRoutes.test.js`.
+- **Agent workers.** `GET`/`PUT /api/boxes/:id/workers` (the record; `PUT` takes only
+  `projects`, `mailStart`, `max`, a rule failure is 400 with the rule's message; `GET` also
+  answers `mail`, whether messaging is on) and `POST /api/boxes/:id/workers/start` `{ project? }`
+  (the starter, `mailStart` not applied; 409 setup-running/worker-cap, 400 no-project, else 502,
+  each `{ error, code }`; a success awaits a best-effort `probeOne`, then `refreshAgents`). Browser session only, as
+  the mail routes; they work with messaging off, 503 only when the worker store or starter
+  could not be built. Test: `test/agentWorkerRoutes.test.js`.
+- **Responses.** `/api/` sets `Cache-Control: no-store` unless a route already set its own (the
+  icon routes do). Permissions-policy `microphone` is always `self`.

@@ -206,7 +206,8 @@ the voice install — runs as persisted server-side jobs, so it survives the tab
 network) that started it. Status probes and service checks likewise run on a server-side
 interval and serve a cached snapshot, so SSH and API traffic stays flat no matter how many
 dashboard tabs are open; agent state changes arrive between sweeps through one resident watch
-stream per box. The full per-module map lives in [AGENTS.md](AGENTS.md).
+stream per box. The module map lives in [AGENTS.md](AGENTS.md), and each module's full entry
+in [docs/architecture/](docs/architecture/README.md).
 
 ## Documentation
 

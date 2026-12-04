@@ -1,0 +1,146 @@
+# Boxes, SSH, tmux and terminals
+
+Module reference for Tmuxifier, one entry per module. Part of [docs/architecture](README.md);
+the always-loaded map and the load-bearing rules are in `CLAUDE.md` / `AGENTS.md`. A living doc:
+a change to a module updates its entry here in the same commit.
+
+### Boxes, SSH, tmux, terminals
+
+- `store.js` — `data/boxes.json` CRUD, normalization, versioned export/import (import re-mints ids,
+  drops unsafe entries). `uniquenessConflict(candidate, ignoreId?)` is the advisory pre-check;
+  `addBox` stays the authority. A Proxmox link with no `kind` reads as `'lxc'` in `readAll()`.
+  `readdressBox` writes host + NetBox id together.
+- `sshCommand.js` — ssh argv builders; **every box field passes `assertBoxSafe` and is never
+  shell-interpolated unquoted** (the command-injection surface). ControlMaster args,
+  `SESSION_NAME_RE`, `WINDOW_ID_RE`, `PANE_ID_RE` (`/^%\d{1,9}$/`), `sanitizeSession`.
+  `terminalOwnsSession(configured, name)` says which sessions an attach may create (the configured
+  one and `<configured>-N` from 2, the names `duplicateSession.ts` mints, pinned equal by test);
+  for any other, `buildAttachArgv`'s `attachOnly` builds `has-session -t '=name' || exit 94`, then
+  `attach-session`, under `sh -c`, the name validated, never rewritten. `buildControlForwardArgv`/`buildControlCancelArgv` (agent
+  mail's `-O forward|cancel -R <box path>:<local path>`) re-check both paths, the box one built
+  from a box-reported `$HOME`, right before they become one argv element. With
+  `opts.knownHostsFile` (the sandboxed server's own `data/known_hosts`; `~/.ssh` is read-only
+  there) the three connecting builders, attach, probe/setup and provision, add
+  `-o UserKnownHostsFile=<file>` and `-o UpdateHostKeys=yes` after `StrictHostKeyChecking`
+  (`hostKeyArgs`); without it the argv is what it always was. The path is validated
+  (`KNOWN_HOSTS_PATH_RE`), never escaped: ssh splits that value on blanks and expands `%`, `~`
+  and `${VAR}`. `UpdateHostKeys` is named because ssh turns its default off once it is given a
+  file, and a box would then be pinned on one key instead of all it proves. A `ProxyJump` hop
+  never sees either option (ssh starts it with only `-l`, `-F`, `-v` and the port), so a hop is
+  checked against `~/.ssh/known_hosts` as before. Every site that builds a connecting argv must
+  pass the option on: `test/knownHostsWiring.test.js` reads every `src/server` module for calls
+  of the four builders (an options object handed on whole has to be added to its short list)
+  and refuses an `ssh` started anywhere but `sshRun.js` and `sessions.js`. Measured facts
+  K1-K5 are in `docs/superpowers/specs/2026-12-04-readonly-ssh-dir-design.md`.
+- `sshRun.js` — one-shot ssh, `sshStream` (streaming; `timeout: 0` = resident, no kill timer),
+  `sshRunStdin`, `sshPipe`.
+- `boxActions.js` — per-box ops over the ControlMaster: tmux/framework/tool install
+  (`TOOL_IDS`/`resolveTools`, mirrored by `provisionTools.ts` and the MCP `SETUP_TOOLS` enum,
+  pinned by tests), `execCommand` for Fleet, master liveness/stale-socket reaping, and the
+  exact-target remotes (`buildEnsureSessionRemote`, `buildSelectWindowRemote`,
+  `buildSelectPaneRemote`, `buildKillSessionRemote`/`buildKillWindowRemote`). `buildKillTmuxRemote` is the separate
+  best-effort teardown for box removal (sanitizes, `|| true`) — don't widen it.
+  Every catalog tool is install-if-missing: a copy already on the box is never upgraded, even a
+  Node older than the pin (only the `upgrade` tool upgrades). The `node` tool installs NodeSource
+  `NODE_MAJOR` (26) on apt/dnf/yum, removing distro `npm`/`libnode-dev` first, then moves npm to
+  its newest release (`--engine-strict`, best-effort). The `opencode` tool runs the native v2
+  installer with `--no-modify-path` (binary in `~/.opencode/bin`); the PATH line is ours, one
+  tagged line per rc file via `binPathBlock` (`# tmuxifier-opencode-bin`, beside claude/agy's
+  `# tmuxifier-local-bin`). The `pi` tool is an npm global like `codex`
+  (`@earendil-works/pi-coding-agent`), installed with `--engine-strict` so npm, not a copied
+  version number, refuses a box whose existing Node is older than pi needs (the job fails with a
+  line saying so). `TOOL_IMPLIES` is one level deep: a tool that needs node names curl too.
+  `buildFrameworkUpdateClamps` disables shell-framework self-updaters on **every** setup, each
+  guarded by evidence the framework is present (the oh-my-zsh guard's `^` anchor is load-bearing:
+  stock `.zshrc` contains the commented template line).
+- `sessions.js` — PTY lifecycle. PTYs are keyed per viewer; callers act on **groups**
+  (`entry.group` = box id, `closeGroup(group, kind?)`). `safeClientId` falls back to `shared`.
+  `maxViewersPerBox` (8) with grace-window slot reclamation. Refcounted listeners + `graceSeconds`
+  keep a dropped PTY for reconnects. Reattach replays the last 64KB prefixed with the tracked
+  DEC private modes (mouse, DECCKM, alt screen, bracketed paste — in last-set order) and
+  `REPLAY_CLEAR` (SGR reset + clear) — don't rely on the size nudge to clean the screen or
+  re-announce modes: over ssh it usually collapses to no resize at all.
+  `hasOutputForBox(boxId)` says whether any live PTY of a box has printed: ssh is silent while it
+  connects, so a PTY with no output is no evidence of a login prompt (the status checker's question).
+  `openLocal` takes `attachOnly` (`user-manager`): it runs `attach-session -t '=local'` and never
+  `new-session -A`, because a session made inside the sandbox would be a confined shell that looks
+  normal.
+- `phoneZoom.js` — a split pane on a phone: while a sized viewer shows a session, the pane in
+  front of its current window is zoomed (a split pane gets only its share of a phone-sized
+  window), and the zoom is undone when the viewer's client exits. Pure `planZoom` + the stateful
+  `createPhoneZoom({ zoom, unzoom })`, in memory only (a restart leaves a pane zoomed). The three
+  rules in its header are the contract: only a zoom it made is undone; a pane someone unzooms is
+  theirs until another pane comes to the front; one window per viewer. `boxActions`'
+  `buildZoomPaneRemote`/`buildUnzoomWindowRemote` never toggle blind: `resize-pane -Z` runs only
+  behind a strict resolve and a flag check, and the `__ZOOMED__`/`__UNZOOMED__` line is the only
+  licence to claim or undo. Tests: `test/phoneZoom.test.js`, `test/phoneZoom.integration.test.js`
+  (a real private tmux), `test/paneRoutes.test.js`.
+- `localShellActions.js` — the optional Host Shell (`localShell` = `none`/`omz`/`omb`).
+  `installAgentHooks()`/`installVoiceLink()` reuse the box pushers over a local `/bin/sh`
+  transport, triggered only by `claudeHooks === true` on `PATCH /api/local-shell`;
+  `installOpencodePlugin()` likewise, only on `opencodePlugin === true`. `installOscReporter()`
+  (the OSC reporter, below) rides the same `claudeHooks === true` knob. `selectWindow({ windowId,
+  paneId? })` runs the box route's select (pane form included) against `=local` only. Two kinds
+  of transport: the actions that need only the tmux socket (`paneSnapshot`, `selectWindow`) are
+  direct children of the server, while everything that writes the service user's home
+  (`ensureReady`, the hook, voice-link, OpenCode-plugin and OSC-reporter installers, the audio
+  writer) goes through `homeRun`/`homeRunStdin`/`homePipe`, which default to the direct ones and
+  are the host runner's in `user-manager`. `leaveResident: true` marks the voice-link installer
+  and `openAudioSink`.
+- `localShellStore.js` — `data/local-shell.json`, the one place `PATCH /api/local-shell` saves the
+  framework choice (never `config.json`: the repo folder can be read-only). Synchronous, over
+  `jsonFile.js`'s sync helpers; a value outside the three is refused on write and reads as `null`.
+  `index.js` sets `config.localShell = initialShell(store, config.localShell)` at boot, so a
+  `localShell` still in `config.json` is the fallback until the first save. Test:
+  `test/localShellStore.test.js`.
+- `localTmuxScope.js` — creates the `=local` session so a service restart
+  (`KillMode=control-group`) doesn't kill the Host Shell's tmux. Two modes (`config.hostRunner`).
+  `direct`: under `systemd-run --scope`, falling back without `systemd-run`. `user-manager`:
+  through the host runner (`Type=forking`), never falling back. There, whether the server can SEE
+  the session is judged AFTER the start, by a second `has-session`, never by looking for the tmux
+  socket directory first: the unit's private `/tmp` always holds a `tmux-<uid>` directory made by
+  the server's own tmux calls, so a pre-check can never fire. Verdicts: visible before the
+  start is `{ created: false }` (adopted as found: the server cannot tell who started the tmux
+  server under it, so one started from a `NoNewPrivs` context, as the e2e suite run as the
+  service user does, gives a Host Shell where `sudo` is refused; `docs/DEPLOY.md` has the limit
+  and the fix); runner unreachable is `HOST_RUNNER_DOWN`; visible after a
+  successful start is `{ created: true }`; visible after a rejected start is `{ created: false }`
+  with no error (another viewer won); started but still invisible is
+  `HOST_SHELL_SOCKET_DIR_MISSING` (its shell exited at once, or the socket directory is not
+  bound: the server cannot tell which); failed and still invisible is `HOST_SHELL_START_FAILED`.
+  The last two send the reader to `docs/DEPLOY.md`, "Install the service" (the tmpfiles entry),
+  so that heading must stay. In `user-manager` mode each `has-session` carries a 5 s timeout, so a
+  hung tmux cannot hold the shared flight; `direct` mode's call is unchanged.
+- `localAgent.js` — Host Shell stand-in for the status probe, shaped like a box probe and parsed
+  by `status.js`'s own allowlisting parsers; it lists sessions, windows (≤200 rows, without which
+  no pane could be placed) and panes. `LOCAL_BOX_ID` is declared here to keep node-pty
+  out of the poller's import chain. `NO_SERVER_RE` reads only "no server running" or a socket
+  that does not exist as an empty listing; any other tmux error (refused, permission denied) is
+  "listing unknown", never "every session ended"; pane rows with no session rows leave `panes`
+  out, as the box probe does. The OSC-reporter check is injectable (`hasReporter`, may be async):
+  the sandboxed server cannot see the service user's home, so it sweeps through the host runner
+  (throttled to once per 30 s by `hostWiringFor` in `hostRunner.js`) and `SWEEP_SCRIPT` does
+  nothing when no reporter is installed.
+- `uploads.js` — paste/drag-drop uploads: filename allowlist, remote
+  `~/.tmuxifier-uploads/` writer (24h self-prune). Route `POST /api/upload`
+  (`TMUXIFIER_UPLOAD_MAX_MB`); it and `POST /api/voice` take `?session=` (the pane's own session —
+  duplicate panes attach their own), validated, defaulting to the configured one.
+- `tmuxInject.js` — pane-aware path injection: `#{pane_current_command}` first (idle shell or
+  `claude*`), screen heuristics as fallback; types via `send-keys -l`, never auto-Enter; busy
+  panes get a `display-message`. Exports `NAMED_KEYS`, `sanitizeSendText`, `classifyPaneState`.
+  `buildPaneSnapshotRemote` captures the session's active pane, or one pane by its exact
+  `'=<session>:<@id>.<%N>'` target, and reports the captured `#{pane_id}`.
+- `knownHosts.js` — best-effort `ssh-keygen -R`; called only on verified deprovision, a fresh
+  provisioned IP no other box has, readdress (new address + released old IP literal), or explicit
+  `POST /api/boxes/:id/forget-hostkey`. `createKnownHosts({ file })` adds `-f <file>`
+  (`config.knownHostsFile`); without one it is the default `~/.ssh/known_hosts`.
+- `knownHostsSeed.js` — `seedKnownHosts({ file, home })`, called by `index.js` before anything
+  can run ssh: when `file` is set and absent, copies `~/.ssh/known_hosts` to it once (temp,
+  fsync, rename, `0600`), never overwrites, never changes the source, and copies no other file
+  (pins kept in an operator's own `UserKnownHostsFile` are the operator's to move). A failed copy throws and the
+  server exits 1 with that one line: carrying on would let ssh create the file and re-trust
+  every box with nobody told. Test: `test/knownHostsSeed.test.js`; the real ssh, sshd and
+  `ssh-keygen` are in `test/knownHostsFile.integration.test.js`.
+- `boxRemoval.js` — shared cleanup for removal and verified deprovision. `onRemoved(box)` (best-effort,
+  awaited) drops the box's worker settings (messaging on or off), its agent-mail policy and closes
+  its threads.

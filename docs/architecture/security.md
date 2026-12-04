@@ -1,0 +1,116 @@
+# Security notes
+
+Module reference for Tmuxifier, one entry per module. Part of [docs/architecture](README.md);
+the always-loaded map and the load-bearing rules are in `CLAUDE.md` / `AGENTS.md`. A living doc:
+a change to a module updates its entry here in the same commit.
+
+## Security notes
+
+The login gate is the crown jewel — Tmuxifier can SSH into your whole fleet. It binds to
+`127.0.0.1` by default; expose it only behind TLS.
+
+**Login paths.** Password mode mounts `POST /api/login`; OIDC mode mounts `/api/auth/oidc/<id>/*`
+(and `/api/auth/google/*` for the `google` provider) instead — there is no password login in OIDC
+mode and no break-glass (hand-rolled OIDC: a per-flow state cookie `tmuxifier_oauth_<state prefix>` + PKCE,
+server-to-server token exchange that refuses redirects,
+per-provider exact-email allowlist; the id_token is trusted because it comes straight from the provider's token
+endpoint). Only a fresh page load may auto-redirect to a single provider: session expiry (401) and
+logout render the login page. Logout is local-only and sets a `tmuxifier.signedOut` flag in
+`localStorage` (cleared on any successful sign-in) so every tab shows the signed-out page.
+Passkeys mount in both modes.
+
+- Passwords are scrypt-hashed; login is rate-limited per IP. Set `TMUXIFIER_TRUST_PROXY` only
+  behind a reverse proxy (otherwise clients can spoof their IP). The session cookie is signed,
+  httpOnly, `SameSite=lax`, expires server-side after 7 days, and is `Secure` with local TLS or an
+  `https://` `TMUXIFIER_BASE_EXTERNAL_URL`.
+- `.env` holds the password hash, cookie secret, `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and
+  `TMUXIFIER_FCM_CREDENTIALS`; `upsertEnvFile` writes it `0o600` — keep that.
+- WebSocket auth rides the normal cookie path (`@fastify/websocket` v11); `isAuthed` keeps a manual
+  cookie-header parse as a backstop.
+- **Passkeys** share the login rate-limit bucket and return one generic 401 (no credential-id
+  enumeration). In OIDC mode a passkey never consults any OIDC allowlist, so removing an
+  email does **not** revoke that user's passkey — remove it in Settings → Passkeys. Enrollment
+  requires an authenticated session. Challenge storage is bounded per client address, so a
+  many-address attacker can still evict challenges (same residual limit as the rate limiter).
+- **"Require a passkey"** (`passkeyOnly`) disables password and OIDC sign-in. Arming requires a
+  fresh successful assertion in the arming browser and a usable RP id (409 when it is `null`,
+  i.e. IP-derived, or doesn't match the enrolled credentials); removing the last credential
+  disarms it; `TMUXIFIER_PASSKEY_ONLY=off` in `.env` is the break-glass (takes effect on restart).
+- **Device tokens** (Android app, MCP): the pane route's `pane` parameter, `GET /api/local-shell/pane`
+  and `POST /api/local-shell/window` are refused for them; a device cannot change a box's default
+  session (its `PATCH { sessionName }` moves only what that device itself reads and types into,
+  which may be any session of the box); enrollment uses the password (403 under passkey-only, 501
+  in OAuth mode) or a single-use 2-minute pairing code (works in every mode; minting needs a
+  browser session, so it inherits that session's gate), over the login bucket. Only digests are
+  stored; the plaintext is shown once. Revocation applies on the device's next request. A device
+  token never expires and ignores the logout watermark — arming passkey-only does not revoke it.
+
+**Stored credentials.** The Proxmox API token, SSH management keys and root password, the NetBox
+token, and service-tile credentials are AES-256-GCM sealed at rest (key from `cookieSecret`),
+files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
+
+- PVE and NetBox TLS: CA-verified or TOFU fingerprint pinning; per-host `insecure` is off by
+  default. All provision input is validated before reaching the API.
+- Service tiles that send credentials verify TLS by default; plain `http`/`tcp` liveness checks
+  and the favicon scrape use `rejectUnauthorized: false` because they send none.
+  - **Pi-hole**: use an app password (unaffected by 2FA, API-scoped); `insecure` opt-in; session
+    id in memory only, revoked on shutdown.
+  - **TrueNAS**: https only (http revokes the key), user-linked API key with READONLY_ADMIN.
+  - **UniFi**: http refused; CA/pin/insecure. A local key inherits its admin's role and can write,
+    so create it under a **View Only** admin. A changed pin is a hard failure, never re-pinned.
+  - **Immich**: http allowed (the key survives plaintext and can be scoped read-only); scope it to
+    `server.about`, `server.storage`, `server.statistics`, `server.versionCheck`, `job.read`,
+    `systemConfig.read`.
+- Service icons come only from `vendor/icons/` (pinned list) and `data/icons/` (scraped from the
+  operator's own services); slugs are validated and paths confined; always rendered via `<img>`,
+  which makes SVG inert.
+
+**SSH and boxes.**
+
+- Box host/user/port/proxyJump are allowlist-validated before reaching `ssh`; `startupCommand` is
+  single-quoted. Keep new ssh-facing fields on that path.
+- A changed host key is a possible MITM: `known_hosts` entries are never cleared because a
+  connection failed (`status.js` reports `hostKeyChanged` and the UI offers the confirm-gated ⚷
+  forget). Ordinary box removal does not forget a key. Readdress removes the new address's entry
+  (freshly handed out by NetBox) and the released old IP's.
+- Readdress: `vlan` is the only client value reaching an external system; the address and gateway
+  come from NetBox and are re-validated (`isCidr`/`isIp`); a PVE hostname becomes a `dns_name` only
+  if it passes `DNS_LABEL`.
+- Setup runs server-side over the authenticated ControlMaster (`BatchMode`); a failed setup keeps
+  the box.
+- Seeding a box with `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and/or `~/.codex/auth.json` hands it your
+  subscription identity — seed only boxes you trust.
+
+**The server sandbox.** `deploy/tmuxifier.service` runs the server as a dedicated non-root user
+under a systemd sandbox (`ProtectSystem=strict`; writable are `data/`, `vendor/whisper` when it
+existed at start, `~/.tmuxifier-uploads`, the Host Shell's tmux socket directory and the
+unit's private `/tmp`; `~/.ssh` is bound read-only and the server's `known_hosts` is
+`data/known_hosts`; `systemd-analyze security` measured 1.6 against 9.4 for the old root unit)
+with `TMUXIFIER_HOST_RUNNER=user-manager`. The Host Shell is that user's shell, outside the
+sandbox: `sudo` asks for its password, and no sudo rule beyond exactly
+`systemctl restart tmuxifier` is documented, because the server can type into that shell. The limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up. A fully
+compromised server still has the fleet SSH key, the key that opens every sealed secret and the
+Proxmox token; the fleet key also opens any account on the host that trusts it, so the install
+checks that none does and that the host is not in its own box list. With the host access block
+it can type into the Host Shell and ask the service user's systemd manager to run anything, so
+it reaches root on the host by three routes: capturing the sudo password wherever the operator
+types it as the service user (the server can edit that user's rc files); typing into a pane that
+is already root or still holds a sudo ticket (the install guide asks the operator to use `sudo`
+for single commands, `sudo -k` after, and to `exit` any root shell); and root running anything
+from the checkout, which the service user owns (`npm`, `git`, a unit file installed from
+`deploy/`). Without the block it has no way of its own outside the sandbox, on one condition:
+the fleet key opens no account on the host. With the block it can still write `~/.ssh` through
+the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
+stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can
+rewrite its own `data/known_hosts`. It can write `vendor/whisper`, a
+recreated `~/.tmuxifier-agent` goes unseen until a restart, and no network traffic is filtered. A
+config value that names a file must name one the sandbox can see: inside the repo folder, or under
+the service user's `~/.ssh` (the unit binds that directory, read-only). An existing root install
+keeps working unchanged (`direct` is the default, `~/.ssh/known_hosts` included); moving to the
+sandboxed unit is opt-in.
+
+**Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
+legacy `TMUXIFIER_WHISPER_BIN`/`MODEL` pin them); `TMUXIFIER_VOICE=off` hard-disables. Transcripts
+are control-stripped before `send-keys`. Dictation audio stays on the host. A **linked** Claude
+Code pane is the exception: its audio streams to the box and on to Anthropic under that box's
+Claude login (`docs/terminal.md#voice-dictation`).

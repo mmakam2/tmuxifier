@@ -1,0 +1,193 @@
+# Web client
+
+Module reference for Tmuxifier, one entry per module. Part of [docs/architecture](README.md);
+the always-loaded map and the load-bearing rules are in `CLAUDE.md` / `AGENTS.md`. A living doc:
+a change to a module updates its entry here in the same commit.
+
+## Web client (`src/web/`)
+
+TypeScript + xterm.js, bundled by Vite. Vitest runs `environment: 'node'` with no DOM, so modules
+are split into a pure half (unit-tested) and a DOM half (Playwright).
+
+- **Shell & plumbing** — `main.ts` (boot, login incl. passkey, workspace, stage, provision panel,
+  setup-job viewer; `loadUiSettings()` at boot and after each login path), `api.ts`, `http.ts`
+  (shared fetch helpers + the `onUnauthorized` seam), `dom.ts` (builders, `openModal`,
+  `makeRadio`), `modalRegistry.ts` (body-mounted modals register `close()` for logout teardown),
+  `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters).
+- **Terminal** — `terminal.ts` (pane handle with `input(d)`/`appCursor()`, the `transformInput`
+  seam; `wireTouchGestures` turns drags into wheels and, on mouse-tracking panes, swallows taps and
+  makes a ~500ms hold the click; the PTY learns sizes through xterm's own `onResize`, which also
+  covers the post-webfont refit — never add a separate `sendResize` beside `fit.fit()`),
+  `touchGesture.ts`, `termFont.ts` (font stack; `TMUXIFIER_TERM_FONT` via `GET /api/ui-config`),
+  `reconnect.ts`, `clipboard.ts`, `upload.ts`.
+- **Stage & panes** — `stageLayout.ts` (pure split tree of instance leaves `${box}#${ordinal}`;
+  v3 serialization with per-pane session overrides; v1/v2 migrate by appending `#1`;
+  `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`),
+  `paneHeader.ts` (view-model: chip precedence pane-state > connection > agent; the agent chip is
+  the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
+  session/window targets, a session row's chip the worst of its agents and a window row's the
+  worst in that window; `targets: null` in phone mode), `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
+  never rebuilds while a row is armed; consumers **must** call `destroy()`), `paneLifecycle.ts`
+  (Proxmox power caps: word face, one-family Nerd Font mark under 560px, CSS decides),
+  `duplicateSession.ts` + `freshProbe.ts` (duplicate panes adopt a free live session, else create
+  `<configured>-2`…, after a fresh probe), `statusDot.ts`. Picking a different session in a pane
+  is **pane-local** (`paneSessions` override via `/term`'s `session` param), not a box PATCH.
+  The picker always offers the box's configured session, live or not (`configuredSession`), so a
+  pane on another session has a row back; `paneSessionGone` (the terminal's `onSessionGone`, close
+  `4005`) drops an override whose session is not on the box and reopens the pane on the box's own.
+  A pane's own Reconnect on another session than the box's kills that session and drops the
+  override itself (`sessionAfterReconnect` in `duplicateSession.ts`: the box's own session, except
+  a duplicate pane's `<configured>-N` beside a pane on the box's own, which keeps its name).
+  Pane drag (`text/x-tmuxifier-pane`) moves; sidebar drag of a docked box duplicates; Host Shell
+  is move-only and single-instance. `MAX_PANES` is 4.
+- **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
+  `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
+  `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;
+  `createStickyCtrl` folds raw ASCII only, never `toUpperCase()`), `composer.ts` (✏️ composer:
+  `sendTextOf` collapses newlines, clears only when the send was accepted; mic dictates into it via
+  `inject=off`). `repaintStage` toggles `.layout.stage-empty`: on standby the phone bar shows the
+  nameplate (`.phone-title`) in place of the pane switcher and the key bar is hidden. The drawer
+  does not offer ↻ (kills the session) or ✕ (removes the box) on a phone; Edit is a 40px target.
+- **Agent switcher** — `agentSwitcher.ts` (DOM half: overlay, capture-phase document key listeners; the
+  overlay never takes focus; its root is a backdrop — a click outside the panel cancels) over pure
+  halves `agentSwitcherList.ts` (rows, MRU, highlight), `agentSwitcherChord.ts` (idle/open/drain
+  reducer), `agentSwitcherPreview.ts` (250 ms rest, abort, 5 s cache), `agentSwitcherCommit.ts`
+  (`planCommit`: focus / switch in place / replace / open) and `ansiStrip.ts`. `hotkeys.ts` is the combo model, validation and per-browser store. `termClose.ts`
+  mirrors `TERM_RELEASE_CODE`, sent for the pane a jump replaces. Rows, previews and the MRU are per
+  agent pane (`rowKey(boxId, pane)`, named as the sidebar names them; old session-keyed MRU entries
+  never match; the preview captures that pane through the pane route's `pane`). A commit goes
+  through `jumpToTarget` like a sidebar row: the seen hold first, then the `planCommit` dock, the
+  window-and-pane select and the refresh (a pane already focused only docks). The MRU
+  is fed by `noteFocusedSession` (the focused agent pane of the focused pane's session), called only
+  from `repaintStage`, `syncPaneFocus` and `repaintFromSeries`, never while a jump holds the box. Inert in phone mode, under a coarse pointer,
+  with a modal open or while Settings records a combo. `settingsHotkeys.ts` is the Hotkeys tab.
+- **Voice** — `wavEncode.ts` (16 kHz mono WAV, so no ffmpeg), `voiceRecorder.ts`,
+  `voiceWorklet.js` (real asset, keeps CSP `script-src 'self'`), `pcmStream.ts`, `voicePress.ts`
+  (press reducer: a `claude` verdict links, else dictates), `voiceLink.ts`, `voiceUi.ts`
+  (`evaluateVoice`, the voice hotkey — Ctrl+Shift+Space by default, read through a getter at event time — swallowing the whole chord), `voice.ts`.
+- **Live** — `liveLink.ts` (pure: `parseLiveMessage`, `createLiveQueue` — nudged ids folded into
+  at most one refresh a second, more than four at once becomes a full poll — and `openLiveLink`,
+  whose backoff resets only after 10 s of uptime because the server accepts an upgrade before
+  refusing it). `main.ts` `liveRefresh` fetches just the nudged boxes (`api.statusOf`,
+  `api.healthSeriesOf`) and waits for fleet-wide reads already in flight (`fleetReads`); a
+  reconnect polls everything. `pollEvents` is single-flight.
+- **Agent state** — `agentState.ts` (pure, over the per-pane `agents` map: `AGENT_PRECEDENCE`,
+  `latestAgents`, `agentRows` (the naming rule, pinned equal to the MCP server's copy by
+  `test/agentNaming.test.js` and mirrored by the Android app: `<window index>:<window name>`, `.<pane index>` only when the window holds
+  more than one agent entry, `<session> › ` only when the box's agents span sessions; ordered by
+  session, window, pane; a row's `suffix` is its `.<pane index>`, which `dom.ts` `paintAgentName`
+  renders in its own span so the window name is what an ellipsis cuts), `worstOf` (display summaries only), `sessionAgents`, `windowAgents`,
+  `visibleDone`, `eventPlace`, `agentChipText`, `agentCounts` (panes), `agentCards`, `fmtAge`, and the strip filter's
+  `toggleAgentFilter`, `pruneAgentFilter`, `agentFilterMatches`, `agentFilterEmptyText`;
+  every agent surface folds through it). `agentJump.ts` (pure half of a jump to an agent pane:
+  `jumpTargetOf` takes `{ session, windowId, focused }` from the pane's own entry, never from a
+  row's text; `needsSelect` (only an already-focused pane skips the select); `sidebarAgents`/
+  `sidebarSeries` keep only the Host Shell's `local` session, the basis of the sidebar, the
+  standby board and their jumps; `createSeenHold` holds a box's
+  acknowledgements from before the dock until a series fetched after the select shows the pane
+  visible, `HOLD_MAX_MS` at most; a pane-header pick of a window in another session holds the same
+  way with a window cover (`beginWindow`: nothing of that session outside the window visible), and
+  a refused pick cancels at once; a later jump of a box supersedes its earlier ones: once every
+  select settled, the latest begun jump's cover releases them all). In `main.ts` a box's agents are `li.box-agents` child rows
+  (one `button.box-agent` per row, repainted in place, `textContent` only) after its `li.box`, the
+  Host Shell's in `ul.local-agents`; a row or board card calls `jumpToAgent` → `jumpToTarget`
+  (seen hold, dock on the session, `POST …/window` with `paneId`, then `pollStatusAfter`, a poll
+  whose series fetch starts after the settle; a pane already focused only docks), and
+  `reportSeen` posts one `agent-seen` per `visibleDone` pane and marker ts. The attention strip
+  counts panes; its segments are independent toggles (a set of states, empty = no filter), and the
+  filter keeps a box with any pane in any selected state.
+- **Agent messaging** — rendered only when `GET /api/ui-config` says `agentMail: true`
+  (`mailEnabledFrom`: anything else is off). `agentMail.ts` (fetch layer; `mailFileHref`, a
+  file's download link), `agentMailView.ts`
+  (pure: every word the operator reads — pair lines, status line, thread rows; `operatorStatus`
+  turns the agents' `queued` into `waiting`; the per-list mirror marks; for files `fileRow`,
+  `messageFiles` (per file its status, tone and fetch lines: `fetched by <box>/<session> <time>`
+  newest first, then `and <n> earlier` past the 20 kept), `fileStatus` (`not fetched` /
+  `fetched <time>` / `removed: <reason>`), `fileHref(id)` (the download link only for a file id,
+  else null: every download link is built through it), `usageLine` (a file size below 1 GB, GB
+  with one decimal from there) and `fmtSize`, pinned equal to the server's), `agentMailSection.ts`
+  (the Edit Box section, edit mode only; `commit(boxId)` runs after the box save, sends nothing
+  until the policy has loaded, and only when it changed). The Messages drawer lives in `main.ts`
+  (Threads / Files / Refused, a thread view that lists each message's files with their status,
+  SHA-256 and who fetched them when, and whose Back returns to the tab it was opened from, 5 s
+  generation-guarded poll that repaints only on change, Stop arm-then-fire), its markup in
+  `index.html`, `#messages` in phone mode's `CLOSES_DRAWER`. On a phone the download key keeps a
+  40 px hit area around its drawn 26 px, and in a Files row that area ends where the row's
+  open-thread button ends.
+  Its key is an icon key in the brand row (`.brand-actions`, kept on the collapsed rail), not a
+  fleet key.
+  Message bodies and file names come from AI agents on other machines (a file's type and digest
+  the host derived from its bytes): `textContent` only, all of it. A file is downloaded only
+  through a plain `<a download>` to `GET /api/mail/files/:id`, offered only while its bytes are
+  held: the page never fetches or renders a file's bytes. Tests: `test/agentMailView.test.js`,
+  `test/e2e/agentMail.spec.ts`.
+- **Agent workers** — `agentWorkers.ts` (fetch layer), `agentWorkersView.ts` (pure: the server's
+  rules copied and pinned equal by test, every message the Edit Box section shows,
+  `startTargetsOf`), `agentWorkersSection.ts` (the Edit Box section, edit mode only, same
+  `element`/`commit(boxId)` contract as `agentMailSection.ts`; a problem throws `Box saved, but
+  the agent worker settings were not: …`). The pane picker's **Start Claude in <project>** rows are
+  `SessionTarget`s of kind `start` (`value` `start:<project>`, `session: ''`: every consumer of a
+  pick or a kill must handle that kind itself, and `canKillTarget` gives it no ×). `main.ts`
+  appends them in `paneHeaderModelFor` from the projects `refreshWorkerProjects` re-reads each time
+  a picker is reached for, and `startWorker` starts the worker and switches the pane through
+  `switchPaneSession`. No start rows in phone mode or on the Host Shell. Tests:
+  `test/agentWorkersView.test.js`, `test/sessionPicker.test.js`, `test/e2e/agentWorkers.spec.ts`.
+- **Dashboard** — `dashboard.ts` (standby dashboard when no pane is docked; polls only while
+  mounted; AGENTS board `dash-board`, columns in precedence order, one card per agent pane named by
+  its row name, a click jumps to that pane (`onOpenAgent`); fleet cards are a spec sheet with one
+  worst-state agent chip per box, not live gauges), `truenasCard.ts`, `unifiCard.ts`,
+  `immichCard.ts`, `serviceIcon.ts` (always `<img>`, hides on error), `sparkline.ts`,
+  `sidebarSpark.ts` (the Appearance flag + tint-class helper: off empties each row's graph and drops the
+  `spark-*` tint; `main.ts` seeds it in `loadUiSettings` before the first render), `healthEvents.ts`
+  (an agent event names its place with `eventPlace`; `notificationTag` is `kind:box:pane`, so two
+  agents on one box keep separate browser notifications), `notifyPrefs.ts`.
+- **Themes** — `themes.ts` (pure catalog; `DEFAULT_THEME_ID` = `vercel`, `ROOT_THEME_ID` =
+  `instrument` which wears no `data-theme`; `normalizeThemeId`), `theme.ts` (`applyTheme`,
+  `resolveScreenTheme`, CSS imports), `public/theme-boot.js` (pre-paint stamp from the
+  localStorage mirror), `clawd.ts` (working-chip indicator variants; motion is pure CSS
+  `.clawd-v-*`; `off` still returns an element). Adding a theme = `themes/<id>.css` (all rules
+  `[data-theme]`-scoped) + a `themes.ts` entry + its import in `theme.ts`; pinned by
+  `test/styleTokens.test.js` and `test/themes.test.js`. Every theme's `--muted` and `--dim` must
+  read 4.5:1 on `--panel` and `--panel-2` (`test/themeContrast.test.js`); subordinate text steps
+  down to `--dim`, never to a fraction of a token by `opacity`. PUA icon glyphs pin the Meslo
+  stack literally (`.box-meta .nf`, `.event-icon`).
+- **Fleet** — `fleetSelection.ts`, `fleetHistory.ts`, `fleetEditor.ts` (CodeMirror), `fleetPoll.ts`
+  (generation-guarded), `fleetJobs.ts` (drawer view-model), `fleetScripts.ts`/`fleetScriptRail.ts`
+  (a run carries `scriptName` only while the buffer equals the saved body).
+- **Box modal** — the Add/Edit Box modal in `main.ts` is three tabs under one Save, over the pure
+  `boxModalView.ts`: **Box** (connection fields, session picker, Proxmox association), **Setup**
+  (the shared setup form) and **Agents** (messaging + workers; Edit only). Panels are built once
+  and hidden, never re-rendered, so every tab keeps its state. A tab is marked while it holds
+  something Save will act on (`setupSelectionCount`, the sections' `changed()`); a refusal brings
+  its own tab back (`refuse` for the Box fields, `committing` for a section's commit). Edit-save
+  always runs setup, which the Setup tab's first line says. The panel hangs from its top edge
+  (`align-self: flex-start`) because the tabs differ in height. e2e: `test/e2e/boxModalTabs.spec.ts`;
+  specs that reach a setup option or an agent section click its tab first.
+- **Setup & Proxmox** — `setupOptions.ts` (shared setup form; post-setup script is an id lookup;
+  sections are borderless `fieldset.setup-section` with a floated legend, the hub's seam-and-eyebrow
+  dialect), `provisionTools.ts` (the Tools checklist in two groups, `TOOL_GROUPS`, each a contiguous
+  run of `TOOL_IDS`; a tool's note is shown only while it is ticked), `presetSummary.ts`, `setupStatus.ts`, `setupPoller.ts`,
+  `interactiveLauncher.ts` (at most one interactive finish), `proxmox.ts`/`proxmoxUi.ts` (hub:
+  Guests, Presets, Provision, Activity; `PvePreset` is a union on `kind`, which
+  `presetSummary.ts` and the form switch on), `proxmoxPresets.ts` (DOM: master list tagged CT/VM,
+  Type radios for a new preset, a saved preset's kind fixed) over `proxmoxPresetView.ts` (pure: the
+  VM form's migration notes, three of which refuse Save, and `vmSaveBlocked`, which also holds
+  Save until a template is chosen and its facts are in; the Template VM rows, where a saved template
+  the cluster no longer lists by vmid **and** name stays selected as `(saved)`; the VM spec),
+  `proxmoxGuests.ts` (no lifecycle actions for `mismatch`/`unknown`/templates; readdress for
+  running/stopped LXC only),
+  `proxmoxReaddress.ts`, `proxmoxActivity.ts`, `proxmoxAssociation.ts`, `lifecyclePoll.ts`,
+  `freshBox.ts` (Edit Box opens from a freshly fetched box — the server moves links on its own).
+  e2e: `test/e2e/proxmoxVmPreset.spec.ts` against `test/helpers/fakePve.js` (template VMs, clone,
+  config, resize, agent).
+- **Settings** — `settingsUi.ts` (tab order = `SECTIONS` key order: Boxes, Services, NetBox,
+  Proxmox, Passkeys, Devices, Voice, Notifications, Appearance, Hotkeys), one `settings*.ts` per tab,
+  `settingsForm.ts`, and fetch layers `netbox.ts`, `devices.ts`, `passkeys.ts` (also
+  `evaluateOrigin`, shared by login and Settings). The Proxmox tab is split like the rest:
+  `settingsProxmox.ts` (DOM) over `settingsProxmoxView.ts` (pure, unit-tested: TLS-mode legend, host
+  state, key display, every form's validation). Its rules: a form is a real `<form>` behind a key and
+  at most one is open (`EditorSlot`); an endpoint edit drops the Inspect result (a fingerprint belongs
+  to one address); every host is tested when the tab opens and the failure is written in the row;
+  Remove/Clear arm-then-fire; its modifier is `bad`, never `err` (a bare `.err` is the login line's
+  centred rule). Styles are the `pvs-*` block, apart from the hub's `.pve-*`. e2e:
+  `test/e2e/settingsProxmox.spec.ts` against `test/helpers/fakePve.js`.

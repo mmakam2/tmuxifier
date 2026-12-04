@@ -1,0 +1,32 @@
+# Runtime state: the `data/` files
+
+What each file under `data/` holds and how its secrets are handled. Part of
+[docs/architecture](README.md); the rule that state stays inside the repo folder is the
+self-contained principle in `CLAUDE.md` / `AGENTS.md`. A living doc: a new persisted file gets a
+row here in the same commit.
+
+- `data/` — runtime state, every file written `0o600` via `jsonFile.js`:
+
+  | File | Holds | Secret handling |
+  |---|---|---|
+  | `boxes.json` | the box list | — |
+  | `proxmox.json` | PVE host profiles, presets | API token, SSH mgmt keys, root password **AES-256-GCM sealed** |
+  | `netbox.json` | NetBox settings | API token **sealed** |
+  | `services.json` | dashboard service tiles | a tile's credential **sealed**; switching credential kind drops it |
+  | `passkeys.json` | WebAuthn credentials, pinned RP id, passkey-only flag | public keys only, nothing sealed |
+  | `devices.json` | Android device tokens, FCM tokens, notify toggles, each device's per-box session view | SHA-256 digests only |
+  | `mcp-token.json` | the MCP server's device token (`npm run mcp-enroll`) | **plaintext** — revoke in Settings → Devices |
+  | `auth-state.json` | logout session-revocation watermark | — |
+  | `fleet-scripts.json` | Fleet Command saved scripts | plaintext by design |
+  | `fleet-jobs.json`, `setup-jobs.json`, `provision-jobs.json`, `proxmox-lifecycle-jobs.json`, `voice-jobs.json`, `apk-build-jobs.json` | job histories | — |
+  | `health-events.json` | health event log | — |
+  | `agent-seen.json` | per box, per tmux pane id (`%N`): marker ts of the newest finished turn the operator has seen | — |
+  | `agent-mail-policy.json` | per box: agent-messaging send/receive switches and their box lists | — |
+  | `agent-workers.json` | per box: worker projects (name, directory, trust tick), the "messages may start an agent" switch and the cap | nothing sealed |
+  | `agent-mail/` | agent messaging: one `t-*.json` per thread, plus `refusals.json`; `files/` holds the bytes of attached files, one per file id (folder `0o700`), catalogued in their messages | message bodies and attached files **plaintext** by design |
+  | `mail/` | the per-box agent-mail listener sockets, `<12 hex>.sock` (directory `0o700`, sockets `0o600`) | — |
+  | `ui-settings.json` | theme + working-agent animation + sidebar graph flag | — |
+  | `local-shell.json` | the Host Shell's shell framework choice (`none`/`omz`/`omb`) | — |
+  | `voice.json` | voice enable flag + model choice | — |
+  | `known_hosts` (+ `.old`) | the server's own SSH known hosts, in `user-manager` mode only: copied once from `~/.ssh/known_hosts`, then written by ssh and `ssh-keygen -R`, not by `jsonFile.js` (`0600` through the unit's `UMask`) | — |
+  | `icons/`, `app/`, `cm/` | scraped favicons; the published APK (served by `GET /api/devices/apk`, never committed); SSH ControlMaster sockets | — |
