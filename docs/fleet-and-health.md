@@ -128,11 +128,17 @@ the state is matched to tmux panes by directory: two OpenCode panes in the same 
 show the same combined state (see [The OpenCode checkbox](boxes-and-setup.md#the-opencode-checkbox)).
 When a TUI exits, its state is cleared within about 15 seconds.
 
-The state shows in several places. In the sidebar, a box's agents are listed as rows under the
-box, each with its state chip. A row is named after its tmux window, `2:frontend`; `.1`, `.2` is
-added when that window holds more than one agent, and the session in front (`main › 2:frontend`)
-when the box has agents in more than one session. Rows are ordered by session, window and pane,
-and stay put when a state changes. Clicking a row takes you to that agent: the box opens on its
+The state shows in several places. In the sidebar, every tmux pane of a box is listed as a row
+under the box, whether or not it runs an agent. An agent's row carries its state chip; any other
+pane's row is quieter and shows the command the pane runs (`zsh`, `vim`) where the chip would be,
+so a box with no agent still shows its sessions, windows and panes. An agent with no state yet
+(its box needs a setup rerun, or it has only just started) is listed the quiet way too, with the
+agent's name in that place. A row is named after its tmux window, `2:frontend`; `.1`, `.2` is
+added when that window holds more than one pane, and the session in front (`main › 2:frontend`)
+when the box has panes in more than one session. An agent has that same name on the agents
+board, in the agent switcher and in the MCP tools. Rows are ordered by session, window and pane,
+and stay put when a state changes. A box with no tmux session, or one that cannot be reached,
+has no rows. Clicking a row takes you to that pane: the box opens on its
 session (in a pane already showing it, if there is one), and its window and pane are selected,
 which moves every client attached to that session, as a window pick does. On a phone the drawer
 shows the same rows, and a tap jumps and closes the drawer. The **attention strip** above the box

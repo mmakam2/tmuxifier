@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { jumpTargetOf, needsSelect, sidebarAgents, sidebarSeries, createSeenHold, HOLD_MAX_MS } from '../src/web/agentJump.ts';
+import { jumpTargetOf, needsSelect, panePlaces, sidebarAgents, sidebarSeries, createSeenHold, HOLD_MAX_MS } from '../src/web/agentJump.ts';
 
 const entry = (over = {}) => ({
   session: 'main', windowId: '@3', windowIndex: 2, windowName: 'frontend', paneIndex: 1,
@@ -53,6 +53,45 @@ test('sidebarSeries narrows the Host Shell latest sample, leaves boxes and histo
   expect(out.__local__.at(-1).t).toBe(2);
   expect(series.__local__[1].agents['%2']).toBeDefined(); // input untouched
   expect(sidebarSeries({ b1: box })).toEqual({ b1: box });
+});
+
+test('sidebarSeries narrows the Host Shell panes that run no agent the same way', () => {
+  const shell = (session) => ({ session, windowId: '@0', windowIndex: 0, windowName: 'zsh', paneIndex: 0, cmd: 'zsh', visible: true, focused: true, attached: true });
+  const latest = { t: 2, up: true, agents: {}, panes: { '%1': shell('local'), '%2': shell('main') } };
+  const out = sidebarSeries({ __local__: [latest] });
+  expect(out.__local__[0].panes).toEqual({ '%1': shell('local') });
+  expect(Object.keys(latest.panes)).toEqual(['%1', '%2']); // input untouched
+  expect(Object.keys(sidebarAgents('__local__', latest.panes))).toEqual(['%1']);
+  // A sample with no panes key gains none.
+  expect('panes' in sidebarSeries({ __local__: [{ t: 1, up: true, agents: {} }] }).__local__[0]).toBe(false);
+});
+
+// ── A sidebar row can be a pane that runs no agent ───────────────────────────
+test('panePlaces is every pane of the box, the agent winning a shared id', () => {
+  const shell = { session: 'main', windowId: '@4', windowIndex: 1, windowName: 'logs', paneIndex: 0, cmd: 'tail', visible: false, focused: false, attached: true };
+  const agents = { '%1': entry({ session: 'main', windowId: '@3', focused: true }) };
+  const all = panePlaces(agents, { '%2': shell, '%1': { ...shell, windowId: '@9' }, '%3': null });
+  expect(Object.keys(all).sort()).toEqual(['%1', '%2']);
+  expect(all['%1'].windowId).toBe('@3');
+  expect(Object.getPrototypeOf(all)).toBe(null);
+  expect(panePlaces(undefined, undefined)).toEqual({});
+  // The jump to a shell pane is found by its own entry, like an agent's.
+  expect(jumpTargetOf('b1', all, '%2')).toEqual({ boxId: 'b1', pane: '%2', session: 'main', windowId: '@4', focused: false });
+  expect(jumpTargetOf('b1', panePlaces(agents, undefined), '%2')).toBeNull();
+});
+
+test('a jump to a pane that runs no agent holds the box until that pane is shown in front', () => {
+  const shell = (visible) => ({ session: 'main', windowId: '@4', windowIndex: 1, windowName: 'logs', paneIndex: 0, cmd: 'tail', visible, focused: visible, attached: true });
+  const done = entry({ session: 'main', windowId: '@3', state: 'done', visible: true });
+  const hold = createSeenHold();
+  const jump = hold.begin('b1', '%2');
+  hold.settle('b1', jump, true, 0);
+  // Fetched after the select, but still the window being left: the done agent
+  // there must not be acknowledged on the strength of it.
+  hold.applied('b1', hold.fetchStarted(), () => panePlaces({ '%1': done }, { '%2': shell(false) }), 10);
+  expect(hold.held('b1')).toBe(true);
+  hold.applied('b1', hold.fetchStarted(), () => panePlaces({ '%1': { ...done, visible: false } }, { '%2': shell(true) }), 20);
+  expect(hold.held('b1')).toBe(false);
 });
 
 // ── A jump holds the box's acknowledgements (spec 2026-11-26 §7.3 step 3) ───

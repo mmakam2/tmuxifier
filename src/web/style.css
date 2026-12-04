@@ -743,6 +743,13 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .box-agent:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
 .box-agent-name { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .box-agent .badge { flex: none; }
+/* A pane with no agent state (it runs no agent, or its agent has left no marker
+   yet) hangs in the same list one step quieter: the engraved tertiary legend,
+   and where a state chip would sit, the command the pane runs, set as code and
+   never as a chip. Nothing here is a state, so nothing here is lit. */
+.box-agent-plain { color: var(--dim); }
+.box-agent-cmd { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--face-code); font-size: 10px; letter-spacing: 0.02em; color: var(--dim); }
+.box-agent-plain:hover .box-agent-cmd { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .box-agent { transition: none; } }
 /* An agent row's name, wherever it is shown (sidebar row, board card, switcher
    row and preview head; dom.ts paintAgentName): the window name is what the

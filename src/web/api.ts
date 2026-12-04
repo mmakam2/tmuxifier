@@ -58,11 +58,17 @@ export interface PaneSnapshot { ok: true; width: number; height: number; cursorX
 // "on its session's screen right now" (its window is the session's active window
 // and the pane is not hidden by a zoom), `focused` is the active pane of that
 // window, `attached` is whether a client is attached to the session.
-export interface AgentEntry {
+// Where a tmux pane is, and how tmux shows it: what an agent pane and a pane
+// that runs no agent have in common, and all a jump or a name needs.
+export interface PanePlace {
   session: string; windowId: string; windowIndex: number; windowName: string; paneIndex: number;
-  agent: AgentKind; state?: AgentState; cause?: AgentCause; ts?: number;
   visible: boolean; focused: boolean; attached: boolean;
 }
+export interface AgentEntry extends PanePlace {
+  agent: AgentKind; state?: AgentState; cause?: AgentCause; ts?: number;
+}
+// A pane that runs no agent: its place and its foreground command (box output).
+export interface PaneEntry extends PanePlace { cmd: string }
 export interface Sample {
   t: number; up: boolean; stopped?: boolean; tmux?: boolean; needsAuth?: boolean; keyChanged?: boolean;
   cpuPct?: number; memPct?: number; diskPct?: number;
@@ -70,6 +76,10 @@ export interface Sample {
   // ground truth only (healthHistory.js). The sidebar rows, pane chip, standby
   // board and agent switcher read this through agentState.ts.
   agents?: Record<string, AgentEntry>;
+  // Every other pane of the box, the ones that run no agent, keyed the same way
+  // and present exactly when `agents` is; only the newest sample of a series
+  // carries it. A pane is in one of the two maps, never both.
+  panes?: Record<string, PaneEntry>;
 }
 export type ServiceCheckKind = 'http' | 'tcp' | 'none' | 'pihole' | 'truenas' | 'unifi' | 'immich';
 export type ServiceSection = 'services' | 'infrastructure';

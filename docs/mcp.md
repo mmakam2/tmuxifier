@@ -83,7 +83,7 @@ Every tool returns compact text. Ids come from `list_boxes` / `list_jobs` / `lis
 
 | Tool | What it does |
 | --- | --- |
-| `list_boxes` | Fleet overview: reachability, cpu/mem/disk, tmux sessions, and the state of every agent pane (Claude Code, OpenCode, Codex, pi or Antigravity), each listed as `name[%N]=state` — `2:frontend.1[%12]=blocked(permission)`: the name as the sidebar row shows it, the pane id in brackets for `wait_for_agent`. Reads the server's cached status — no SSH. |
+| `list_boxes` | Fleet overview: reachability, cpu/mem/disk, tmux sessions, and the state of every agent pane (Claude Code, OpenCode, Codex, pi or Antigravity), each listed as `name[%N]=state` — `2:frontend.1[%12]=blocked(permission)`: the name as the sidebar row shows it (the `.1` is there when the window holds more than one pane, agent or not), the pane id in brackets for `wait_for_agent`. Reads the server's cached status — no SSH. |
 | `read_pane` | The visible text of a box's configured session — its active pane — plus scrollback (`lines`, default 200). The first line names the pane captured (`pane:%N`, when tmux reports which pane it read) and that pane's agent state. On an alternate-screen app like Claude Code only the visible screen is returned. |
 | `box_health` | Latest health sample and recent events for one box, with its agent panes listed as `list_boxes` lists them. |
 | `list_fleet_scripts` | Saved Fleet Command scripts with their bodies. |

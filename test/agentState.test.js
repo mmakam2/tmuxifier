@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, agentRows, worstOf, sessionAgents, windowAgents, visibleDone, eventPlace, agentNameParts, toggleAgentFilter, pruneAgentFilter, agentFilterMatches, agentFilterEmptyText } from '../src/web/agentState.ts';
+import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, latestPanes, agentRows, paneRows, paneRowTag, worstOf, sessionAgents, windowAgents, visibleDone, eventPlace, agentNameParts, toggleAgentFilter, pruneAgentFilter, agentFilterMatches, agentFilterEmptyText } from '../src/web/agentState.ts';
 
 const S = (agents) => [{ t: 1, up: true, agents }];
 const e = (over) => ({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 1, agent: 'claude', state: 'working', ts: 10, visible: true, focused: false, attached: true, ...over });
@@ -178,4 +178,54 @@ test('agentFilterEmptyText names every selected state', () => {
   expect(agentFilterEmptyText(['blocked'])).toBe('No boxes are waiting on you');
   expect(agentFilterEmptyText(['blocked', 'working'])).toBe('No boxes are waiting on you or working');
   expect(agentFilterEmptyText(['blocked', 'done', 'working'])).toBe('No boxes are waiting on you, done or working');
+});
+
+// --- paneRows: the sidebar's list, every pane of the box ---
+
+const plain = (over) => ({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 2, cmd: 'zsh', visible: true, focused: false, attached: true, ...over });
+
+test('latestPanes reads the newest sample only', () => {
+  expect(latestPanes(undefined)).toEqual({});
+  expect(latestPanes([{ t: 1, up: true }])).toEqual({});
+  expect(latestPanes([{ t: 1, up: true, panes: { '%1': plain({}) } }, { t: 2, up: true, panes: { '%2': plain({}) } }])).toEqual({ '%2': plain({}) });
+});
+
+test('paneRows lists a box that runs no agent: one row per pane, with its command', () => {
+  const rows = paneRows({}, { '%3': plain({ windowId: '@2', windowIndex: 1, windowName: 'logs', paneIndex: 0, cmd: 'tail', focused: true }), '%2': plain({ paneIndex: 0 }) });
+  expect(rows).toEqual([
+    { pane: '%3', session: 'main', windowId: '@2', name: '1:logs', cmd: 'tail', ts: 0, visible: true, focused: true },
+    { pane: '%2', session: 'main', windowId: '@1', name: '2:frontend', cmd: 'zsh', ts: 0, visible: true, focused: false },
+  ]);
+  expect(rows.map(paneRowTag)).toEqual(['tail', 'zsh']);
+});
+
+test('paneRows mixes agent and plain panes in tmux order, under one naming', () => {
+  const rows = paneRows(
+    { '%1': e({ state: 'blocked', cause: 'permission', ts: 9 }), '%4': e({ session: 'side', windowId: '@7', windowIndex: 0, windowName: 'claude', paneIndex: 0, state: undefined, ts: undefined }) },
+    { '%2': plain({}), '%0': plain({ windowId: '@0', windowIndex: 1, windowName: 'api', paneIndex: 0, cmd: 'vim' }) },
+  );
+  expect(rows.map((r) => [r.pane, r.name, r.suffix, r.state, paneRowTag(r)])).toEqual([
+    ['%0', 'main › 1:api', undefined, undefined, 'vim'],
+    ['%1', 'main › 2:frontend.1', '.1', 'blocked', 'claude'],
+    ['%2', 'main › 2:frontend.2', '.2', undefined, 'zsh'],
+    ['%4', 'side › 0:claude', undefined, undefined, 'claude'],   // an agent pane with no marker yet: listed, no state
+  ]);
+  expect(rows[1]).toMatchObject({ agent: 'claude', cause: 'permission', ts: 9 });
+  expect(Object.hasOwn(rows[1], 'cmd')).toBe(false);
+  expect(Object.hasOwn(rows[2], 'agent')).toBe(false);
+  // The stateful agent rows of the same maps are the same panes under the same names.
+  expect(agentRows({ '%1': e({ state: 'blocked' }) }, { '%2': plain({}) }).map((r) => [r.pane, r.name])).toEqual([['%1', '2:frontend.1']]);
+});
+
+test('paneRows reads own entries only and drops what is not a pane', () => {
+  expect(paneRows(undefined, undefined)).toEqual([]);
+  expect(paneRows({ '%1': null }, { '%2': null, '%3': 'zsh' })).toEqual([]);
+  // A pane id in both maps is the agent's; an empty command leaves no tag.
+  const both = paneRows({ '%1': e({}) }, { '%1': plain({ paneIndex: 1 }), '%5': plain({ windowId: '@5', windowIndex: 5, cmd: '' }) });
+  expect(both.map((r) => [r.pane, r.agent, paneRowTag(r)])).toEqual([['%1', 'claude', 'claude'], ['%5', undefined, '']]);
+});
+
+test('agentCards names a card against the panes beside it, like the sidebar row', () => {
+  const series = { b1: [{ t: 1, up: true, agents: { '%1': e({}) }, panes: { '%2': plain({}) } }] };
+  expect(agentCards([{ id: 'b1', label: 'web01' }], series).working.map((c) => [c.name, c.suffix])).toEqual([['2:frontend.1', '.1']]);
 });

@@ -183,7 +183,8 @@ On a box with a pre-existing Claude install, ticking the checkbox simply adds wh
 missing. Unchecked means setup installs and refreshes nothing Claude-related — no CLI install, no
 statusline, no agent-state hook refresh, no messaging hooks, skill or rules, no voice link (the
 messaging step may still run for a ticked **OpenCode**, but then writes only OpenCode's half and
-the shared `tmx`). So if a running claude has no agent row or chip:
+the shared `tmx`). So if a running claude's sidebar row shows `claude` where its state chip should be, and its
+pane has no chip:
 open the box's Edit dialog, tick **Claude Code**, save, and once the setup job reports done, restart
 claude in that pane (Claude Code reads its hooks at startup).
 

@@ -71,25 +71,34 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   refusing it). `main.ts` `liveRefresh` fetches just the nudged boxes (`api.statusOf`,
   `api.healthSeriesOf`) and waits for fleet-wide reads already in flight (`fleetReads`); a
   reconnect polls everything. `pollEvents` is single-flight.
-- **Agent state** — `agentState.ts` (pure, over the per-pane `agents` map: `AGENT_PRECEDENCE`,
-  `latestAgents`, `agentRows` (the naming rule, pinned equal to the MCP server's copy by
-  `test/agentNaming.test.js` and mirrored by the Android app: `<window index>:<window name>`, `.<pane index>` only when the window holds
-  more than one agent entry, `<session> › ` only when the box's agents span sessions; ordered by
+- **Agent state** — `agentState.ts` (pure, over the per-pane `agents` map and the `panes` map of
+  the panes that run no agent: `AGENT_PRECEDENCE`,
+  `latestAgents`, `latestPanes`, `agentRows` (the naming rule, pinned equal to the MCP server's copy by
+  `test/agentNaming.test.js`: `<window index>:<window name>`, `.<pane index>` only when the window holds
+  more than one pane, `<session> › ` only when the box's panes span sessions, every pane counted,
+  agent or not, with a state or not; ordered by
   session, window, pane; a row's `suffix` is its `.<pane index>`, which `dom.ts` `paintAgentName`
-  renders in its own span so the window name is what an ellipsis cuts), `worstOf` (display summaries only), `sessionAgents`, `windowAgents`,
+  renders in its own span so the window name is what an ellipsis cuts; the Android app's copy and
+  the server's event place still count agent entries only, so they can leave out a `.<pane index>`
+  or a session the browser shows), `paneRows` (the sidebar's list: every pane under the same
+  names, an agent pane with its state when it has one, any other with its `cmd`; `paneRowTag` is
+  what a stateless row shows in the chip's place), `worstOf` (display summaries only), `sessionAgents`, `windowAgents`,
   `visibleDone`, `eventPlace`, `agentChipText`, `agentCounts` (panes), `agentCards`, `fmtAge`, and the strip filter's
   `toggleAgentFilter`, `pruneAgentFilter`, `agentFilterMatches`, `agentFilterEmptyText`;
-  every agent surface folds through it). `agentJump.ts` (pure half of a jump to an agent pane:
-  `jumpTargetOf` takes `{ session, windowId, focused }` from the pane's own entry, never from a
+  every agent surface folds through it). `agentJump.ts` (pure half of a jump to a pane:
+  `panePlaces` is every pane of a box by id, agent or not; `jumpTargetOf` takes
+  `{ session, windowId, focused }` from the pane's own entry, never from a
   row's text; `needsSelect` (only an already-focused pane skips the select); `sidebarAgents`/
-  `sidebarSeries` keep only the Host Shell's `local` session, the basis of the sidebar, the
-  standby board and their jumps; `createSeenHold` holds a box's
+  `sidebarSeries` keep only the Host Shell's `local` session, in `agents` and in `panes`, the basis of the sidebar, the
+  standby board and their jumps; `createSeenHold`, fed `panePlaces`, holds a box's
   acknowledgements from before the dock until a series fetched after the select shows the pane
   visible, `HOLD_MAX_MS` at most; a pane-header pick of a window in another session holds the same
   way with a window cover (`beginWindow`: nothing of that session outside the window visible), and
   a refused pick cancels at once; a later jump of a box supersedes its earlier ones: once every
-  select settled, the latest begun jump's cover releases them all). In `main.ts` a box's agents are `li.box-agents` child rows
-  (one `button.box-agent` per row, repainted in place, `textContent` only) after its `li.box`, the
+  select settled, the latest begun jump's cover releases them all). In `main.ts` a box's panes are `li.box-agents` child rows
+  (one `button.box-agent` per row of `paneRows`, repainted in place, `textContent` only; a
+  stateful agent pane carries `data-state` and its chip, every other pane is `.box-agent-plain`
+  with a `.box-agent-cmd` tag) after its `li.box`, the
   Host Shell's in `ul.local-agents`; a row or board card calls `jumpToAgent` → `jumpToTarget`
   (seen hold, dock on the session, `POST …/window` with `paneId`, then `pollStatusAfter`, a poll
   whose series fetch starts after the settle; a pane already focused only docks), and

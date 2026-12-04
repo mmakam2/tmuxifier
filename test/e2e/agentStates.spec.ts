@@ -1008,3 +1008,89 @@ test('an engaged strip filter reads inverted, and the search ✕ clears it too',
     try { onBox(`tmux respawn-pane -k -t '=${session}:' "$(tmux show-options -gv default-shell)" -l`); } catch { /* no session */ }
   }
 });
+
+// The sidebar lists every pane of a box, not only its agent panes: a box that
+// runs no agent still shows its windows, each row with the command its pane
+// runs where an agent row has its state chip, and a click jumps to the pane
+// exactly as an agent row's does. The command is made up (`exec -a tailer`) so
+// the row can only have come from this fixture's pane listing.
+test('sidebar: a box that runs no agent lists its panes with their command, and a row click jumps to the pane', async ({ page }) => {
+  test.setTimeout(180000);
+  const windowPosts: Record<string, unknown>[] = [];
+  const seenPosts: unknown[] = [];
+  page.on('request', (r: Request) => {
+    if (r.method() !== 'POST') return;
+    if (/\/agent-seen$/.test(r.url())) seenPosts.push(r.postDataJSON());
+    if (/\/api\/boxes\/[^/]+\/window$/.test(r.url())) windowPosts.push(r.postDataJSON());
+  });
+  try {
+    resetAgentPanes(null, session); // one plain login shell, in front
+    const [windowId, windowIndex, logsPane] = onBox(
+      `tmux new-window -d -P -F '#{window_id} #{window_index} #{pane_id}' -t '=${session}:' -n logs bash -c 'echo PLAIN_WINDOW_LOGS; exec -a tailer sleep 600'`,
+    ).trim().split(' ');
+    const shellPane = onBox(`tmux list-panes -s -t '=${session}' -F '#{pane_id}'`).trim().split('\n').find((p) => p !== logsPane)!;
+    expect(shellPane).toMatch(/^%\d+$/);
+
+    await login(page);
+    const row = page.locator('.box', { has: page.locator('.name', { hasText: /^localhost$/ }) }).first();
+    const boxId = (await row.getAttribute('data-id'))!;
+    const group = page.locator(`li.box-agents[data-agents-for="${boxId}"]`);
+    const logs = group.locator(`button.box-agent[data-pane="${logsPane}"]`);
+    const shell = group.locator(`button.box-agent[data-pane="${shellPane}"]`);
+
+    // ── 1. Both panes are rows directly under the box, with no agent on it.
+    // The exec lands a moment after the window opens, so the command is waited for.
+    await reloadUntil(page, async () => { await expect(logs.locator('.box-agent-cmd')).toHaveText('tailer', { timeout: 5000 }); });
+    await expect(shell).toBeVisible();
+    expect(await row.evaluate((li) => {
+      const next = li.nextElementSibling as HTMLElement | null;
+      return next?.classList.contains('box-agents') ? next.dataset.agentsFor : null;
+    })).toBe(boxId);
+    // Named as an agent row is: by window, the session in front only when the
+    // fixture's tmux server holds another session.
+    await expect(logs.locator('.box-agent-name')).toHaveText(new RegExp(`(^|› )${windowIndex}:logs$`));
+    // Tmux order: the shell's window comes first.
+    const order = await group.locator('button.box-agent').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.pane));
+    expect(order.indexOf(shellPane)).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf(shellPane)).toBeLessThan(order.indexOf(logsPane));
+
+    // ── 2. Neither is an agent row: no state, no chip, and nothing counted.
+    for (const r of [logs, shell]) {
+      await expect(r).toHaveClass(/\bbox-agent-plain\b/);
+      expect(await r.getAttribute('data-state')).toBeNull();
+      await expect(r.locator('.badge')).toHaveCount(0);
+    }
+    await expect(group.locator('button.box-agent[data-state]')).toHaveCount(0);
+    await expect(logs).toHaveAttribute('title', new RegExp(`^tailer in .*${windowIndex}:logs$`));
+    await expect(row.locator('.box-badges [class*="badge-agent-"]')).toHaveCount(0);
+    // The row is really drawn, in its quiet voice: a box for the name and one for the command.
+    const box = await logs.locator('.box-agent-cmd').boundingBox();
+    expect(box && box.width > 0 && box.height > 0).toBe(true);
+
+    // ── 3. A click docks the box on the session and selects that window and
+    // pane on the box: the terminal shows the pane the row named.
+    await page.bringToFront();
+    await logs.click();
+    await expect.poll(() => windowPosts.length, { timeout: 10000 }).toBe(1);
+    expect(windowPosts[0]).toEqual({ session, windowId, paneId: logsPane });
+    const pane = page.locator('.stage-pane').first();
+    await expect(pane.locator('.xterm-rows')).toContainText('PLAIN_WINDOW_LOGS', { timeout: 15000 });
+    // The row is still there after the jump's refresh, and no pane was acknowledged:
+    // a pane that runs no agent has nothing to acknowledge.
+    await expect(logs.locator('.box-agent-cmd')).toHaveText('tailer');
+    expect(seenPosts).toEqual([]);
+
+    // ── 4. A second click on the pane now in front selects nothing again.
+    await expect.poll(async () => (await page.evaluate(async (id) => {
+      const r = await fetch(`/api/health/series?box=${encodeURIComponent(id)}`);
+      const s = (await r.json())[id];
+      return s[s.length - 1].panes;
+    }, boxId))?.[logsPane]?.focused, { timeout: 45000, intervals: [1000] }).toBe(true);
+    await reloadUntil(page, async () => { await expect(logs).toBeVisible({ timeout: 5000 }); });
+    await logs.click();
+    await expect(page.locator('.stage-pane').first().locator('.xterm-rows')).toContainText('PLAIN_WINDOW_LOGS', { timeout: 15000 });
+    expect(windowPosts).toHaveLength(1);
+  } finally {
+    resetAgentPanes(null, session);
+  }
+});

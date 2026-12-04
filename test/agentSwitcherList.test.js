@@ -182,3 +182,20 @@ test('row keys name the box and the pane and cannot collide across boxes', () =>
   expect(rowKey('b1', '%3')).toBe('b1\n%3');
   expect(rowKey('a', '%1')).not.toBe(rowKey('b', '%1'));
 });
+
+// --- panes that run no agent: counted for a name, never a row ---
+
+test('a shell pane beside an agent is no row, but names the agent as the sidebar does', () => {
+  const shell = (session, over = {}) => ({ session, windowId: '@2', windowIndex: 2, windowName: 'frontend', paneIndex: 2, cmd: 'zsh', visible: true, focused: false, attached: true, ...over });
+  const agent = e('main', 'working', 1, { windowId: '@2', windowIndex: 2, windowName: 'frontend', paneIndex: 1 });
+  const series = { b1: [{ t: 1, up: true, agents: { '%3': agent }, panes: { '%4': shell('main') } }] };
+  const rows = switcherRows(input(series));
+  expect(rows.map((r) => [r.pane, r.name, r.suffix])).toEqual([['%3', '2:frontend.1', '.1']]);
+  // A refresh of frozen rows counts them too, and follows a shell that left.
+  expect(liveRows(rows, series).map((r) => r.name)).toEqual(['2:frontend.1']);
+  expect(liveRows(rows, { b1: [{ t: 2, up: true, agents: { '%3': agent }, panes: {} }] }).map((r) => [r.name, r.suffix])).toEqual([['2:frontend', undefined]]);
+  // Host Shell: a shell of another host session is not this session's neighbour.
+  const local = e(LOCAL_SESSION, 'done', 1, { windowId: '@2', windowIndex: 0, windowName: 'zsh' });
+  const host = { [LOCAL_BOX]: [{ t: 1, up: true, agents: { '%1': local }, panes: { '%9': shell('other', { windowId: '@8' }) } }] };
+  expect(switcherRows(input(host)).map((r) => r.name)).toEqual(['0:zsh']);
+});

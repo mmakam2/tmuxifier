@@ -9,14 +9,17 @@
 // Naming rule (one definition per runtime, pinned equal by test/agentNaming.test.js
 // and the MCP server's copy): a row is named for its window,
 // `<windowIndex>:<windowName>` (`window` when the name is empty); `.<paneIndex>` is
-// appended only when the box has more than one agent ENTRY, with or without a
-// state, in that session and window; `<session> › ` is prefixed only when the
-// box's agent entries, with or without a state, span more than one session.
-// Rows are ordered by session (plain string compare), window index, pane index.
-// Counting stateless entries keeps a name from changing when a neighbouring
-// pane's marker appears or goes. An event's place is `<session> › <window>`,
+// appended only when the box has more than one PANE in that session and window;
+// `<session> › ` is prefixed only when the box's panes span more than one
+// session. Every pane counts: an agent entry with or without a state, and a pane
+// that runs no agent (`sample.panes`), since the sidebar lists those too and a
+// pane has one name on every surface. Rows are ordered by session (plain string
+// compare), window index, pane index. Counting them all keeps a name from
+// changing when a neighbouring pane's marker appears or goes, or when a pane
+// starts or stops running an agent. A sample with no `panes` (an older server)
+// counts its agent entries alone. An event's place is `<session> › <window>`,
 // plus `.<paneIndex>` when the server sent one.
-import type { AgentState, AgentCause, AgentEntry, AgentKind, Sample } from './api';
+import type { AgentState, AgentCause, AgentEntry, AgentKind, PaneEntry, Sample } from './api';
 
 // The single precedence list, worst (most attention-demanding) first. A box
 // with one blocked and one working session reads blocked.
@@ -29,6 +32,12 @@ const rank = (s: AgentState): number => AGENT_PRECEDENCE.indexOf(s);
 export function latestAgents(samples: Sample[] | undefined): Record<string, AgentEntry> {
   const last = samples && samples.length ? samples[samples.length - 1] : undefined;
   return last?.agents ?? {};
+}
+
+// The panes of the newest sample that run no agent (`sample.panes`).
+export function latestPanes(samples: Sample[] | undefined): Record<string, PaneEntry> {
+  const last = samples && samples.length ? samples[samples.length - 1] : undefined;
+  return last?.panes ?? {};
 }
 
 export function agentChipText(state: AgentState, cause?: AgentCause): string {
@@ -83,7 +92,7 @@ export function agentCards(boxes: { id: string; label: string }[], series: Recor
   for (const [boxId, samples] of Object.entries(series)) {
     const label = boxId === LOCAL_SERIES_KEY ? 'Host Shell' : labels.get(boxId);
     if (label === undefined) continue;
-    for (const r of agentRows(latestAgents(samples))) {
+    for (const r of agentRows(latestAgents(samples), latestPanes(samples))) {
       const card: AgentCard = { boxId, label, pane: r.pane, session: r.session, windowId: r.windowId, name: r.name, state: r.state, ts: r.ts };
       if (r.suffix) card.suffix = r.suffix;
       if (r.cause) card.cause = r.cause;
@@ -104,36 +113,81 @@ export interface AgentRow {
   visible: boolean; focused: boolean;
 }
 
+// One row of a box's PANE list (the sidebar): every pane, named by the same
+// rule. An agent pane carries `agent`, and `state`/`cause` when it has a marker;
+// a pane that runs no agent carries `cmd`, its foreground command, instead.
+export interface PaneRow {
+  pane: string; session: string; windowId: string; name: string; suffix?: string;
+  state?: AgentState; cause?: AgentCause; agent?: AgentKind; cmd?: string; ts: number;
+  visible: boolean; focused: boolean;
+}
+
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-// The box's agent rows: named, ordered, stateful only. The naming counts every
-// entry (a pane that has no marker yet still shares its window and its session),
-// the rows are only the ones that have a state. null and non-object entries drop.
-export function agentRows(agents: Record<string, AgentEntry> | undefined): AgentRow[] {
-  const entries: [string, AgentEntry][] = [];
+// Every pane of the box, named and ordered: the one place the rule runs. Both
+// maps are keyed by box output, so they are read own-property only; null and
+// non-object entries drop, and a pane id in both maps is the agent's.
+function namedPanes(agents: Record<string, AgentEntry> | undefined, panes: Record<string, PaneEntry> | undefined): PaneRow[] {
+  const entries: { pane: string; e: AgentEntry | PaneEntry; agent: boolean }[] = [];
   const perWindow = new Map<string, Map<string, number>>();
-  for (const [pane, e] of Object.entries(agents ?? {})) {
-    if (!e || typeof e !== 'object') continue;
-    entries.push([pane, e]);
+  const taken = new Set<string>();
+  const add = (pane: string, e: AgentEntry | PaneEntry | null | undefined, agent: boolean) => {
+    if (!e || typeof e !== 'object' || taken.has(pane)) return;
+    taken.add(pane);
+    entries.push({ pane, e, agent });
     const windows = perWindow.get(e.session) ?? new Map<string, number>();
     windows.set(e.windowId, (windows.get(e.windowId) ?? 0) + 1);
     perWindow.set(e.session, windows);
-  }
+  };
+  for (const [pane, e] of Object.entries(agents ?? {})) add(pane, e, true);
+  for (const [pane, e] of Object.entries(panes ?? {})) add(pane, e, false);
   const acrossSessions = perWindow.size > 1;
-  const rows: { row: AgentRow; windowIndex: number; paneIndex: number }[] = [];
-  for (const [pane, e] of entries) {
-    if (!e.state) continue;
+  entries.sort((a, b) => cmp(a.e.session, b.e.session) || a.e.windowIndex - b.e.windowIndex || a.e.paneIndex - b.e.paneIndex);
+  return entries.map(({ pane, e, agent }) => {
     let name = `${e.windowIndex}:${e.windowName || 'window'}`;
     const suffix = (perWindow.get(e.session)?.get(e.windowId) ?? 0) > 1 ? `.${e.paneIndex}` : '';
     name += suffix;
     if (acrossSessions) name = `${e.session} › ${name}`;
-    const row: AgentRow = { pane, session: e.session, windowId: e.windowId, name, state: e.state, agent: e.agent, ts: e.ts ?? 0, visible: e.visible, focused: e.focused };
+    const row: PaneRow = { pane, session: e.session, windowId: e.windowId, name, ts: 0, visible: e.visible, focused: e.focused };
     if (suffix) row.suffix = suffix;
-    if (e.cause) row.cause = e.cause;
-    rows.push({ row, windowIndex: e.windowIndex, paneIndex: e.paneIndex });
+    if (agent) {
+      const a = e as AgentEntry;
+      row.agent = a.agent;
+      row.ts = a.ts ?? 0;
+      if (a.state) row.state = a.state;
+      if (a.cause) row.cause = a.cause;
+    } else {
+      const cmd = (e as PaneEntry).cmd;
+      if (typeof cmd === 'string' && cmd) row.cmd = cmd;
+    }
+    return row;
+  });
+}
+
+// The box's pane rows: every pane, agent or not, with or without a state.
+export function paneRows(agents: Record<string, AgentEntry> | undefined, panes: Record<string, PaneEntry> | undefined): PaneRow[] {
+  return namedPanes(agents, panes);
+}
+
+// What a pane row shows where a stateful agent row shows its chip: the agent
+// kind of an agent pane that has no marker yet, else the pane's command.
+export function paneRowTag(r: PaneRow): string {
+  return r.agent ?? r.cmd ?? '';
+}
+
+// The box's agent rows: named, ordered, stateful only. The naming counts every
+// pane (`panes` too: a shell beside the agent shares its window), the rows are
+// only the agent entries that have a state.
+export function agentRows(agents: Record<string, AgentEntry> | undefined, panes?: Record<string, PaneEntry>): AgentRow[] {
+  const rows: AgentRow[] = [];
+  for (const r of namedPanes(agents, panes)) {
+    if (!r.agent || !r.state) continue;
+    const row: AgentRow = { pane: r.pane, session: r.session, windowId: r.windowId, name: r.name, state: r.state, agent: r.agent, ts: r.ts, visible: r.visible, focused: r.focused };
+    if (r.suffix) row.suffix = r.suffix;
+    if (r.cause) row.cause = r.cause;
+    rows.push(row);
   }
-  rows.sort((a, b) => cmp(a.row.session, b.row.session) || a.windowIndex - b.windowIndex || a.paneIndex - b.paneIndex);
-  return rows.map((r) => r.row);
+  return rows;
 }
 
 // The worst state among `entries` (precedence above), the cause that goes with

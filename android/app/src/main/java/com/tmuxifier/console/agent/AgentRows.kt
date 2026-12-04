@@ -17,6 +17,11 @@ package com.tmuxifier.console.agent
 // or goes. Rows are ordered by session (plain `String.compareTo`, no lowercasing),
 // then window index, then pane index, never by state.
 //
+// The browser now counts the panes that run no agent as well (`panes` on the
+// newest sample, which this app does not read): beside such a pane the browser's
+// name carries a `.<paneIndex>` or a session this one leaves out. The cases
+// without `panes` in NAMING_CASES are the ones the two still share.
+//
 // Only the newest sample counts, and an entry that does not fit is dropped, never
 // repaired: the server validates again, and today's released server keys `agents`
 // by SESSION name with entries that carry no window or pane index, which this

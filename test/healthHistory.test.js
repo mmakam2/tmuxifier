@@ -229,6 +229,38 @@ test('builds one entry per agent pane', () => {
   expect(Object.getPrototypeOf(s.agents)).toBe(null);
 });
 
+test('lists every pane that runs no agent under panes, with its command and place', () => {
+  const s = sampleOf(status(), 1);
+  // An agent pane is in `agents`, every other placed pane here: never both.
+  expect(Object.keys(s.panes)).toEqual(['%3']);
+  expect(s.panes['%3']).toEqual({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 3,
+    cmd: 'zsh', visible: true, focused: false, attached: true });
+  expect(Object.getPrototypeOf(s.panes)).toBe(null);
+  // A box that runs no agent at all still lists its panes.
+  const shells = status({ paneMarks: undefined });
+  shells.panes = shells.panes.map((p) => ({ ...p, cmd: 'zsh' }));
+  const plain = sampleOf(shells, 1);
+  expect(plain.agents).toEqual({});
+  expect(Object.keys(plain.panes)).toEqual(['%0', '%1', '%2', '%3']);
+  expect(plain.panes['%1']).toMatchObject({ visible: true, focused: true });
+  expect(plain.panes['%0']).toMatchObject({ windowName: 'api', visible: false, focused: false });
+});
+
+test('panes follows the agents key: absent when the pane listing is, empty on an empty box', () => {
+  const st = status(); delete st.panes;
+  expect('panes' in sampleOf(st, 1)).toBe(false);
+  expect(sampleOf({ reachable: true, tmux: true, sessions: [], panes: [] }, 1).panes).toEqual({});
+  expect('panes' in sampleOf({ reachable: true, tmux: true, sessions: [] }, 1)).toBe(false);
+  expect('panes' in sampleOf({ reachable: false }, 1)).toBe(false);
+});
+
+test('a pane whose window row is missing is in neither map', () => {
+  const st = status(); st.sessions[0].windowList = st.sessions[0].windowList.slice(0, 1);
+  const s = sampleOf(st, 1);
+  expect(Object.keys(s.agents)).toEqual(['%0']);
+  expect(s.panes).toEqual({});
+});
+
 test('hides a pane behind a zoomed neighbour', () => {
   const z = status();
   z.panes = z.panes.map((p) => (p.windowId === '@1' ? { ...p, zoomed: true } : p));
@@ -1012,6 +1044,42 @@ test('onChange names a box whenever its agent map changes, from the sweep or the
   off();
   h.recordAgents(RT_BOX, one(mark('ready', 'stop', 103)));
   expect(changed).toEqual(['b1']);
+});
+
+test('onChange names a box when a pane that runs no agent appears, changes its command or goes', () => {
+  const { h } = rtHistory();
+  const changed = [];
+  h.onChange((id) => changed.push(id));
+  const shell = (cmd) => paneStatus([{ mark: mark('working', 'prompt', 100) }, { pane: '%2', cmd }]);
+  h.record({ b1: one(mark('working', 'prompt', 100)) }, [RT_BOX]);
+  changed.length = 0;
+  h.record({ b1: shell('zsh') }, [RT_BOX]);
+  expect(changed).toEqual(['b1']);                       // a shell split appeared
+  h.record({ b1: shell('zsh') }, [RT_BOX]);
+  expect(changed).toEqual(['b1']);                       // nothing moved
+  h.recordAgents(RT_BOX, shell('vim'));
+  expect(changed).toEqual(['b1', 'b1']);                 // the light probe sees the command too
+  expect(h.getSeries('b1').at(-1).panes['%2'].cmd).toBe('vim');
+  h.recordAgents(RT_BOX, one(mark('working', 'prompt', 100)));
+  expect(changed).toEqual(['b1', 'b1', 'b1']);
+  expect(h.getSeries('b1').at(-1).panes).toEqual({});
+  expect(h.getEvents().events).toEqual([]);              // a plain pane raises no event
+});
+
+test('only the newest sample of a series carries panes', () => {
+  const { h, tick } = rtHistory();
+  const shell = paneStatus([{ mark: mark('working', 'prompt', 100) }, { pane: '%2', cmd: 'zsh' }]);
+  for (let i = 0; i < 3; i++) { h.record({ b1: shell }, [RT_BOX]); tick(1000); }
+  const ring = h.getSeries('b1');
+  expect(ring.map((s) => 'panes' in s)).toEqual([false, false, true]);
+  // The agents of an older sample stay: only the pane listing is dropped.
+  expect(ring.map((s) => Object.keys(s.agents))).toEqual([['%1'], ['%1'], ['%1']]);
+  // A light probe rewrites the newest sample, panes included, and adds none.
+  h.recordAgents(RT_BOX, shell);
+  expect(h.getSeries('b1').map((s) => 'panes' in s)).toEqual([false, false, true]);
+  // A pass with no readable pane listing leaves the newest without the key.
+  h.record({ b1: { reachable: true, tmux: true, sessions: shell.sessions } }, [RT_BOX]);
+  expect(h.getSeries('b1').map((s) => 'panes' in s)).toEqual([false, false, false, false]);
 });
 
 test('a throwing onChange listener never breaks a record', () => {

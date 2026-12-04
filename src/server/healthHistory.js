@@ -168,13 +168,33 @@ export function sampleOf(status, at, opts = {}) {
   // so nothing to acknowledge). The watermark is compared against the marker's
   // own ts and never against a clock, so time passing can never re-arm `done`;
   // only a new marker (a later ts) can.
+  //
+  // `sample.panes` is every OTHER placed pane, the ones that run no agent,
+  // keyed the same way and present exactly when `agents` is: a placed pane is
+  // in one of the two maps, never both. An entry is the pane's place, the same
+  // flags, and `cmd`, the foreground command the listing reported (already
+  // cleaned and capped by parseTmuxPanes). It is what lets a client list a box
+  // that runs no agent, and name an agent row against every pane beside it.
+  // Nothing on the server reads it: no edge, no event and no watermark comes
+  // from a pane that runs no agent. Only the NEWEST sample of a series keeps
+  // it (record() drops it from the sample it pushes past): the series is
+  // served whole, and a pane listing has no history worth its bytes.
   const { seenOf } = opts;
   if (Array.isArray(s.sessions) && Array.isArray(s.panes)) {
     // Null-prototype, like every map keyed by box output.
     const agents = Object.create(null);
+    const panes = Object.create(null);
     for (const [pane, p] of placePanes(s)) {
       const kind = agentKindOf(p.row.cmd);
-      if (kind === null) continue;
+      if (kind === null) {
+        panes[pane] = {
+          session: p.row.session,
+          windowId: p.row.windowId, windowIndex: p.win.index, windowName: p.win.name, paneIndex: p.row.index,
+          cmd: typeof p.row.cmd === 'string' ? p.row.cmd : '',
+          visible: p.visible, focused: p.focused, attached: p.attached,
+        };
+        continue;
+      }
       const entry = {
         session: p.row.session,
         windowId: p.row.windowId, windowIndex: p.win.index, windowName: p.win.name, paneIndex: p.row.index,
@@ -192,6 +212,7 @@ export function sampleOf(status, at, opts = {}) {
       agents[pane] = entry;
     }
     sample.agents = agents;
+    sample.panes = panes;
   }
   return sample;
 }
@@ -199,7 +220,7 @@ export function sampleOf(status, at, opts = {}) {
 // The fields of a sample that describe agents and tmux, i.e. everything the
 // light probe behind recordAgents can refresh. All else (reachability, metrics,
 // time) belongs to the sweep.
-const AGENT_SAMPLE_KEYS = ['tmux', 'agents'];
+const AGENT_SAMPLE_KEYS = ['tmux', 'agents', 'panes'];
 
 export function initThresholdState() {
   // cpuSeeded: cpu% is delta-derived on cgroup hosts, so the sample right after
@@ -431,10 +452,12 @@ export function createHealthHistory({
   // "This box's agents look different now": fired from record() and
   // recordAgents() whenever a box's agent map changed, whether or not the
   // change raised an event (-> working, an attach, a first appearance raise
-  // none). The /live nudge (liveHub.js) subscribes so an open tab refetches
+  // none), and whenever its other panes did (`sample.panes`: one opened,
+  // closed, moved or runs another command), since the sidebar lists those
+  // too. The /live nudge (liveHub.js) subscribes so an open tab refetches
   // that box. A listener error must never break a record.
   const changeListeners = new Set();
-  const agentsKey = (sample) => (sample && sample.agents ? JSON.stringify(sample.agents) : '');
+  const agentsKey = (sample) => (sample && sample.agents ? JSON.stringify([sample.agents, sample.panes]) : '');
   function changed(boxId) {
     for (const fn of changeListeners) { try { fn(boxId); } catch { /* ignore */ } }
   }
@@ -523,6 +546,14 @@ export function createHealthHistory({
         if (!status) continue;
         const sample = sampleOf(status, at, { seenOf: seenOf(box.id) });
         const ring = series.get(box.id) || [];
+        // Only the newest sample lists the panes that run no agent (sampleOf).
+        // The one being pushed past is copied, not edited: `lastSample` still
+        // holds it for the comparisons below.
+        const top = ring.length ? ring[ring.length - 1] : undefined;
+        if (top && top.panes) {
+          const { panes: _dropped, ...rest } = top;
+          ring[ring.length - 1] = rest;
+        }
         ring.push(sample);
         while (ring.length > maxSamples) ring.shift();
         series.set(box.id, ring);

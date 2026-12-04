@@ -235,8 +235,8 @@ ticking **OpenCode** installs an agent-state plugin, and every setup installs an
 reporter that covers **Codex**, **pi** and **Antigravity**. A resident watch stream on each
 box's existing SSH connection carries a change to the browser in about a second.
 
-Those states drive the sidebar's agent rows (listed under each box; a click takes you to that
-pane), the **agents board** on the standby dashboard, the agent switcher, the health event
+Those states drive the sidebar's pane rows (every tmux pane of a box is listed under it, an
+agent's with its state; a click takes you to that pane), the **agents board** on the standby dashboard, the agent switcher, the health event
 timeline, and notifications — in the browser and, through the Android app, as phone push. A
 **done** clears only when you actually look at it from a visible, focused tab, and only for the
 agents in the window in front; an agent on screen never notifies, while one in a background

@@ -58,27 +58,34 @@ export function agentOf(sample, where) {
 // comment), written again here because src/mcp must not import src/web, and
 // pinned equal to it by test/agentNaming.test.js. A name is the window,
 // `<windowIndex>:<windowName>` (`window` when it is empty); `.<paneIndex>` is
-// added only when the box has more than one agent ENTRY, stateless ones counted,
-// in that session and window; `<session> › ` is prefixed only when the entries
-// span more than one session. Ordered by session (plain string compare, not a
-// locale one), window index, pane index.
+// added only when the box has more than one PANE in that session and window;
+// `<session> › ` is prefixed only when the box's panes span more than one
+// session. Every pane counts: an agent entry with or without a state, and a
+// pane that runs no agent (`panes`, the sample's map of those; a server that
+// sends none leaves the agent entries counted alone). Ordered by session
+// (plain string compare, not a locale one), window index, pane index.
 //
-// Every entry is listed, with or without a state; callers filter. Session and
-// window names are written by the box, so they are cleaned (`untrustedText`) as
-// they join a name; the ordering and the counting use the raw values.
+// Every AGENT entry is listed, with or without a state; callers filter. A pane
+// of `panes` is counted and never listed. Session and window names are written
+// by the box, so they are cleaned (`untrustedText`) as they join a name; the
+// ordering and the counting use the raw values.
 const WINDOW_NAME_MAX = 64;
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-export function agentNames(agents) {
+export function agentNames(agents, panes) {
   const entries = [];
-  const perWindow = new Map(); // session -> windowId -> entries in that window
-  for (const [pane, e] of Object.entries(agents ?? {})) {
-    if (!e || typeof e !== 'object') continue;
-    entries.push([pane, e]);
+  const perWindow = new Map(); // session -> windowId -> panes in that window
+  const taken = new Set();
+  const count = (pane, e) => {
+    if (!e || typeof e !== 'object' || taken.has(pane)) return false;
+    taken.add(pane);
     const windows = perWindow.get(e.session) ?? new Map();
     windows.set(e.windowId, (windows.get(e.windowId) ?? 0) + 1);
     perWindow.set(e.session, windows);
-  }
+    return true;
+  };
+  for (const [pane, e] of Object.entries(agents ?? {})) if (count(pane, e)) entries.push([pane, e]);
+  for (const [pane, e] of Object.entries(panes && typeof panes === 'object' ? panes : {})) count(pane, e);
   const acrossSessions = perWindow.size > 1;
   entries.sort(([, a], [, b]) => cmp(a.session, b.session) || a.windowIndex - b.windowIndex || a.paneIndex - b.paneIndex);
   return entries.map(([pane, e]) => {
@@ -101,7 +108,7 @@ const PANE_ID = /^%\d{1,9}$/;
 // brackets so a caller can hand it to wait_for_agent, the cause only for a
 // blocked pane. Empty when no pane has a state (or the server sent no `agents`).
 export function agentsSeg(sample) {
-  const items = agentNames(sample?.agents)
+  const items = agentNames(sample?.agents, sample?.panes)
     .filter((a) => a.state)
     .map((a) => `${a.name}${PANE_ID.test(a.pane) ? `[${a.pane}]` : ''}=${a.state}${a.state === 'blocked' && a.cause ? `(${a.cause})` : ''}`);
   return items.length ? `agents: ${items.join(' ')}` : '';

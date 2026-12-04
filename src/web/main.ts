@@ -1,7 +1,7 @@
 import { decideLogin, SIGNED_OUT_KEY, type LoginReason } from './loginRoute';
 import { api, onUnauthorized, type AddBoxSpec, type AuthInfo, type AgentState, type Box, type Status, type Sample, type HealthEvent, type PushResult, type SetupJob, type SetupSummary } from './api';
-import { AGENT_LABEL, AGENT_PRECEDENCE, agentChipText, agentCounts, agentFilterEmptyText, agentFilterMatches, agentRows, latestAgents, pruneAgentFilter, toggleAgentFilter, visibleDone, type AgentRow } from './agentState';
-import { createSeenHold, jumpTargetOf, needsSelect, sidebarAgents, sidebarSeries, type JumpTarget } from './agentJump';
+import { AGENT_LABEL, AGENT_PRECEDENCE, agentChipText, agentCounts, agentFilterEmptyText, agentFilterMatches, latestAgents, latestPanes, paneRows, paneRowTag, pruneAgentFilter, toggleAgentFilter, visibleDone, type PaneRow } from './agentState';
+import { createSeenHold, jumpTargetOf, needsSelect, panePlaces, sidebarAgents, sidebarSeries, type JumpTarget } from './agentJump';
 import { openTerminal, openProvisionTerminal, setTerminalFont, setTerminalUploads } from './terminal';
 import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal } from './setupStatus';
 import { dotClassFor, dotTitleFor, metaSegmentsFor, metaSeparator } from './statusDot';
@@ -199,37 +199,59 @@ function repaintSparklines() {
   });
 }
 
-// One child row per agent pane under its box (spec 2026-11-26 §7.1, layout B):
-// `li.box-agents[data-agents-for=<box>]` sits directly after the box's `li.box`
-// and holds a `button.box-agent[data-pane][data-state]` per row of agentRows(),
-// named and ordered there. No stateful pane, no element. Rows render at build
-// time (createBoxRow's caller, paint) from latestSeries, and health data
-// arrives on its own cadence between row rebuilds, so pollHealth repaints in
-// place here, the repaintSparklines twin. A poll that changed nothing builds
-// nothing (the list's key is compared first), and a changed list reuses the
-// button of every pane it still holds, so hover and keyboard focus survive.
-// Window and session names are box output: textContent only.
+// One child row per PANE under its box (spec 2026-11-26 §7.1, layout B, since
+// extended from the agent panes to every pane): `li.box-agents[data-agents-for=<box>]`
+// sits directly after the box's `li.box` and holds a `button.box-agent[data-pane]`
+// per row of paneRows(), named and ordered there. A row of an agent pane that
+// has a state carries `data-state` and its state chip, exactly as before; a
+// pane that runs no agent, and an agent pane with no marker yet, is a
+// `.box-agent-plain` row with no `data-state`, showing the command it runs (or
+// the agent's kind) where the chip would be. A box whose sample lists no pane
+// (no tmux session, unreachable, a listing that could not be read) has no
+// element. Rows render at build time (createBoxRow's caller, paint) from
+// latestSeries, and health data arrives on its own cadence between row
+// rebuilds, so pollHealth repaints in place here, the repaintSparklines twin.
+// A poll that changed nothing builds nothing (the list's key is compared
+// first), and a changed list reuses the button of every pane it still holds,
+// so hover and keyboard focus survive. Window and session names and a pane's
+// command are box output: textContent only.
 //
 // The rows are siblings of `li.box`, never inside it, so a row click cannot
 // reach the box row's open handler; it is left to bubble on purpose, because
 // phone mode's delegated drawer close (CLOSES_DRAWER) listens on the sidebar.
-const rowKeyOf = (r: AgentRow): string => JSON.stringify([r.pane, r.name, r.suffix ?? '', r.state, r.cause ?? '', r.agent]);
+const rowKeyOf = (r: PaneRow): string => JSON.stringify([r.pane, r.name, r.suffix ?? '', r.state ?? '', r.cause ?? '', r.agent ?? '', r.cmd ?? '']);
 
-function paintAgentRow(btn: HTMLButtonElement, r: AgentRow) {
+function paintAgentRow(btn: HTMLButtonElement, r: PaneRow) {
   const key = rowKeyOf(r);
   if (btn.dataset.rowKey === key) return;
   btn.dataset.rowKey = key;
-  btn.dataset.state = r.state;
-  const chipText = agentChipText(r.state, r.cause);
+  btn.classList.toggle('box-agent-plain', !r.state);
   const name = document.createElement('span');
   name.className = 'box-agent-name';
   paintAgentName(name, r.name, r.suffix);
+  if (!r.state) {
+    // No state to show: a pane that runs no agent, or an agent with no marker.
+    delete btn.dataset.state;
+    const tag = paneRowTag(r);
+    const what = r.agent ? (AGENT_LABEL[r.agent] ?? r.agent) : tag;
+    btn.title = r.agent ? `${what} in ${r.name}: no state reported` : (what ? `${what} in ${r.name}` : r.name);
+    btn.setAttribute('aria-label', what ? `Jump to ${r.name}, ${what}` : `Jump to ${r.name}`);
+    if (!tag) { btn.replaceChildren(name); return; }
+    const cmd = document.createElement('span');
+    cmd.className = 'box-agent-cmd';
+    cmd.textContent = tag;
+    btn.replaceChildren(name, cmd);
+    return;
+  }
+  btn.dataset.state = r.state;
+  const chipText = agentChipText(r.state, r.cause);
   const chip = document.createElement('span');
   chip.className = `badge badge-agent-${r.state}`;
   // Clawd rides the working state only: motion means "agent busy".
   if (r.state === 'working') chip.append(buildClawd());
   chip.append(document.createTextNode(chipText));
-  btn.title = `${AGENT_LABEL[r.agent] ?? r.agent} in ${r.name}: ${chipText}`;
+  const label = r.agent ? (AGENT_LABEL[r.agent] ?? r.agent) : 'Agent';
+  btn.title = `${label} in ${r.name}: ${chipText}`;
   btn.setAttribute('aria-label', `Jump to ${r.name}, ${chipText}`);
   btn.replaceChildren(name, chip);
 }
@@ -243,10 +265,15 @@ function buildAgentRow(boxId: string, pane: string): HTMLButtonElement {
   return btn;
 }
 
+// Every pane of a box in the latest sample, agent or not: what a jump and its
+// acknowledgement hold read (agentJump.ts panePlaces).
+const placesOf = (boxId: string) => panePlaces(latestAgents(latestSeries[boxId]), latestPanes(latestSeries[boxId]));
+
 // `existing` is the box's current li.box-agents (or null); `place` puts a new
 // one where it belongs.
 function applyAgentRows(boxId: string, existing: HTMLElement | null, place: (li: HTMLElement) => void) {
-  const rows = agentRows(sidebarAgents(boxId, latestAgents(latestSeries[boxId])));
+  const samples = latestSeries[boxId];
+  const rows = paneRows(sidebarAgents(boxId, latestAgents(samples)), sidebarAgents(boxId, latestPanes(samples)));
   if (!rows.length) { existing?.remove(); return; }
   const listKey = rows.map(rowKeyOf).join('\n');
   if (existing && existing.dataset.rowsKey === listKey) return;
@@ -987,7 +1014,7 @@ async function pollHealth() {
   try {
     const tick = seenHold.fetchStarted();
     latestSeries = await api.healthSeries();
-    seenHold.applied(null, tick, (id) => latestAgents(latestSeries[id]), Date.now()); // before the repaint, whose reportSeen it may free
+    seenHold.applied(null, tick, placesOf, Date.now()); // before the repaint, whose reportSeen it may free
     agentSwitcher?.refresh();
     repaintFromSeries();
   } catch {}
@@ -1024,7 +1051,7 @@ async function liveRefresh(ids: string[] | null) {
       const one = await api.healthSeriesOf(id);
       if (Array.isArray(one[id])) {
         latestSeries = { ...latestSeries, [id]: one[id] };
-        seenHold.applied(id, tick, (b) => latestAgents(latestSeries[b]), Date.now());
+        seenHold.applied(id, tick, placesOf, Date.now());
         agentSwitcher?.refresh();
       }
     } catch {}
@@ -2908,11 +2935,12 @@ async function jumpToTarget(t: JumpTarget, dock: () => void): Promise<void> {
   void pollStatusAfter();
 }
 
-// The pane's jump target from the latest sample, as the sidebar lists it.
+// The pane's jump target from the latest sample, as the sidebar lists it: an
+// agent pane, or a pane that runs no agent (a sidebar row can be either).
 const agentTargetOf = (boxId: string, pane: string): JumpTarget | null =>
-  jumpTargetOf(boxId, sidebarAgents(boxId, latestAgents(latestSeries[boxId])), pane);
+  jumpTargetOf(boxId, sidebarAgents(boxId, placesOf(boxId)), pane);
 
-// A sidebar agent row's or a board card's click: docks through openPaneOnSession.
+// A sidebar pane row's or a board card's click: docks through openPaneOnSession.
 async function jumpToAgent(boxId: string, pane: string): Promise<void> {
   const t = agentTargetOf(boxId, pane);
   if (!t) return;

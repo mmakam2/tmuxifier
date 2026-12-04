@@ -9,6 +9,10 @@ import { agentNames } from '../src/mcp/shape.js';
 // header of src/web/agentState.ts.
 const e = (over) => ({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 1, agent: 'claude', state: 'working', ts: 10, visible: true, focused: false, attached: true, ...over });
 
+// A pane that runs no agent (`sample.panes`): it has no row on an agent surface,
+// but it is counted, so a pane has one name wherever it is listed.
+const p = (over) => ({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 2, cmd: 'zsh', visible: true, focused: false, attached: true, ...over });
+
 const NAMING_CASES = [
   { why: 'one agent: the window alone',
     agents: { '%1': e({}) },
@@ -46,6 +50,21 @@ const NAMING_CASES = [
   { why: 'sessions are ordered by a plain string compare: uppercase before lowercase, as a locale compare would not',
     agents: { '%1': e({ session: 'alpha' }), '%2': e({ session: 'Zeta' }) },
     names: ['Zeta › 2:frontend', 'alpha › 2:frontend'] },
+  { why: 'a shell pane in the agent\'s window adds the pane index',
+    agents: { '%1': e({}) }, panes: { '%2': p({}) },
+    names: ['2:frontend.1'] },
+  { why: 'a shell pane in another session adds the session prefix',
+    agents: { '%1': e({}) }, panes: { '%7': p({ session: 'side', windowId: '@9', windowIndex: 0, windowName: 'zsh', paneIndex: 0 }) },
+    names: ['main › 2:frontend'] },
+  { why: 'a shell pane in another window of the same session changes nothing',
+    agents: { '%1': e({}) }, panes: { '%7': p({ windowId: '@9', windowIndex: 3, windowName: 'logs', paneIndex: 0 }) },
+    names: ['2:frontend'] },
+  { why: 'a pane id in both maps is the agent\'s and counts once',
+    agents: { '%1': e({}) }, panes: { '%1': p({ paneIndex: 1 }) },
+    names: ['2:frontend'] },
+  { why: 'a null entry in panes is not a pane',
+    agents: { '%1': e({}) }, panes: { '%2': null },
+    names: ['2:frontend'] },
   { why: 'nothing stateful: no rows',
     agents: { '%1': e({ state: undefined }) },
     names: [] },
@@ -55,19 +74,19 @@ const NAMING_CASES = [
 ];
 
 test.each(NAMING_CASES.map((c) => [c.why, c]))('agentRows: %s', (_why, c) => {
-  expect(agentRows(c.agents).map((r) => r.name)).toEqual(c.names);
+  expect(agentRows(c.agents, c.panes).map((r) => r.name)).toEqual(c.names);
 });
 
 // agentNames lists every agent entry, stateless ones included (agentRows only
 // the stateful), so the comparison is over the panes that have a state.
 test.each(NAMING_CASES.map((c) => [c.why, c]))('agentNames: %s', (_why, c) => {
-  expect(agentNames(c.agents).filter((a) => a.state).map((a) => a.name)).toEqual(c.names);
+  expect(agentNames(c.agents, c.panes).filter((a) => a.state).map((a) => a.name)).toEqual(c.names);
 });
 
 test('agentNames and agentRows agree on which pane each name belongs to', () => {
   for (const c of NAMING_CASES) {
-    const rows = agentRows(c.agents).map((r) => [r.pane, r.name]);
-    const names = agentNames(c.agents).filter((a) => a.state).map((a) => [a.pane, a.name]);
+    const rows = agentRows(c.agents, c.panes).map((r) => [r.pane, r.name]);
+    const names = agentNames(c.agents, c.panes).filter((a) => a.state).map((a) => [a.pane, a.name]);
     expect(names).toEqual(rows);
   }
 });

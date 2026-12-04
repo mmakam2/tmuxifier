@@ -10,7 +10,7 @@
 // imported: agentJump.ts imports this module). Pane maps are keyed by box
 // output, so they are read own-property only.
 import type { AgentCause, AgentEntry, AgentKind, AgentState, Sample } from './api';
-import { AGENT_PRECEDENCE, agentRows, latestAgents } from './agentState';
+import { AGENT_PRECEDENCE, agentRows, latestAgents, latestPanes } from './agentState';
 
 export const LOCAL_BOX = '__local__';
 export const LOCAL_SESSION = 'local';
@@ -41,9 +41,11 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const rank = (s: AgentState): number => AGENT_PRECEDENCE.indexOf(s);
 
 // The box's pane map as the switcher may list it: own entries only, and for the
-// Host Shell only those of the `local` session. Null-prototype.
-function listable(boxId: string, agents: Record<string, AgentEntry> | undefined): Record<string, AgentEntry> {
-  const out: Record<string, AgentEntry> = Object.create(null);
+// Host Shell only those of the `local` session. Null-prototype. The panes that
+// run no agent (`sample.panes`) pass through the same rule: the switcher lists
+// none of them, but a row's name is counted over them (agentState.ts).
+function listable<T extends { session: string }>(boxId: string, agents: Record<string, T> | undefined): Record<string, T> {
+  const out: Record<string, T> = Object.create(null);
   for (const [pane, e] of Object.entries(agents ?? {})) {
     if (boxId === LOCAL_BOX && e?.session !== LOCAL_SESSION) continue;
     out[pane] = e;
@@ -73,7 +75,7 @@ export function switcherRows(i: {
     const label = boxId === LOCAL_BOX ? 'Host Shell' : labels.get(boxId);
     if (label === undefined) continue;
     if (!samples.length || samples[samples.length - 1].up !== true) continue;
-    for (const a of agentRows(listable(boxId, latestAgents(samples)))) {
+    for (const a of agentRows(listable(boxId, latestAgents(samples)), listable(boxId, latestPanes(samples)))) {
       const row: SwitcherRow = {
         key: rowKey(boxId, a.pane), boxId, label, pane: a.pane, session: a.session, windowId: a.windowId,
         name: a.name, state: a.state, agent: a.agent, ts: a.ts,
@@ -108,7 +110,7 @@ export function liveRows(frozen: SwitcherRow[], series: Record<string, Sample[]>
     let m = byBox.get(boxId);
     if (!m) {
       const samples = Object.hasOwn(series, boxId) ? series[boxId] : undefined;
-      m = new Map(agentRows(listable(boxId, latestAgents(samples))).map((a) => [a.pane, a]));
+      m = new Map(agentRows(listable(boxId, latestAgents(samples)), listable(boxId, latestPanes(samples))).map((a) => [a.pane, a]));
       byBox.set(boxId, m);
     }
     return m;

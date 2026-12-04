@@ -90,14 +90,21 @@ a change to a module updates its entry here in the same commit.
   memory), and a read offering such a pane only a session-wide mark is that same gap (an exiting
   agent beside a writer of its session that has not been re-pushed would otherwise read that
   writer's state). `onChange(cb)` fires when a box's agent
-  map changes, event or not. `markSeen(boxId, pane, ts)` turns that pane `idle` in the latest
+  map changes, event or not, and when its `panes` map does. `markSeen(boxId, pane, ts)` turns that pane `idle` in the latest
   sample immediately. Samples carry `agents` keyed by tmux pane id, only for panes whose command
   `agentKindOf` names (`claude`|`opencode`|`codex`|`pi`|`agy`), and only with a complete pane
   listing (no `agents` key otherwise, so the edges neither run nor replace their baseline). An
   entry is `{ session, windowId, windowIndex, windowName, paneIndex, agent, state?, cause?, ts?,
   visible, focused, attached }`: `visible` = its window is the session's current one and no zoom
   hides it, `focused` = also the window's active pane, `attached` = its session has a client; on
-  screen (`onScreenPanes`) = `visible && attached`. A pane is placed through its window row, and
+  screen (`onScreenPanes`) = `visible && attached`. Beside `agents`, and present exactly when it
+  is, a sample carries `panes`: every other placed pane, the ones that run no agent, keyed the
+  same way, each `{ session, windowId, windowIndex, windowName, paneIndex, cmd, visible, focused,
+  attached }` with `cmd` the foreground command the listing reported. A pane is in one of the two
+  maps, never both. `panes` is for clients only (the sidebar lists a box's every pane, and a row
+  name counts every pane): no edge, event or watermark reads it, the light probe refreshes it with
+  the agent fields, and only the newest sample of a series keeps it, since the series is served
+  whole. A pane is placed through its window row, and
   a grouped session's pane once, under the session its marker names, else the first listing it.
   The Host Shell is the `__local__` box/series id; displayed states are `working`, `blocked`, `done` (finished, not yet seen), `idle`.
   The seen watermark (`POST /api/boxes/:id/agent-seen` → `history.markSeen`, persisted through

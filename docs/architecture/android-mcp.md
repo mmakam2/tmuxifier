@@ -9,7 +9,9 @@ a change to a module updates its entry here in the same commit.
 Kotlin/Compose agent console — a **renderer of the server APIs**: it never speaks SSH or emulates
 a terminal (design: `docs/superpowers/specs/2026-08-09-android-agent-console-design.md`).
 `pane/Sgr.kt` parses `capture-pane -e` into spans rendered as inert native text; `agent/`
-(`agentRows` mirrors the browser's row naming, `ackNext`, `planJump`), `keys/` (`armReduce`,
+(`agentRows` is the browser's row naming counted over agent panes only: the app does not read
+the sample's `panes`, so beside a pane that runs no agent its name can lack the `.<pane index>` or
+session the browser shows; `ackNext`, `planJump`), `keys/` (`armReduce`,
 `sendTextOf` mirror the web/server) and `session/` are pure and JVM-tested; `api/` is OkHttp + a
 Keystore token store. The app acknowledges (`agent-seen`) the pane its session screen shows, only
 while that screen is in front; only 401/403/404 settle an acknowledgement, anything else is
@@ -39,8 +41,8 @@ describes, and `list_presets` lines name `CT`/`VM` and a VM's `clone-of=<vmid> <
 `read_pane` never sends `cols`/`rows` and reports the state of the pane it captured; `list_boxes`/`box_health` list each agent pane as `name[%N]=state`;
 `wait_for_agent` waits on the focused agent pane of `session` (default the configured one), or
 with `pane` on that pane in whatever session it is, a `session` also given having to be that
-pane's own; `send_key` enum = `NAMED_KEYS`), `shape.js` (strips SGR; `agentNames` is the row
-naming rule, `agentEntryOf`/`agentOf` pick the entry a wait reads), `config.js` (URL: `TMUXIFIER_MCP_URL` → token file →
+pane's own; `send_key` enum = `NAMED_KEYS`), `shape.js` (strips SGR; `agentNames(agents, panes)` is the row
+naming rule, counting the sample's `panes` as the browser does, `agentEntryOf`/`agentOf` pick the entry a wait reads), `config.js` (URL: `TMUXIFIER_MCP_URL` → token file →
 `loadConfig()` → default bind; token: `TMUXIFIER_MCP_TOKEN` → token file; trusts the repo's own TLS
 cert additively whenever the resolved URL is this repo's endpoint), `index.js` (redirects
 `console.log` to stderr first — stdout is the protocol). Tool descriptions mark box output as

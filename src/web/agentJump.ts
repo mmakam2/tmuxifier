@@ -4,15 +4,26 @@
 // DOM half (main.ts jumpToAgent) docks the box on `session` and, unless the
 // pane is already the focused one, selects its window and pane on the box.
 // No DOM access: unit-tested in node.
-import type { AgentEntry, Sample } from './api';
+import type { AgentEntry, PaneEntry, PanePlace, Sample } from './api';
 import { LOCAL_BOX, LOCAL_SESSION } from './agentSwitcherList';
 
 export interface JumpTarget { boxId: string; pane: string; session: string; windowId: string; focused: boolean }
 
+// Every pane of a box by pane id, as a jump and its acknowledgement hold read
+// them: the agent panes and the panes that run no agent (a sidebar row can be
+// either, and a jump to a shell pane moves the window in front just the same).
+// A pane id in both maps is the agent's. Null-prototype, own entries only.
+export function panePlaces(agents: Record<string, AgentEntry> | undefined, panes: Record<string, PaneEntry> | undefined): Record<string, PanePlace> {
+  const out: Record<string, PanePlace> = Object.create(null);
+  for (const [pane, e] of Object.entries(panes ?? {})) if (e && typeof e === 'object') out[pane] = e;
+  for (const [pane, e] of Object.entries(agents ?? {})) if (e && typeof e === 'object') out[pane] = e;
+  return out;
+}
+
 // The jump target for `pane`, or null when the box's map has no such pane. The
 // map is keyed by box output (pane ids), so the lookup is own-property only: an
 // inherited name such as `constructor` is not a pane.
-export function jumpTargetOf(boxId: string, agents: Record<string, AgentEntry> | undefined, pane: string): JumpTarget | null {
+export function jumpTargetOf(boxId: string, agents: Record<string, PanePlace> | undefined, pane: string): JumpTarget | null {
   if (!agents || !Object.hasOwn(agents, pane)) return null;
   const e = agents[pane];
   if (!e || typeof e !== 'object' || typeof e.session !== 'string' || typeof e.windowId !== 'string') return null;
@@ -30,10 +41,12 @@ export function needsSelect(t: JumpTarget): boolean {
 // session alone, so an entry of any other host session would be a row that can
 // neither be jumped to nor cleared. The server already narrows the __local__
 // series this way; this is the client's own guard (the agent switcher keeps the
-// same rule). A box keeps every entry. The result is null-prototype.
-export function sidebarAgents(boxId: string, agents: Record<string, AgentEntry> | undefined): Record<string, AgentEntry> {
+// same rule). A box keeps every entry. The result is null-prototype. The same
+// rule narrows the panes that run no agent (`sample.panes`), which the sidebar
+// lists beside the agents.
+export function sidebarAgents<T extends { session: string }>(boxId: string, agents: Record<string, T> | undefined): Record<string, T> {
   if (boxId !== LOCAL_BOX) return agents ?? {};
-  const out: Record<string, AgentEntry> = Object.create(null);
+  const out: Record<string, T> = Object.create(null);
   for (const [pane, e] of Object.entries(agents ?? {})) if (e?.session === LOCAL_SESSION) out[pane] = e;
   return out;
 }
@@ -46,7 +59,10 @@ export function sidebarSeries(series: Record<string, Sample[]>): Record<string, 
   const local = Object.hasOwn(series, LOCAL_BOX) ? series[LOCAL_BOX] : undefined;
   if (!local?.length) return series;
   const last = local[local.length - 1];
-  return { ...series, [LOCAL_BOX]: [...local.slice(0, -1), { ...last, agents: sidebarAgents(LOCAL_BOX, last.agents) }] };
+  const narrowed: Sample = { ...last, agents: sidebarAgents(LOCAL_BOX, last.agents) };
+  // The panes are what a name is counted over (agentState.ts), so they narrow too.
+  if (last.panes) narrowed.panes = sidebarAgents(LOCAL_BOX, last.panes);
+  return { ...series, [LOCAL_BOX]: [...local.slice(0, -1), narrowed] };
 }
 
 // The acknowledgement hold of a jump (spec 2026-11-26 §7.3 step 3: acknowledge
@@ -84,7 +100,10 @@ export function sidebarSeries(series: Record<string, Sample[]>): Record<string, 
 //
 // fetchStarted() is called as a series fetch starts and returns its tick;
 // applied(boxId, tick, agentsOf, nowMs) as its answer is applied (boxId null:
-// a fleet-wide fetch). Pane maps are read with Object.hasOwn.
+// a fleet-wide fetch). Pane maps are read with Object.hasOwn. `agentsOf` gives
+// EVERY pane of the box (panePlaces: a jump to a pane that runs no agent is
+// covered by that pane's own `visible`, and a window pick by what the panes of
+// the session show, agent or not).
 export const HOLD_MAX_MS = 60_000;
 
 export interface SeenHold {
@@ -93,7 +112,7 @@ export interface SeenHold {
   settle(boxId: string, jump: number, ok: boolean, nowMs: number): void;
   cancel(boxId: string, jump: number): void;
   fetchStarted(): number;
-  applied(boxId: string | null, tick: number, agentsOf: (boxId: string) => Record<string, AgentEntry> | undefined, nowMs: number): void;
+  applied(boxId: string | null, tick: number, agentsOf: (boxId: string) => Record<string, PanePlace> | undefined, nowMs: number): void;
   held(boxId: string): boolean;
 }
 
@@ -107,7 +126,7 @@ export function createSeenHold(): SeenHold {
   // last entry is the latest begun.
   const jumps = new Map<string, Map<number, HeldJump>>();
   // What the jump waits to see in front, once its select went through.
-  const inFront = (c: Cover, agents: Record<string, AgentEntry>): boolean => {
+  const inFront = (c: Cover, agents: Record<string, PanePlace>): boolean => {
     if ('pane' in c) return !Object.hasOwn(agents, c.pane) || agents[c.pane]?.visible === true;
     for (const pane of Object.keys(agents)) {
       const e = agents[pane];
@@ -115,13 +134,13 @@ export function createSeenHold(): SeenHold {
     }
     return true;
   };
-  const covered = (j: HeldJump, tick: number, agents: Record<string, AgentEntry> | undefined, nowMs: number): boolean => {
+  const covered = (j: HeldJump, tick: number, agents: Record<string, PanePlace> | undefined, nowMs: number): boolean => {
     if (!j.settled || tick <= j.settled.clock) return false;
     if (!j.settled.ok || nowMs - j.settled.at >= HOLD_MAX_MS) return true;
     if (!agents) return true;
     return inFront(j.cover, agents);
   };
-  const release = (boxId: string, tick: number, agents: Record<string, AgentEntry> | undefined, nowMs: number) => {
+  const release = (boxId: string, tick: number, agents: Record<string, PanePlace> | undefined, nowMs: number) => {
     const mine = jumps.get(boxId);
     if (!mine) return;
     // The supersede rule: every select settled, this series fetched after the

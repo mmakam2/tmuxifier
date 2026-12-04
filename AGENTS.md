@@ -360,7 +360,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `voicePress.ts`, `voiceLink.ts`, `voiceUi.ts`, `voice.ts`.
 - **Live** — `liveLink.ts`.
 - **Agent state** — `agentState.ts` (every agent surface folds through it; its row naming rule
-  is mirrored by the MCP server and the Android app), `agentJump.ts`.
+  counts every pane of the box and is mirrored by the MCP server; the Android app's copy and the
+  server's event place count agent panes only), `agentJump.ts`.
 - **Agent messaging and workers** — `agentMail.ts`, `agentMailView.ts`, `agentMailSection.ts`;
   `agentWorkers.ts`, `agentWorkersView.ts`, `agentWorkersSection.ts`. Message bodies and file
   names come from agents on other machines: `textContent` only.
