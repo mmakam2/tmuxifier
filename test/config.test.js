@@ -857,3 +857,38 @@ test('hostRunner is trimmed and lower-cased, and an empty value is the default',
   expect(at({}, { hostRunner: 'user-manager' })).toBe('user-manager');
   expect(() => at({}, { hostRunner: 'sandbox' })).toThrow('TMUXIFIER_HOST_RUNNER must be "direct" or "user-manager"');
 });
+
+// --- knownHostsFile: the sandboxed server's own known_hosts ---
+
+test('knownHostsFile is unset in direct mode: a root install keeps ~/.ssh/known_hosts', () => {
+  expect(loadConfig({}, { env: {}, cwd: '/srv/tmuxifier' }).knownHostsFile).toBeUndefined();
+  expect('knownHostsFile' in loadConfig({}, { env: {}, cwd: '/srv/tmuxifier' })).toBe(false);
+});
+
+test('knownHostsFile is <dataDir>/known_hosts in user-manager mode', () => {
+  const env = { TMUXIFIER_HOST_RUNNER: 'user-manager' };
+  expect(loadConfig({}, { env, cwd: '/srv/tmuxifier' }).knownHostsFile).toBe('/srv/tmuxifier/data/known_hosts');
+  expect(loadConfig({}, { env: { ...env, TMUXIFIER_DATA_DIR: '/srv/other' }, cwd: '/srv/tmuxifier' }).knownHostsFile)
+    .toBe('/srv/other/known_hosts');
+  // A relative data dir is resolved against the repo folder: ssh must get an absolute path.
+  expect(loadConfig({}, { env: { ...env, TMUXIFIER_DATA_DIR: 'state' }, cwd: '/srv/tmuxifier' }).knownHostsFile)
+    .toBe('/srv/tmuxifier/state/known_hosts');
+});
+
+test('knownHostsFile is not a knob: nothing in env or overrides sets or moves it', () => {
+  const env = { TMUXIFIER_KNOWN_HOSTS_FILE: '/srv/elsewhere/known_hosts' };
+  expect(loadConfig({ knownHostsFile: '/srv/elsewhere/known_hosts' }, { env, cwd: '/srv/tmuxifier' }).knownHostsFile).toBeUndefined();
+  expect(loadConfig({ knownHostsFile: '/srv/elsewhere/known_hosts' }, { env: { ...env, TMUXIFIER_HOST_RUNNER: 'user-manager' }, cwd: '/srv/tmuxifier' }).knownHostsFile)
+    .toBe('/srv/tmuxifier/data/known_hosts');
+});
+
+test('user-manager refuses to load when ssh could not be given the path; direct loads', () => {
+  for (const cwd of ['/srv/my repo', '/srv/100%/app', '/srv/${HOME}/app', '/srv/caf\u00e9/app', '/srv/a:b/app']) {
+    let message = '';
+    try { loadConfig({}, { env: { TMUXIFIER_HOST_RUNNER: 'user-manager' }, cwd }); } catch (e) { message = e.message; }
+    expect(message, cwd).toContain(`${cwd}/data/known_hosts`);
+    expect(message).toMatch(/known_hosts/);
+    expect(message).toMatch(/only ASCII letters, digits and _ \. @ \+ , - \(no blank, % or \$\)/);
+    expect(loadConfig({}, { env: {}, cwd }).hostRunner).toBe('direct');
+  }
+});

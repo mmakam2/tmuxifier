@@ -99,12 +99,45 @@ export function assertBoxSafe(box) {
   }
 }
 
+// The server's own known_hosts file (config.knownHostsFile: set only under the sandboxed unit,
+// where ~/.ssh is a read-only bind; see docs/DEPLOY.md, "The server's known_hosts"). ssh reads
+// this option's value as a LIST: it splits it on blanks, expands %-tokens, a leading ~ and
+// ${VAR}, and refuses a lone % or an unbalanced quote (measured with `ssh -G`, OpenSSH 10.2).
+// So the path is validated, never escaped: anything outside this rule is refused, here,
+// immediately before it becomes an argv element.
+export const KNOWN_HOSTS_PATH_RE = /^\/[A-Za-z0-9_.@+,/-]+$/;
+
+export function isKnownHostsPath(p) {
+  return typeof p === 'string' && KNOWN_HOSTS_PATH_RE.test(p);
+}
+
+// The host-key options of a connecting ssh. Without knownHostsFile this is the one
+// StrictHostKeyChecking option it always was. The file is given on the command line, which
+// beats a UserKnownHostsFile in the operator's ssh config for the box itself, and which a
+// ProxyJump hop never sees: ssh starts the hop with only -l, -F, -v and the port of the
+// caller's command line, so a hop is still checked under ssh's defaults against
+// ~/.ssh/known_hosts (measured facts K1-K2 in
+// docs/superpowers/specs/2026-12-04-readonly-ssh-dir-design.md).
+function hostKeyArgs(opts) {
+  const args = ['-o', `StrictHostKeyChecking=${opts.hostKeyPolicy || 'accept-new'}`];
+  const file = opts.knownHostsFile;
+  if (file !== undefined && file !== null && file !== '') {
+    if (!isKnownHostsPath(file)) throw new Error(`unsafe known_hosts path: ${JSON.stringify(file)}`);
+    // UpdateHostKeys: ssh turns its default OFF as soon as it is given a known-hosts file
+    // (it is on only for the default one; `ssh -G` shows the flip), and with it off a box's
+    // other host keys are never recorded. Asked for by name, so a box is pinned on every key
+    // it proves, exactly as it is under ~/.ssh/known_hosts. Pinned against a real sshd with
+    // two host keys in test/knownHostsFile.integration.test.js.
+    args.push('-o', `UserKnownHostsFile=${file}`, '-o', 'UpdateHostKeys=yes');
+  }
+  return args;
+}
+
 export function buildAttachArgv(box, session, opts = {}) {
   assertBoxSafe(box);
-  const policy = opts.hostKeyPolicy || 'accept-new';
   const argv = [
     '-tt',
-    '-o', `StrictHostKeyChecking=${policy}`,
+    ...hostKeyArgs(opts),
     // Fail fast when the box is unreachable instead of hanging on the OS default
     // TCP connect (~2min) behind a silent terminal. Only affects establishing a
     // new connection — an attach over a live ControlMaster is local and unaffected.
@@ -153,10 +186,9 @@ export function buildAttachArgv(box, session, opts = {}) {
 
 export function buildProbeArgv(box, remoteCmd, opts = {}) {
   assertBoxSafe(box);
-  const policy = opts.hostKeyPolicy || 'accept-new';
   const argv = [
     '-o', 'BatchMode=yes',
-    '-o', `StrictHostKeyChecking=${policy}`,
+    ...hostKeyArgs(opts),
     '-o', 'ConnectTimeout=6',
     // Keepalive so a master *established by a probe* (key-auth boxes can do this
     // since BatchMode needs no password) detects a dead peer and exits instead
@@ -259,10 +291,9 @@ export function buildControlPathArgv(box, opts = {}) {
 
 export function buildProvisionArgv(box, script, opts = {}) {
   assertBoxSafe(box);
-  const policy = opts.hostKeyPolicy || 'accept-new';
   const argv = [
     '-tt',
-    '-o', `StrictHostKeyChecking=${policy}`,
+    ...hostKeyArgs(opts),
     '-o', 'ConnectTimeout=6',
     ...controlArgs(opts),
   ];

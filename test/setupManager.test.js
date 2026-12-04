@@ -1164,3 +1164,19 @@ test('pushAgentMail passed as null (messaging off): no agent-mail phase is enter
   expect(m.listJobs()[0].agentMail).toBe(null);
   expect(job.agentHooks).toEqual({ target: 'agent-hooks', ok: true });
 });
+
+test('knownHostsFile is handed to buildSetupArgv; without it the option is unset', async () => {
+  const optsSeen = async (overrides) => {
+    const seen = [];
+    const m = make({ buildSetupArgv: (_box, _script, opts) => { seen.push(opts); return ['argv']; }, ...overrides });
+    const s = m.start(BOX, { tools: [] });
+    await m._settled(s.id);
+    return seen;
+  };
+  const withFile = await optsSeen({ knownHostsFile: '/srv/t/data/known_hosts' });
+  expect(withFile.length).toBeGreaterThanOrEqual(1);
+  for (const o of withFile) expect(o.knownHostsFile).toBe('/srv/t/data/known_hosts');
+  const without = await optsSeen({});
+  expect(without.length).toBeGreaterThanOrEqual(1);
+  for (const o of without) expect(o.knownHostsFile).toBeUndefined();
+});

@@ -161,11 +161,21 @@ describe('the sandbox', () => {
 
   test('the home directory is reached only through the measured binds', () => {
     expect(new Set(valuesOf('BindPaths').filter((v) => v.includes('/home/')))).toEqual(
-      new Set(['/home/tmuxifier/.ssh', '-/home/tmuxifier/.tmuxifier-uploads']),
+      new Set(['-/home/tmuxifier/.tmuxifier-uploads']),
     );
     expect(new Set(valuesOf('BindReadOnlyPaths').filter((v) => v.includes('/home/')))).toEqual(
-      new Set(['-/home/tmuxifier/.tmuxifier-agent', '-/home/tmuxifier/.codex/auth.json']),
+      new Set(['/home/tmuxifier/.ssh', '-/home/tmuxifier/.tmuxifier-agent', '-/home/tmuxifier/.codex/auth.json']),
     );
+  });
+
+  // The server's known_hosts is data/known_hosts (config.knownHostsFile), so nothing it does
+  // needs to write the ssh directory: the fleet key, `config` and `authorized_keys` are out of
+  // a confined server's reach. No leading "-": without the directory the service must not start.
+  test('the ssh directory is bound read-only, and nothing makes it writable', () => {
+    expect(valuesOf('BindReadOnlyPaths')).toContain('/home/tmuxifier/.ssh');
+    const writable = [...valuesOf('BindPaths'), ...valuesOf('ReadWritePaths')];
+    expect(writable.filter((v) => v.includes('.ssh'))).toEqual([]);
+    expect(writable).toContain('/opt/tmuxifier/data');
   });
 });
 

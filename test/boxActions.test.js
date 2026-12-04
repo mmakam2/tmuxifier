@@ -1013,3 +1013,25 @@ test('the pane select throws on a bad id, rewriting nothing', () => {
 test('the pane select does not swallow a failure', () => {
   expect(buildSelectPaneRemote('main', '@3', '%12')).not.toContain('|| true');
 });
+
+test('knownHostsFile reaches a command and a stdin script; without it neither names a file', async () => {
+  const KH = 'UserKnownHostsFile=/srv/t/data/known_hosts';
+  const argvs = async (opts) => {
+    const seen = [];
+    const ok = { code: 0, stdout: '', stderr: '' };
+    const actions = createBoxActions({
+      run: async (argv) => { seen.push(argv); return ok; },
+      runStdin: async (argv) => { seen.push(argv); return ok; },
+      ...opts,
+    });
+    await actions.execCommand({ host: 'h' }, 'true');
+    await actions.execScriptStdin({ host: 'h' }, 'cat >/dev/null', 'input');
+    return seen;
+  };
+  const withFile = await argvs({ knownHostsFile: '/srv/t/data/known_hosts' });
+  expect(withFile).toHaveLength(2);
+  for (const argv of withFile) expect(argv).toContain(KH);
+  const without = await argvs({});
+  expect(without).toHaveLength(2);
+  for (const argv of without) expect(argv.some((a) => String(a).includes('UserKnownHostsFile'))).toBe(false);
+});

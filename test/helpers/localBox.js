@@ -73,7 +73,9 @@ async function findSshd() {
   throw new Error(`no sshd binary found (looked in ${SSHD_CANDIDATES.join(', ')}); the integration and e2e suites need one to build an isolated box`);
 }
 
-export async function setupLocalBox() {
+// `extraHostKeyTypes` gives the sshd more host keys than its ed25519 one (for example
+// ['ecdsa']), for the tests of what ssh records about a box that has several.
+export async function setupLocalBox({ extraHostKeyTypes = [] } = {}) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-box-'));
   const home = path.join(tmp, 'home');
   const binDir = path.join(home, 'bin');
@@ -101,6 +103,11 @@ export async function setupLocalBox() {
 
   const hostKey = path.join(tmp, 'host_ed25519');
   execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', hostKey, '-q']);
+  const extraHostKeys = extraHostKeyTypes.map((type) => {
+    const file = path.join(tmp, `host_${type}`);
+    execFileSync('ssh-keygen', ['-t', type, '-N', '', '-f', file, '-q']);
+    return file;
+  });
 
   // The test key is trusted by THIS sshd only — the real ~/.ssh/authorized_keys
   // is never read or written.
@@ -116,6 +123,7 @@ export async function setupLocalBox() {
     `Port ${port}`,
     'ListenAddress 127.0.0.1',
     `HostKey ${hostKey}`,
+    ...extraHostKeys.map((file) => `HostKey ${file}`),
     `AuthorizedKeysFile ${authorizedKeys}`,
     `PidFile ${path.join(tmp, 'sshd.pid')}`,
     // No PAM: it is the operator's system policy (motd, session limits,

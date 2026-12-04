@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readEnvFile } from './envFile.js';
 import { readConfigFile } from './configFile.js';
 import { isSecureUrl } from './oidcAuth.js';
+import { isKnownHostsPath } from './sshCommand.js';
 
 const DEFAULTS = {
   bindAddress: '127.0.0.1',
@@ -413,6 +414,20 @@ export function loadConfig(overrides = {}, { env = process.env, cwd = process.cw
       throw new Error('TMUXIFIER_HOST_RUNNER must be "direct" or "user-manager"');
     }
     merged.hostRunner = v;
+  }
+  // The server's own known_hosts. Under the sandboxed unit ~/.ssh is a read-only bind, so every
+  // connecting ssh and the host-key forget are given this file instead (sshCommand.js
+  // hostKeyArgs, knownHosts.js). It follows from the mode and the data directory and is not a
+  // knob: `direct` (every root install) has none and keeps ~/.ssh/known_hosts, unchanged. ssh
+  // would split or expand a path outside isKnownHostsPath, so such a folder refuses to load
+  // rather than run with host keys recorded nowhere.
+  delete merged.knownHostsFile;
+  if (merged.hostRunner === 'user-manager') {
+    const file = path.resolve(cwd, merged.dataDir, 'known_hosts');
+    if (!isKnownHostsPath(file)) {
+      throw new Error(`the server keeps its known_hosts at ${file}, which ssh cannot be given: the folder's path may hold only ASCII letters, digits and _ . @ + , - (no blank, % or $)`);
+    }
+    merged.knownHostsFile = file;
   }
   // Terminal font: a single family name on a CSS-injection-safe allowlist (no
   // quotes/commas/semicolons/braces). Anything else → undefined so the browser

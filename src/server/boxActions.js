@@ -754,10 +754,10 @@ export function buildKillTmuxRemote(session) {
   return `if command -v tmux >/dev/null 2>&1; then tmux kill-session -t ${exact} 2>/dev/null || true; fi`;
 }
 
-export function createBoxActions({ run, runStdin, pipe = null, hostKeyPolicy = 'accept-new', sshConfigFile, controlDir, controlPersist }) {
+export function createBoxActions({ run, runStdin, pipe = null, hostKeyPolicy = 'accept-new', sshConfigFile, knownHostsFile, controlDir, controlPersist }) {
   const paneFlight = createSingleFlight();
   async function runRemote(box, remote, timeout) {
-    const argv = buildProbeArgv(box, remote, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+    const argv = buildProbeArgv(box, remote, { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
     return run(argv, { timeout });
   }
 
@@ -811,7 +811,7 @@ export function createBoxActions({ run, runStdin, pipe = null, hostKeyPolicy = '
       let argv;
       try {
         const stored = storedUploadName(name);
-        argv = buildProbeArgv(box, buildUploadRemote(stored), { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+        argv = buildProbeArgv(box, buildUploadRemote(stored), { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
       } catch (e) {
         return { ok: false, error: e?.message || 'invalid upload' };
       }
@@ -832,7 +832,7 @@ export function createBoxActions({ run, runStdin, pipe = null, hostKeyPolicy = '
       if (typeof runStdin !== 'function') return { ok: false, error: 'stdin exec not supported' };
       let argv;
       try {
-        argv = buildProbeArgv(box, script, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+        argv = buildProbeArgv(box, script, { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
       } catch (e) {
         return { ok: false, error: e?.message || 'invalid box' };
       }
@@ -852,7 +852,7 @@ export function createBoxActions({ run, runStdin, pipe = null, hostKeyPolicy = '
     // validated argv path as every probe (assertBoxSafe inside buildProbeArgv).
     openAudioSink(box) {
       if (typeof pipe !== 'function') throw new Error('audio sink not supported');
-      const argv = buildProbeArgv(box, buildVoiceWriterRemote(), { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+      const argv = buildProbeArgv(box, buildVoiceWriterRemote(), { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
       return pipe(argv);
     },
     // After an upload lands, type its quoted path into the box session's

@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { buildAttachArgv, buildProbeArgv, buildSetupArgv, buildProvisionArgv, buildControlExitArgv, buildControlCheckArgv, buildControlPathArgv, buildControlForwardArgv, buildControlCancelArgv, sanitizeSession, PANE_ID_RE, ATTACH_NO_SESSION_EXIT, terminalOwnsSession } from '../src/server/sshCommand.js';
+import { buildAttachArgv, buildProbeArgv, buildSetupArgv, buildProvisionArgv, buildControlExitArgv, buildControlCheckArgv, buildControlPathArgv, buildControlForwardArgv, buildControlCancelArgv, sanitizeSession, PANE_ID_RE, ATTACH_NO_SESSION_EXIT, terminalOwnsSession, isKnownHostsPath, KNOWN_HOSTS_PATH_RE } from '../src/server/sshCommand.js';
 
 test('buildAttachArgv does not expose an unused size parameter', () => {
   expect(buildAttachArgv).toHaveLength(2);
@@ -392,5 +392,70 @@ test('isDuplicateSessionName is terminalOwnsSession without the configured name'
       expect(isDuplicateSessionName(configured, name), `${configured} / ${name}`)
         .toBe(name !== configured && terminalOwnsSession(configured, name));
     }
+  }
+});
+
+// --- the server's own known_hosts file (user-manager mode) ---
+
+const KH = '/srv/t/data/known_hosts';
+const KH_OPT = `UserKnownHostsFile=${KH}`;
+const CONNECTING = [
+  ['buildAttachArgv', (box, opts) => buildAttachArgv(box, 'web', opts)],
+  ['buildProbeArgv', (box, opts) => buildProbeArgv(box, 'true', opts)],
+  ['buildSetupArgv', (box, opts) => buildSetupArgv(box, 'echo hi', opts)],
+  ['buildProvisionArgv', (box, opts) => buildProvisionArgv(box, 'echo hi', opts)],
+];
+const KH_BOXES = [
+  [{ host: 'prod' }, {}],
+  [{ host: 'box.example.com', user: 'u', port: 2222, proxyJump: 'jump.example.com' }, { sshConfigFile: '/srv/t/ssh_config', controlDir: '/srv/t/data/cm', controlPersist: 60, hostKeyPolicy: 'yes' }],
+];
+
+test('isKnownHostsPath: an absolute path of plain characters, nothing ssh would expand or split', () => {
+  for (const ok of ['/opt/tmuxifier/data/known_hosts', '/srv/a_b-c.d@e+f,g/known_hosts']) {
+    expect(isKnownHostsPath(ok), ok).toBe(true);
+  }
+  for (const bad of ['data/known_hosts', '~/x', '/a b/k', '/a%b/k', '/a${HOME}/k', '/a"b/k', "/a'b/k", '/a\nb', '/a\tb', '/a=b', '/a:b', '', undefined, null, 42]) {
+    expect(isKnownHostsPath(bad), JSON.stringify(bad)).toBe(false);
+  }
+  expect(KNOWN_HOSTS_PATH_RE.test('/opt/tmuxifier/data/known_hosts')).toBe(true);
+});
+
+for (const [name, build] of CONNECTING) {
+  test(`${name}: knownHostsFile adds UserKnownHostsFile and UpdateHostKeys=yes right after StrictHostKeyChecking and changes nothing else`, () => {
+    for (const [box, opts] of KH_BOXES) {
+      const plain = build(box, opts);
+      const expected = [...plain];
+      const at = expected.findIndex((a) => a.startsWith('StrictHostKeyChecking='));
+      expect(at).toBeGreaterThan(0);
+      expected.splice(at + 1, 0, '-o', KH_OPT, '-o', 'UpdateHostKeys=yes');
+      expect(build(box, { ...opts, knownHostsFile: KH })).toEqual(expected);
+      // Unset in any spelling is today's argv, byte for byte.
+      for (const unset of [undefined, null, '']) {
+        expect(build(box, { ...opts, knownHostsFile: unset })).toEqual(plain);
+      }
+      expect(plain.some((a) => a.includes('UserKnownHostsFile') || a.includes('UpdateHostKeys'))).toBe(false);
+    }
+  });
+
+  test(`${name}: a knownHostsFile ssh would split or expand is refused, never escaped`, () => {
+    for (const bad of ['/a b/k', '/a%b/k', '/a${HOME}/k', 'data/known_hosts', 42]) {
+      expect(() => build({ host: 'prod' }, { knownHostsFile: bad }), JSON.stringify(bad)).toThrow(/unsafe known_hosts path/);
+    }
+  });
+}
+
+test('the control commands and ssh -G make no connection, so they carry no UserKnownHostsFile', () => {
+  const box = { host: 'box.example.com', user: 'u' };
+  const opts = { controlDir: '/srv/t/data/cm', knownHostsFile: KH };
+  const argvs = [
+    buildControlExitArgv(box, opts),
+    buildControlCheckArgv(box, opts),
+    buildControlPathArgv(box, opts),
+    buildControlForwardArgv(box, '/home/u/.tmuxifier-mail/sock', '/srv/t/data/mail/abc.sock', opts),
+    buildControlCancelArgv(box, '/home/u/.tmuxifier-mail/sock', '/srv/t/data/mail/abc.sock', opts),
+  ];
+  for (const argv of argvs) {
+    expect(Array.isArray(argv)).toBe(true);
+    expect(argv.some((a) => String(a).includes('UserKnownHostsFile'))).toBe(false);
   }
 });

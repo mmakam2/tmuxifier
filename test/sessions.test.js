@@ -629,3 +629,20 @@ test('ensureSizedViewer attaches only, when told the session is not the terminal
   expect(spawned[0].at(-1)).not.toContain('new-session');
   expect(spawned[1].at(-1)).toBe('tmux -u new-session -A -s main');
 });
+
+test('knownHostsFile reaches the attach and the provision argv; without it neither names a file', () => {
+  const KH = 'UserKnownHostsFile=/srv/t/data/known_hosts';
+  const argvs = (opts) => {
+    const seen = [];
+    const mgr = createSessionManager({ spawn: (_cmd, argv) => { seen.push(argv); return fakePty(); }, ...opts });
+    mgr.open({ key: 'kh1', box: { host: 'h' }, session: 'web', size: { cols: 80, rows: 24 } });
+    mgr.provision({ key: provisionKey('kh1'), box: { host: 'h' }, script: 'echo hi' });
+    return seen;
+  };
+  const withFile = argvs({ knownHostsFile: '/srv/t/data/known_hosts' });
+  expect(withFile).toHaveLength(2);
+  for (const argv of withFile) expect(argv).toContain(KH);
+  const without = argvs({});
+  expect(without).toHaveLength(2);
+  for (const argv of without) expect(argv.some((a) => String(a).includes('UserKnownHostsFile'))).toBe(false);
+});

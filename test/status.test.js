@@ -1399,3 +1399,21 @@ test('checkBox and checkAgents: pane rows with no session rows carry no panes ke
   // Even a pane row that fails validation contradicts "no sessions".
   expect(await checker('__PANE__ garbage').checkBox({ host: 'h' })).not.toHaveProperty('panes');
 });
+
+test('knownHostsFile reaches the probe and the light agent probe; without it neither names a file', async () => {
+  const KH = 'UserKnownHostsFile=/srv/t/data/known_hosts';
+  const argvs = async (opts) => {
+    const seen = [];
+    const run = async (argv) => { seen.push(argv); return { code: 255, stdout: '', stderr: 'timeout' }; };
+    const c = createStatusChecker({ run, ...opts });
+    await c.checkBox({ id: 'kh1', host: 'h' });
+    await c.checkAgents({ id: 'kh2', host: 'h2' });
+    return seen.filter((a) => !a.includes('-O') && !a.includes('-G'));
+  };
+  const withFile = await argvs({ knownHostsFile: '/srv/t/data/known_hosts' });
+  expect(withFile.length).toBeGreaterThanOrEqual(2);
+  for (const argv of withFile) expect(argv).toContain(KH);
+  const without = await argvs({});
+  expect(without.length).toBeGreaterThanOrEqual(2);
+  for (const argv of without) expect(argv.some((a) => String(a).includes('UserKnownHostsFile'))).toBe(false);
+});

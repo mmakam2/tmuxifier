@@ -68,8 +68,7 @@ credentials being installed.
 
 Removing a box closes any local terminal process for that box and best-effort kills the
 configured remote tmux session before deleting the box. It does **not** forget the host's
-`known_hosts` entry: the machine still exists, and that file is shared with your ordinary ssh
-usage.
+`known_hosts` entry: the machine still exists, and its key has not changed.
 
 ## Additional tools
 

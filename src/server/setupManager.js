@@ -118,7 +118,7 @@ export function createSetupManager({
   // existing test constructs — same pattern as seed/pushStatusline/pushAgentHooks.
   getScript = null,
   load, save,
-  hostKeyPolicy = 'accept-new', sshConfigFile, controlDir, controlPersist,
+  hostKeyPolicy = 'accept-new', sshConfigFile, knownHostsFile, controlDir, controlPersist,
   now = () => new Date().toISOString(),
   nowMs = () => Date.now(),
   makeId = randomUUID,
@@ -334,7 +334,7 @@ export function createSetupManager({
   // for password prompts). Registering the handle under the job id is what
   // makes cancelForBox able to kill whichever of the two is in flight.
   async function streamRemote(j, box, script, { onStderr = null, timeoutMs = taskTimeoutMs } = {}) {
-    const argv = buildSetupArgv(box, script, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+    const argv = buildSetupArgv(box, script, { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
     // Coalesced log persistence: a chatty install emits thousands of chunks,
     // and a full-history save per chunk is a multi-MB stringify each time.
     // Status/phase transitions still persist immediately; finish() flushes

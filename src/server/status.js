@@ -449,7 +449,7 @@ function cleanStatusError(err) {
 }
 
 export function createStatusChecker({
-  run, hostKeyPolicy = 'accept-new', sshConfigFile, controlDir, controlPersist, reapStaleMaster,
+  run, hostKeyPolicy = 'accept-new', sshConfigFile, knownHostsFile, controlDir, controlPersist, reapStaleMaster,
   hasLiveSession, masterAlive, sessionHasOutput, now = () => Date.now(),
 }) {
   const remote = PROBE_REMOTE;
@@ -492,7 +492,7 @@ export function createStatusChecker({
   // object and never throws — an unsafe box or thrown error becomes unreachable.
   async function probe(box) {
     try {
-      const argv = buildProbeArgv(box, remote, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+      const argv = buildProbeArgv(box, remote, { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
       const res = await run(argv);
       // A leftover socket disables multiplexing; reap it so the next connect
       // re-establishes a clean master (regardless of this probe's outcome).
@@ -643,7 +643,7 @@ export function createStatusChecker({
           const alive = masterAlive ? await masterAlive(box) : false;
           if (!alive) return null;
         }
-        const argv = buildProbeArgv(box, AGENT_REMOTE, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+        const argv = buildProbeArgv(box, AGENT_REMOTE, { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
         const res = await run(argv);
         if (!res || res.code !== 0) return null;
         const out = tmuxState(res.stdout);

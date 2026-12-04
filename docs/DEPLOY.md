@@ -28,7 +28,7 @@ the unit, start, and the check that the fleet key does not open this host).
 | `.env` | no (gitignored) | All `TMUXIFIER_*` config, incl. password hash + cookie secret (mode `0600`) |
 | `config.json` | no (gitignored) | Optional camelCase alternative to `.env`. The server never writes it |
 | `tls/` | no (gitignored) | `cert.pem` / `key.pem` for HTTPS (private key stays out of git) |
-| `data/` | no (gitignored) | `boxes.json`, `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (LXC power/deprovision job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `auth-state.json` (the logout session-revocation watermark), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`) |
+| `data/` | no (gitignored) | `boxes.json`, `known_hosts` (under the sandboxed unit, the server's own SSH known hosts, with ssh-keygen's backup `known_hosts.old`), `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (LXC power/deprovision job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `auth-state.json` (the logout session-revocation watermark), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`) |
 | `deploy/tmuxifier.service` | yes | Sample systemd unit: a non-root, sandboxed service (no secrets) |
 | `deploy/tmuxifier.tmpfiles.conf` | yes | Companion to the unit: creates the Host Shell's tmux socket directory |
 | `.env.example` | yes | Template for `.env` |
@@ -38,7 +38,7 @@ They are the only parts of that home the unit shows the server:
 
 | Path | Access | Used for |
 | --- | --- | --- |
-| `~/.ssh` | read-write | the management key, `config` and `known_hosts` (ssh appends to it) |
+| `~/.ssh` | read-only | the management key and `config`. The server keeps its own `known_hosts` in `data/known_hosts` (see [The server's known_hosts](#the-servers-known_hosts)) |
 | `~/.tmuxifier-uploads` | read-write | files pasted or dropped into the Host Shell |
 | `~/.tmuxifier-agent` | read-only | the Host Shell's agent state markers |
 | `~/.codex/auth.json` | read-only, when present at start | seeding a box with your Codex login (restart the service after `codex login`, see [Limits to know](#limits-to-know)) |
@@ -214,8 +214,10 @@ If you uploaded only the private key, recreate its public half:
 ssh-copy-id -i ~/.ssh/id_ed25519.pub user@box
 ```
 
-**3. Confirm a passwordless connection** from the service user's shell (Tmuxifier runs the exact
-same `ssh`, so if this works, adding the box in the UI will too):
+**3. Confirm a passwordless connection** from the service user's shell (Tmuxifier runs the same
+`ssh` with the same key and config, so if this works, adding the box in the UI will too; under
+the sandboxed unit it keeps its own list of host keys, see [The server's
+known_hosts](#the-servers-known_hosts)):
 
 ```bash
 ssh user@box 'tmux -V'   # connects with no password prompt
@@ -445,10 +447,11 @@ sudo sshd -T | grep -i denyusers               # prints: denyusers tmuxifier
 
 If the last command prints nothing, the rule did not take effect (see the `Include` note below).
 
-Why: the server can write `~/.ssh` (ssh appends to `known_hosts` there), so it can write
-`~/.ssh/authorized_keys`. Without this rule a compromised server could authorize its own key and
-log in to the host as the service user, outside the sandbox. The rule stops only sshd; you still
-become the user from an admin shell with `sudo -iu tmuxifier`. Debian and Ubuntu read
+Why: with the host access block a compromised server runs as the service user through the Host
+Shell, so it can write `~/.ssh/authorized_keys`. Without this rule it could authorize its own key
+and keep a login to the host that no longer depends on the server. Without the block the server
+cannot write that file (the unit binds `~/.ssh` read-only), and the rule is a second lock. The
+rule stops only sshd; you still become the user from an admin shell with `sudo -iu tmuxifier`. Debian and Ubuntu read
 `/etc/ssh/sshd_config.d/*.conf`. If your `sshd_config` has no `Include` for that directory, put
 the line in `sshd_config` itself, above any `Match` block.
 
@@ -609,11 +612,11 @@ The unit makes the file system read-only (`ProtectSystem=strict`) and opens only
 needs:
 
 - **Writable:** `/opt/tmuxifier/data`; `/opt/tmuxifier/vendor/whisper`, if it existed when the
-  service started; `~/.ssh` (ssh appends to `known_hosts`, and `ssh-keygen -R` rewrites it by
-  rename, so the directory, not the file, has to be writable); `~/.tmuxifier-uploads`; the Host
-  Shell's tmux socket directory, `/tmp/tmux-<uid>` (host access block); and the service's own
-  private `/tmp`.
-- **Read-only:** `~/.tmuxifier-agent`, `~/.codex/auth.json` when present, and the rest of the
+  service started; `~/.tmuxifier-uploads`; the Host Shell's tmux socket directory,
+  `/tmp/tmux-<uid>` (host access block); and the service's own private `/tmp`. The server's
+  `known_hosts` is one of the files in `data/`.
+- **Read-only:** `~/.ssh` (the key and `config`), `~/.tmuxifier-agent`, `~/.codex/auth.json`
+  when present, and the rest of the
   checkout, including `.env`, `config.json`, `tls/`, `dist/` and `node_modules/`. The server
   process itself cannot rewrite its code or its configuration files, but it can write
   `vendor/whisper`, which holds a binary it runs; what a compromised server can do through the
@@ -636,30 +639,40 @@ is left out on purpose: it kills Node at start.
 
 The sandbox contains *partial* compromises well: an arbitrary file read or write, a path
 traversal, an argument injected into a child process, a hostile build step or dependency script.
-Those are stopped at `data/` and `~/.ssh` (the other writable paths above included).
+A write is stopped at `data/` (the other writable paths above included). A read is not stopped
+short of the fleet key: the server has to read `~/.ssh`, so an arbitrary file read reaches the
+private key there.
 
 Against *full* code execution in the server it changes the result on the host, not on the fleet:
 
 | A compromised server can… | Host access block present | Block removed |
 | --- | --- | --- |
-| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout | no, on two conditions |
-| run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, on two conditions |
-| change its own code or config | through the Host Shell, when the service user owns the checkout | no, on two conditions |
-| read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no, on two conditions |
+| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout | no, on one condition |
+| run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, on one condition |
+| change its own code or config | through the Host Shell, when the service user owns the checkout | no, on one condition |
+| read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no, on one condition |
 | use the fleet SSH key, the sealed secrets, the Proxmox token | yes | yes |
 
-Every "no" in the right-hand column holds only on two conditions:
+Every "no" in the right-hand column holds only on one condition:
 
 - **The fleet key opens no account on this host** (the check in step 9). The last row includes
   this host: an account that lists the fleet key in its `authorized_keys` is one the server can
   `ssh` into from inside the sandbox, with or without the block.
-- **Nobody runs `ssh`, `scp` or git over ssh as the service user without first reading
-  `~/.ssh/config`.** The server can write that file, and what it puts there runs outside the
-  sandbox (see [Limits to know](#limits-to-know)).
 
-Break either one and the server runs code unconfined, as the service user or as the account the
-key opens, and from there the rows above follow as in the left-hand column: such code owns the
-checkout, reads the home, and can edit the rc files and wait for the sudo password.
+Break it and the server runs code unconfined as the account the key opens, and from there the
+rows above follow as in the left-hand column: such code owns the checkout, reads the home, and
+can edit the rc files and wait for the sudo password.
+
+The condition is not the whole list. [Limits to know](#limits-to-know) still applies with the
+block removed, and one limit there is a way out of its own: the server can write
+`vendor/whisper`, and whoever later runs that tree by hand runs what the server left in it.
+
+There used to be a second condition. The unit bound `~/.ssh` read-write, so the server could
+write `~/.ssh/config`, and what it put there ran outside the sandbox the next time anyone ran
+ssh as the service user. The unit now binds the directory read-only. An install still on the
+earlier unit keeps that condition until the unit is installed again ([Updating an existing
+deployment](#updating-an-existing-deployment)), and a `config` written before then is still
+there: read it once.
 
 **Full code execution in the server is still the fleet.** The last row is why this is a first
 step and not the last one. Root on a box that hosts the Tmuxifier machine (a hypervisor in the
@@ -682,16 +695,21 @@ box list) is a way back to the host that no unit file can close.
   executes from it is root for the server: `npm install` or `npm run build` as root, `git` as
   root (a hook or a config in the repository), or a unit file installed from `deploy/` without
   reading it. That is the third route. Work in the checkout as the service user, never as root.
-- **The server can write `~/.ssh`,** `authorized_keys` included. The `DenyUsers` rule from step 4
-  is what stops that becoming a login to the host as the service user. It can also write
-  `~/.ssh/config`, and a `ProxyCommand`, `Match exec` or `LocalCommand` there runs outside the
-  sandbox the next time anyone runs `ssh`, `scp` or git over ssh as the service user: that is
-  the second of the conditions under the table. Before you run ssh by hand as the service user,
-  look at `~/.ssh/config`; better, distribute box keys from another account. The unit does not
-  bind
-  `config` read-only, because a single-file bind goes stale when an editor replaces the file,
-  which would hide new `Host` entries from the server until a restart. Making `~/.ssh` read-only,
-  with `known_hosts` kept under `data/`, is the proper fix and is not in this release.
+- **With the host access block, the server can still write `~/.ssh`.** The unit binds the
+  directory read-only, so the server process itself cannot. But through the Host Shell, or the
+  service user's systemd manager, it runs as that user with the whole home writable,
+  `authorized_keys` and `config` included. The `DenyUsers` rule from step 4 is what stops the
+  first becoming a login to the host, and a `ProxyCommand`, `Match exec` or `LocalCommand` in
+  the second runs the next time anyone runs `ssh`, `scp` or git over ssh as the service user.
+  With the block present, look at `~/.ssh/config` before you run ssh by hand as the service
+  user; better, distribute box keys from another account. Without the block the server has no
+  way to write either file.
+- **The server can read the fleet key and rewrite its own `known_hosts`.** Read-only is not
+  hidden: the private key in `~/.ssh` is readable, with or without the block. And
+  `data/known_hosts` is the server's to write, as `~/.ssh/known_hosts` was, so a compromised
+  server can add or remove host keys in its own list. It cannot change the list your by-hand
+  ssh uses, unless you point by-hand ssh at the server's list as well (the optional line under
+  [The server's known_hosts](#the-servers-known_hosts), which says what that costs).
 - **The server can write `vendor/whisper`** when the directory existed at start. If you later run
   `npm run setup-voice` by hand, you run a tree the server could have altered.
 - **The sandbox does not filter network traffic.** The server has to reach arbitrary boxes and
@@ -734,12 +752,72 @@ defaults: the unit makes only `<repo>/data` writable. Inside the repo folder is 
 self-contained principle asks for, and a root install without the sandbox is not limited by any
 of this.
 
+### The server's known_hosts
+
+Under the sandboxed unit the server does not use `~/.ssh/known_hosts`. Every ssh it starts is
+given `data/known_hosts` instead, and the ⚷ forget and the automatic ones (a deprovisioned
+guest, a freshly provisioned or re-addressed one) remove entries from that file. The rules for
+when a key may be forgotten are the same; only the file moved. `ssh-keygen` leaves its backup
+beside it as `data/known_hosts.old`.
+
+- **The first start copies your list.** If `data/known_hosts` does not exist and
+  `~/.ssh/known_hosts` does, the server copies it once, so every box stays pinned. If the copy
+  fails the server does not start, and the one line it prints names both files: copy the file
+  yourself, or create an empty `data/known_hosts` to start with no known hosts (every box is
+  then trusted on first contact, as on a new install). `~/.ssh/known_hosts` is never changed.
+- **ssh by hand keeps its own list.** In the Host Shell, or any shell of the service user, ssh
+  still reads and writes `~/.ssh/known_hosts`. Boxes known before the move are in both files. A
+  box added later asks you once when you first connect by hand, and forgetting a key in the app
+  does not forget it there (`ssh-keygen -R <host>` does). You can make by-hand ssh read the
+  server's list as well, with this in `~/.ssh/config`:
+
+  ```text
+  Host *
+    UserKnownHostsFile ~/.ssh/known_hosts /opt/tmuxifier/data/known_hosts
+  ```
+
+  Know what it costs before you add it: ssh accepts a host whose key is in either file, and the
+  second file is the server's to write. A compromised server could then make your by-hand ssh
+  accept a key of its choosing. Without the line you answer ssh's question once per new box,
+  and the server has no say in what your own ssh trusts.
+- **Pinning a box for the server by hand.** A connection you make by hand pins the box in your
+  list, not the server's. Under the default policy that changes nothing: the server accepts a
+  new box's key on its own first contact. With `TMUXIFIER_HOSTKEY_POLICY=yes` it never accepts
+  an unknown key, so pin each new box in the server's list yourself, as the service user, and
+  check the fingerprint ssh shows you:
+
+  ```bash
+  ssh -o UserKnownHostsFile=/opt/tmuxifier/data/known_hosts user@box true
+  ```
+
+- **A jump host's key is yours to pin.** ssh starts the hop of a `ProxyJump` box as a second
+  ssh that gets none of the server's options, so the hop is checked against
+  `~/.ssh/known_hosts` under your own ssh settings, as it always was. Connect to a new jump
+  host once by hand as the service user. An ssh config that makes ssh accept an unknown hop by
+  itself no longer records the hop's key when the server makes the connection (the server
+  cannot write that file), so the hop would be accepted again each time.
+- **Nothing in your ssh config may make the server's ssh write under `~/.ssh`.** The usual case
+  is a `ControlPath ~/.ssh/…` with `ControlMaster auto` that applies to a jump host: the hop
+  cannot create its socket there, and every box behind it becomes unreachable. Point such a
+  path at a directory the server can write, for example `/opt/tmuxifier/data/cm/hop-%C`, or
+  leave multiplexing off for the hop. (For the box itself the server sets its own `ControlPath`
+  under `data/cm`, so only hops are affected.)
+- **Your own `UserKnownHostsFile` and `UpdateHostKeys` do not apply to boxes.** The server's
+  command line wins over what `~/.ssh/config` or `TMUXIFIER_SSH_CONFIG` sets for the box itself:
+  it names its own file and asks ssh to keep recording a box's other host keys. **Nor are that
+  file's contents copied.** The first start copies `~/.ssh/known_hosts` and nothing else. If
+  your boxes are pinned in another file, copy it to `data/known_hosts` yourself, as the service
+  user and before the first start on this version (`install -m 600 <your file>
+  /opt/tmuxifier/data/known_hosts`), or every box is trusted afresh on first contact.
+
+A root install without the sandbox is unchanged: it keeps `~/.ssh/known_hosts`, shared with
+your ordinary ssh.
+
 ## Running without host access
 
 A deployment that does not want the Host Shell can remove the host access block and get a server
 with no way of its own to run anything outside the sandbox (what remains is under [Limits to
-know](#limits-to-know): a `~/.ssh/config` the server wrote, and an account on this host that
-trusts the fleet key). In `/etc/systemd/system/tmuxifier.service`, delete every line from the
+know](#limits-to-know): an account on this host that trusts the fleet key). In `/etc/systemd/system/tmuxifier.service`, delete every line from the
 one that contains `host access: BEGIN` through the one that contains
 `host access: END`:
 
@@ -799,6 +877,9 @@ server, no longer root, cannot bind it. Move it to a port of 1024 or above first
    ```
 
    If `config` names paths under `/root` (`IdentityFile`, `Include`), change them to the new home.
+   `known_hosts` is copied so that the first start can take it into `data/known_hosts` ([The
+   server's known_hosts](#the-servers-known_hosts)); without it every box is trusted afresh on
+   first contact.
 4. Check that the key does not open this host: run the command from step 9 of [Install the
    service](#install-the-service). Here the service user's key is root's old key, so root's own
    `/root/.ssh/authorized_keys` is the first place to look. Remove that key's line from each file
@@ -920,9 +1001,23 @@ sudo rm "$NEW_UNIT" "$NEW_TMPF"
 
 `.env`, `tls/`, and `data/` are gitignored, so `git pull` never touches your secrets or state.
 
+**The unit now binds `~/.ssh` read-only.** If your installed unit still has
+`BindPaths=/home/tmuxifier/.ssh`, the comparison above shows that line changing to
+`BindReadOnlyPaths=`. Install it as above. With or without the new unit, the first start on this
+version copies `~/.ssh/known_hosts` to `data/known_hosts` once and the server uses that file from
+then on ([The server's known_hosts](#the-servers-known_hosts)); until the unit is installed
+again, `~/.ssh` simply stays writable for the server. Three things to check before the restart,
+all in that section: host keys you keep in a file other than `~/.ssh/known_hosts` are not
+copied; an ssh config that writes under `~/.ssh` for a jump host stops working under the new
+unit; and the server refuses to start, with a line that says so, if the path of its data
+folder holds anything but ASCII letters, digits and `_ . @ + , -` (ssh could not be given such
+a path). If you ever go back to an earlier version, put the earlier unit back with it: earlier
+code under the read-only unit cannot record a new box's key or forget an old one.
+
 **An install that runs as root keeps working.** The unit you installed is a copy in
 `/etc/systemd/system/`, `git pull` does not touch it, and without
-`TMUXIFIER_HOST_RUNNER=user-manager` the server runs everything as it always did. Do not copy the
+`TMUXIFIER_HOST_RUNNER=user-manager` the server runs everything as it always did, its
+`~/.ssh/known_hosts` included. Do not copy the
 new `deploy/tmuxifier.service` over a root install's unit: it names a user your host does not
 have. One thing is different for everyone after an update: the Host Shell's shell choice (✎ in
 the sidebar) is saved in `data/local-shell.json` instead of `config.json`, and a `localShell`

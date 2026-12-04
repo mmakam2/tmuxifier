@@ -45,7 +45,7 @@ export const TERM_NO_SESSION_CODE = 4005;
 // several keys.
 export const LOCAL_GROUP = '__local__';
 
-export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSeconds = 45, spawnEnv = process.env, sshConfigFile, controlDir, controlPersist, localSession = 'local', maxViewersPerBox = 8, spawn = nodePty.spawn } = {}) {
+export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSeconds = 45, spawnEnv = process.env, sshConfigFile, knownHostsFile, controlDir, controlPersist, localSession = 'local', maxViewersPerBox = 8, spawn = nodePty.spawn } = {}) {
   const entries = new Map(); // key -> entry
 
   // Bytes of recent PTY output kept per session so a reattaching client gets the
@@ -146,7 +146,7 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
     // reuse branch above: a viewer already holding a PTY must always be able to
     // reconnect, even once the cap is reached.
     assertViewerRoom(group);
-    const argv = buildAttachArgv(box, session, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist, attachOnly: attachOnly === true });
+    const argv = buildAttachArgv(box, session, { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist, attachOnly: attachOnly === true });
     const pty = spawn('ssh', argv, {
       name: 'xterm-256color',
       cols: size.cols,
@@ -215,7 +215,7 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
       if (existing.graceTimer) { clearTimeout(existing.graceTimer); existing.graceTimer = null; }
       return existing;
     }
-    const argv = buildProvisionArgv(box, script, { hostKeyPolicy, sshConfigFile, controlDir, controlPersist });
+    const argv = buildProvisionArgv(box, script, { hostKeyPolicy, sshConfigFile, knownHostsFile, controlDir, controlPersist });
     const pty = spawn('ssh', argv, {
       name: 'xterm-256color',
       cols: 120,

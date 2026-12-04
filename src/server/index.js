@@ -54,6 +54,7 @@ import { createProxmoxInventory, mergeProxmoxStatus } from './proxmoxInventory.j
 import { createProxmoxLifecycleStore } from './proxmoxLifecycleStore.js';
 import { createProxmoxLifecycleManager } from './proxmoxLifecycle.js';
 import { createKnownHosts } from './knownHosts.js';
+import { seedKnownHosts } from './knownHostsSeed.js';
 import { createAiAuthSeeder } from './aiAuthSeed.js';
 import { createStatuslinePusher } from './claudeStatusline.js';
 import { createAgentHooksPusher } from './claudeAgentHooks.js';
@@ -86,13 +87,25 @@ if (cfgError) {
 
 fs.mkdirSync(config.controlDir, { recursive: true, mode: 0o700 });
 
+// The server's own known_hosts (user-manager only; `direct` has no file and this does nothing).
+// Before anything below can run ssh: an install that pinned its boxes in ~/.ssh/known_hosts
+// keeps every pin. A copy that fails stops the start (knownHostsSeed.js says why).
+try {
+  if (seedKnownHosts({ file: config.knownHostsFile, home: os.homedir() }) === 'copied') {
+    console.error(`copied the known hosts in ${path.join(os.homedir(), '.ssh', 'known_hosts')} to ${config.knownHostsFile} (once; the server now keeps its own)`);
+  }
+} catch (e) {
+  console.error(String((e && e.message) || e));
+  process.exit(1);
+}
+
 const store = createStore({ dataDir: config.dataDir });
 // The Host Shell's shell framework lives in data/local-shell.json (the repo folder,
 // config.json included, can be read-only). A `localShell` still in config.json, or
 // the default, is the fallback until the choice is saved once.
 const localShellStore = createLocalShellStore({ dataDir: config.dataDir });
 config.localShell = initialShell(localShellStore, config.localShell);
-const sessions = createSessionManager({ hostKeyPolicy: config.hostKeyPolicy, graceSeconds: config.graceSeconds, sshConfigFile: config.sshConfigFile, controlDir: config.controlDir, controlPersist: config.controlPersist });
+const sessions = createSessionManager({ hostKeyPolicy: config.hostKeyPolicy, graceSeconds: config.graceSeconds, sshConfigFile: config.sshConfigFile, knownHostsFile: config.knownHostsFile, controlDir: config.controlDir, controlPersist: config.controlPersist });
 // Where the server's own local work runs, decided here once from config.hostRunner (server.js
 // reads the same value for the Host Shell's attach-only form; nothing else decides it):
 //   direct (the default): everything below is constructed exactly as it always was.
@@ -116,6 +129,7 @@ const boxActions = createBoxActions({
   pipe: (argv) => sshPipe(argv),
   hostKeyPolicy: config.hostKeyPolicy,
   sshConfigFile: config.sshConfigFile,
+  knownHostsFile: config.knownHostsFile,
   controlDir: config.controlDir,
   controlPersist: config.controlPersist,
 });
@@ -209,6 +223,7 @@ const setupManager = createSetupManager({
   save: (jobs) => setupStore.save(jobs),
   hostKeyPolicy: config.hostKeyPolicy,
   sshConfigFile: config.sshConfigFile,
+  knownHostsFile: config.knownHostsFile,
   controlDir: config.controlDir,
   controlPersist: config.controlPersist,
   // Post-setup AI-auth seeding: the job seeds itself on reaching done, so a
@@ -252,6 +267,7 @@ const statusChecker = createStatusChecker({
   run: (argv) => sshRun(argv),
   hostKeyPolicy: config.hostKeyPolicy,
   sshConfigFile: config.sshConfigFile,
+  knownHostsFile: config.knownHostsFile,
   controlDir: config.controlDir,
   controlPersist: config.controlPersist,
   // Let a status probe clean up a stale ControlMaster socket it detects, so a
@@ -376,6 +392,7 @@ async function createAgentMail() {
     sshOpts: {
       hostKeyPolicy: config.hostKeyPolicy,
       sshConfigFile: config.sshConfigFile,
+      knownHostsFile: config.knownHostsFile,
       controlDir: config.controlDir,
       controlPersist: config.controlPersist,
     },
@@ -464,7 +481,7 @@ const makeProxmoxClient = (host) => createProxmoxClient({ host, timeoutMs: confi
 const defaultPublicKey = createDefaultKeyProvider({
   read: () => readDefaultPublicKey({ configuredPath: config.pveDefaultPubKeyPath, home: os.homedir() }),
 });
-const knownHosts = createKnownHosts();
+const knownHosts = createKnownHosts({ file: config.knownHostsFile });
 const provisionManager = createProvisionManager({
   proxmoxStore,
   netboxStore,
@@ -577,6 +594,7 @@ const agentWatch = config.agentWatch
       buildProbeArgv(box, WATCH_REMOTE, {
         hostKeyPolicy: config.hostKeyPolicy,
         sshConfigFile: config.sshConfigFile,
+        knownHostsFile: config.knownHostsFile,
         controlDir: config.controlDir,
         controlPersist: config.controlPersist,
       }),

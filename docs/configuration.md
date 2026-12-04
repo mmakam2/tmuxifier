@@ -111,6 +111,9 @@ setting works there under its camelCase name. The UI saves the Host Shell's `loc
 until the first save, and it does not have an env key.
 `TMUXIFIER_SSH_CONFIG`/`sshConfigFile` is passed to `ssh` as `-F`, so it is an alternate config
 file for Tmuxifier's SSH commands, not an extra file merged with `~/.ssh/config`.
+Under the sandboxed unit the server keeps its host keys in `data/known_hosts`, not
+`~/.ssh/known_hosts`, and a `UserKnownHostsFile` in either ssh config does not apply to boxes
+([DEPLOY.md](DEPLOY.md#the-servers-known_hosts)). There is no setting for it.
 Unlike the `.env` string form (`TMUXIFIER_PASSKEY_ONLY`, which additionally accepts `0`, `no` or
 `false` alongside `off`), the `config.json` key `passkeyOnlyKillSwitch` is a plain boolean —
 `true` engages the break-glass kill switch, `false` or an absent key does not.

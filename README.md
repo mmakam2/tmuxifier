@@ -387,8 +387,9 @@ address takes one `openssl` command — see
 
 The sample systemd unit runs the server as a dedicated non-root user inside a systemd sandbox, so
 a partial compromise (an arbitrary file read or write, a path traversal, an argument injected into
-a child process, a hostile build step or dependency script) is stopped at `data/` and `~/.ssh`,
-and the Host Shell is that user's shell, where `sudo -i` asks for a password. It does not hide the
+a child process, a hostile build step or dependency script) can write only `data/` and the few
+other paths the unit opens (`~/.ssh` is read-only for the server, though still readable), and the
+Host Shell is that user's shell, where `sudo -i` asks for a password. It does not hide the
 fleet's SSH key from a server whose code is fully compromised: [docs/DEPLOY.md](docs/DEPLOY.md#what-the-sandbox-protects)
 says what the sandbox stops and what it leaves open.
 

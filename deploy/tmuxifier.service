@@ -12,7 +12,7 @@
 #     [Unit], in the /run/user/1001 paths and in the /tmp/tmux-1001 path;
 #   - the same user name and uid in deploy/tmuxifier.tmpfiles.conf;
 #   - the node path in ExecStart=, if it is not /usr/bin/node.
-# The user's home needs an existing ~/.ssh (keys, config, known_hosts); the user
+# The user's home needs an existing ~/.ssh (the key and config); the user
 # needs a systemd user manager that can run when nobody is logged in (`loginctl
 # enable-linger tmuxifier`), which is what the host access block below talks to.
 #
@@ -70,10 +70,11 @@ ReadWritePaths=/opt/tmuxifier/data
 # restart the service, before using the in-app voice install.
 ReadWritePaths=-/opt/tmuxifier/vendor/whisper
 # /home is an empty tmpfs; only what the server needs is bound back in. The ssh
-# directory is read-write for known_hosts; a missing optional path (a leading
+# directory is read-only: the server reads the key and config there and keeps
+# its own known_hosts in data/known_hosts. A missing optional path (a leading
 # "-") is skipped instead of stopping the service.
 ProtectHome=tmpfs
-BindPaths=/home/tmuxifier/.ssh
+BindReadOnlyPaths=/home/tmuxifier/.ssh
 BindPaths=-/home/tmuxifier/.tmuxifier-uploads
 BindReadOnlyPaths=-/home/tmuxifier/.tmuxifier-agent
 BindReadOnlyPaths=-/home/tmuxifier/.codex/auth.json

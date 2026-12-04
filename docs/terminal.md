@@ -421,12 +421,14 @@ If a box's SSH host key changes (e.g. it was rebuilt at the same address), ssh's
 man-in-the-middle defense refuses the connection: the dot stays red but its tooltip reads "Host
 key changed — verify the box," and the row gains a ⚷ **Forget host key** action. It's
 confirm-gated — only use it once you've verified the rebuild yourself — and removes the stale
-`~/.ssh/known_hosts` entry, then reopens the terminal for a fresh key exchange. Tmuxifier never
+`known_hosts` entry, then reopens the terminal for a fresh key exchange. (Under the sandboxed
+unit that is the server's own `data/known_hosts`, and ssh you run by hand keeps a separate list:
+see [DEPLOY.md](DEPLOY.md#the-servers-known_hosts). A root install uses `~/.ssh/known_hosts`.) Tmuxifier never
 clears a `known_hosts` entry just because a connection failed: the only automatic clearing
 happens when Tmuxifier itself proves the old machine is gone (a verified Proxmox deprovision) or
 just created the new one (provisioning a container onto a freshly assigned address, e.g. a
-NetBox-recycled IP); ordinary box removal leaves `known_hosts` untouched since it's shared with
-your regular ssh usage.
+NetBox-recycled IP); ordinary box removal leaves `known_hosts` untouched, since the machine still
+exists.
 
 ## Phone mode
 

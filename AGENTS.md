@@ -47,6 +47,7 @@ Configuration, secrets, and runtime state all live **inside the repo** (all giti
   | `ui-settings.json` | theme + working-agent animation + sidebar graph flag | — |
   | `local-shell.json` | the Host Shell's shell framework choice (`none`/`omz`/`omb`) | — |
   | `voice.json` | voice enable flag + model choice | — |
+  | `known_hosts` (+ `.old`) | the server's own SSH known hosts, in `user-manager` mode only: copied once from `~/.ssh/known_hosts`, then written by ssh and `ssh-keygen -R`, not by `jsonFile.js` (`0600` through the unit's `UMask`) | — |
   | `icons/`, `app/`, `cm/` | scraped favicons; the published APK (served by `GET /api/devices/apk`, never committed); SSH ControlMaster sockets | — |
 
 When adding a config knob or persisted file, keep it under the repo folder. Don't depend on
@@ -256,7 +257,9 @@ injected as arguments — that is what makes them testable without mocks. Follow
   `config.json` parsing. `hostRunner` is `direct` (the default, and what every root install keeps)
   or `user-manager` (set by the shipped unit, not `.env`); any other value refuses to load rather
   than coercing, because a sandboxed unit that expects the second must never silently run as the
-  first. The server never writes `config.json`.
+  first. The server never writes `config.json`. `knownHostsFile` follows from the mode and is
+  not a knob: `<dataDir>/known_hosts` in `user-manager`, absent in `direct`; a data folder whose
+  path ssh would split or expand (`isKnownHostsPath`) refuses to load in `user-manager`.
 - `hostRunner.js` — the way out of the server's sandbox and the only builder of
   `systemd-run --user` (never `--scope`; see the rule above). `createHostRunner()` offers `start`
   (detached, `Type=forking`: the Host Shell's tmux), `run`/`runStdin` (a script), `exec` (a
@@ -467,7 +470,20 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   for any other, `buildAttachArgv`'s `attachOnly` builds `has-session -t '=name' || exit 94`, then
   `attach-session`, under `sh -c`, the name validated, never rewritten. `buildControlForwardArgv`/`buildControlCancelArgv` (agent
   mail's `-O forward|cancel -R <box path>:<local path>`) re-check both paths, the box one built
-  from a box-reported `$HOME`, right before they become one argv element.
+  from a box-reported `$HOME`, right before they become one argv element. With
+  `opts.knownHostsFile` (the sandboxed server's own `data/known_hosts`; `~/.ssh` is read-only
+  there) the three connecting builders, attach, probe/setup and provision, add
+  `-o UserKnownHostsFile=<file>` and `-o UpdateHostKeys=yes` after `StrictHostKeyChecking`
+  (`hostKeyArgs`); without it the argv is what it always was. The path is validated
+  (`KNOWN_HOSTS_PATH_RE`), never escaped: ssh splits that value on blanks and expands `%`, `~`
+  and `${VAR}`. `UpdateHostKeys` is named because ssh turns its default off once it is given a
+  file, and a box would then be pinned on one key instead of all it proves. A `ProxyJump` hop
+  never sees either option (ssh starts it with only `-l`, `-F`, `-v` and the port), so a hop is
+  checked against `~/.ssh/known_hosts` as before. Every site that builds a connecting argv must
+  pass the option on: `test/knownHostsWiring.test.js` reads every `src/server` module for calls
+  of the four builders (an options object handed on whole has to be added to its short list)
+  and refuses an `ssh` started anywhere but `sshRun.js` and `sessions.js`. Measured facts
+  K1-K5 are in `docs/superpowers/specs/2026-12-04-readonly-ssh-dir-design.md`.
 - `sshRun.js` — one-shot ssh, `sshStream` (streaming; `timeout: 0` = resident, no kill timer),
   `sshRunStdin`, `sshPipe`.
 - `boxActions.js` — per-box ops over the ControlMaster: tmux/framework/tool install
@@ -568,7 +584,15 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `'=<session>:<@id>.<%N>'` target, and reports the captured `#{pane_id}`.
 - `knownHosts.js` — best-effort `ssh-keygen -R`; called only on verified deprovision, a fresh
   provisioned IP no other box has, readdress (new address + released old IP literal), or explicit
-  `POST /api/boxes/:id/forget-hostkey`.
+  `POST /api/boxes/:id/forget-hostkey`. `createKnownHosts({ file })` adds `-f <file>`
+  (`config.knownHostsFile`); without one it is the default `~/.ssh/known_hosts`.
+- `knownHostsSeed.js` — `seedKnownHosts({ file, home })`, called by `index.js` before anything
+  can run ssh: when `file` is set and absent, copies `~/.ssh/known_hosts` to it once (temp,
+  fsync, rename, `0600`), never overwrites, never changes the source, and copies no other file
+  (pins kept in an operator's own `UserKnownHostsFile` are the operator's to move). A failed copy throws and the
+  server exits 1 with that one line: carrying on would let ssh create the file and re-trust
+  every box with nobody told. Test: `test/knownHostsSeed.test.js`; the real ssh, sshd and
+  `ssh-keygen` are in `test/knownHostsFile.integration.test.js`.
 - `boxRemoval.js` — shared cleanup for removal and verified deprovision. `onRemoved(box)` (best-effort,
   awaited) drops the box's worker settings (messaging on or off), its agent-mail policy and closes
   its threads.
@@ -1660,8 +1684,9 @@ files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
 
 **The server sandbox.** `deploy/tmuxifier.service` runs the server as a dedicated non-root user
 under a systemd sandbox (`ProtectSystem=strict`; writable are `data/`, `vendor/whisper` when it
-existed at start, `~/.ssh`, `~/.tmuxifier-uploads`, the Host Shell's tmux socket directory and the
-unit's private `/tmp`; `systemd-analyze security` measured 1.6 against 9.4 for the old root unit)
+existed at start, `~/.tmuxifier-uploads`, the Host Shell's tmux socket directory and the
+unit's private `/tmp`; `~/.ssh` is bound read-only and the server's `known_hosts` is
+`data/known_hosts`; `systemd-analyze security` measured 1.6 against 9.4 for the old root unit)
 with `TMUXIFIER_HOST_RUNNER=user-manager`. The Host Shell is that user's shell, outside the
 sandbox: `sudo` asks for its password, and no sudo rule beyond exactly
 `systemctl restart tmuxifier` is documented, because the server can type into that shell. The limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up. A fully
@@ -1674,15 +1699,16 @@ types it as the service user (the server can edit that user's rc files); typing 
 is already root or still holds a sudo ticket (the install guide asks the operator to use `sudo`
 for single commands, `sudo -k` after, and to `exit` any root shell); and root running anything
 from the checkout, which the service user owns (`npm`, `git`, a unit file installed from
-`deploy/`). Without the block it has no way of its own outside the sandbox, but it can write
-`~/.ssh/config`, which runs outside it the next time anyone runs ssh as the service user (the
-unit does not bind `config` read-only: a single-file bind goes stale when an editor replaces the
-file). The server can write `~/.ssh`, so an sshd
-`DenyUsers` rule for the service user is part of the install. It can write `vendor/whisper`, a
+`deploy/`). Without the block it has no way of its own outside the sandbox, on one condition:
+the fleet key opens no account on the host. With the block it can still write `~/.ssh` through
+the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
+stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can
+rewrite its own `data/known_hosts`. It can write `vendor/whisper`, a
 recreated `~/.tmuxifier-agent` goes unseen until a restart, and no network traffic is filtered. A
 config value that names a file must name one the sandbox can see: inside the repo folder, or under
-the service user's `~/.ssh` (the unit binds that directory). An existing root install keeps
-working unchanged (`direct` is the default); moving to the sandboxed unit is opt-in.
+the service user's `~/.ssh` (the unit binds that directory, read-only). An existing root install
+keeps working unchanged (`direct` is the default, `~/.ssh/known_hosts` included); moving to the
+sandboxed unit is opt-in.
 
 **Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
 legacy `TMUXIFIER_WHISPER_BIN`/`MODEL` pin them); `TMUXIFIER_VOICE=off` hard-disables. Transcripts
