@@ -1047,10 +1047,22 @@ test "$(node -p "require('./package-lock.json').packages[''].version")" = "${VER
 git commit -m "feat(…): description" # conventional-commit style
 git tag -a "$VERSION" -m "$VERSION"  # tag must match the package/lockfile version
 git push origin main "$VERSION"
-gh release create "$VERSION" --title "$VERSION" --notes "See commit history for changes."
+PREV="$(git describe --tags --abbrev=0 "$VERSION^")"  # the release before this one
+REPO_URL="$(gh repo view --json url --jq .url)"
+NOTES="$(mktemp)"                      # outside the repo, so git add -A never stages it
+git log --no-merges --format='--- %s%n%b' "$PREV..$VERSION"  # what the notes are written from
+# Write the release notes into "$NOTES" (rules below), then scrub them as you scrubbed the diff.
+test -s "$NOTES"
+gh release create "$VERSION" --title "$VERSION" --notes-file "$NOTES"
+rm "$NOTES"
 test -n "$(git ls-remote --tags origin "$VERSION")"
 test "$(gh release view "$VERSION" --json tagName --jq .tagName)" = "$VERSION"
 ```
+
+Every release carries release notes written for the operator who updates: what changed for
+them, and under `### Upgrading` anything they must do (rerun setup on boxes, install the unit
+again, a new setting). The shape and the rules are in `CLAUDE.md`, under "Shipping". The notes
+are public, so scrub them as you scrub the diff.
 
 ## Changing the password later
 

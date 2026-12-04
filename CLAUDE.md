@@ -443,10 +443,37 @@ git diff --cached                      # PII scrub: review staged diff — no re
 git commit -m "feat(…): description"   # conventional-commit style
 git tag -a "$VERSION" -m "$VERSION"    # tag must match the package/lockfile version
 git push origin main "$VERSION"
-gh release create "$VERSION" --title "$VERSION" --notes "See commit history for changes."
+PREV="$(git describe --tags --abbrev=0 "$VERSION^")"  # the release before this one
+REPO_URL="$(gh repo view --json url --jq .url)"
+NOTES="$(mktemp)"                      # outside the repo, so git add -A never stages it
+git log --no-merges --format='--- %s%n%b' "$PREV..$VERSION"  # what the notes are written from
+# Write the release notes into "$NOTES" (rules below), then scrub them as you scrubbed the diff.
+test -s "$NOTES"
+gh release create "$VERSION" --title "$VERSION" --notes-file "$NOTES"
+rm "$NOTES"
 test -n "$(git ls-remote --tags origin "$VERSION")"
 test "$(gh release view "$VERSION" --json tagName --jq .tagName)" = "$VERSION"
 ```
+
+**Every release carries release notes**, written for the operator who updates, not for the
+developer: what they will see and what they must do, not how it was built. They are written from
+the commit bodies since the previous tag and from the guides those commits changed, and they
+claim nothing those do not say. The shape, with only the sections that apply:
+
+- **First line**: one or two sentences saying what the release is. A release that changes
+  nothing in the running app says so first ("No change to the app.").
+- `### New`, `### Changed`, `### Fixed`: one bullet per thing, its name in bold. A fix states
+  the symptom the operator saw, then what happens now. A fix to something the same release
+  introduced folds into that entry.
+- `### Upgrading`: whenever the operator must act or could be surprised: rerun setup on boxes,
+  install the unit again, a new or renamed setting, a file that moved, an app release that is or
+  is not needed. When a root install and the sandboxed unit differ, say both.
+- `### Internal`: tests, tooling and developer docs, briefly.
+- Issues by number (`Fixes #38`). Links into `docs/` are pinned to the tag
+  (`$REPO_URL/blob/$VERSION/docs/DEPLOY.md#anchor`): a relative link does not resolve in a
+  release body, and a link to `main` drifts. Last line:
+  `**Full changelog**: $REPO_URL/compare/$PREV...$VERSION`.
+- The notes are public: the PII rule above applies to them as it does to the diff.
 
 ## Security notes
 
