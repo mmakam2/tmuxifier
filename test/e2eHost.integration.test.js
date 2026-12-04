@@ -1,4 +1,4 @@
-import { test, expect, afterEach } from 'vitest';
+import { test, expect, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,11 +34,16 @@ async function host(opts = {}) {
 }
 
 // tmux with an explicit -S, and no TMUX in its env: only ever a private socket.
+// And `-f /dev/null`: a server started here keeps the runner's HOME, so it used to
+// load the runner's own tmux.conf. A config that starts background work beside the
+// socket (a plugin manager's discovery server, say) then raced this file's cleanup:
+// the scratch directory went while that server was up, nothing could reach it any
+// more, and it and the shell pipeline waiting on it outlived every run that lost.
 function tmuxAt(sock, ...args) {
   const env = { ...process.env };
   delete env.TMUX;
   delete env.TMUX_PANE;
-  return execFileSync('tmux', ['-S', sock, ...args], { env, encoding: 'utf8', timeout: 5000 });
+  return execFileSync('tmux', ['-S', sock, '-f', '/dev/null', ...args], { env, encoding: 'utf8', timeout: 5000 });
 }
 
 function alive(pid) {
@@ -159,6 +164,24 @@ test('assertPrivateTmuxDir refuses a directory holding one of the runner\'s own 
   expect(() => assertPrivateTmuxDir('/var/t', { TMUX_TMPDIR: '/var/t' }, 1001)).toThrow();
   expect(() => assertPrivateTmuxDir('', {}, 1001)).toThrow();
   expect(() => assertPrivateTmuxDir('/tmp/tmuxifier-e2e-host-abc/tmux', {}, 1001)).not.toThrow();
+});
+
+test('a tmux server started on a scratch socket loads no tmux.conf, whatever the runner keeps in its home', () => {
+  const dir = scratch();
+  // A home whose config marks every server that loads it, on each path tmux reads.
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(path.join(home, '.config', 'tmux'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.tmux.conf'), 'set -g @e2ehost-conf loaded\n');
+  fs.writeFileSync(path.join(home, '.config', 'tmux', 'tmux.conf'), 'set -g @e2ehost-conf loaded\n');
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+  cleanups.push(() => vi.unstubAllEnvs());
+  const sock = path.join(dir, 'probe.sock');
+  cleanups.push(() => { try { tmuxAt(sock, 'kill-server'); } catch { /* not running */ } });
+
+  tmuxAt(sock, 'new-session', '-d', '-s', 'conf');
+  expect(tmuxAt(sock, 'list-sessions', '-F', '#{session_name}').trim()).toBe('conf');
+  expect(tmuxAt(sock, 'show-options', '-gqv', '@e2ehost-conf').trim()).toBe('');
 });
 
 test('the guard names a session that appeared, a server that appeared, and a changed ~/.ssh file', async () => {
