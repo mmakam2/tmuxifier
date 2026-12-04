@@ -16,6 +16,7 @@ colors:
   safety-orange: "#ff6a1a"
   led-green: "#3ecf6e"
   led-red: "#ff5c47"
+  led-red-ink: "#ff6b58"
   led-violet: "#a98bff"
   ink-on-orange: "#1a0e05"
   phosphor-moss: "#a8c987"
@@ -175,6 +176,13 @@ machined extrusion for neon glow exactly that way. Four rules bound it:
 - **Status LEDs inherit unless a theme deliberately overrides them.** `--ok`/`--warn`/
   `--crit`/`--auth` are semantic, not palette: a green/red/amber/violet lamp means the same
   thing on every bench, and the washes mixed from them follow for free.
+- **State-coloured text on its own wash takes the ink token.** `--accent-ink` and `--crit-ink`
+  are the accent and the red *as text on a wash of themselves* (a working or blocked chip, a
+  running badge, an armed key). `--accent-ink` is `var(--accent)` and follows a repainted
+  accent by itself; a theme whose accent is too dark for text sets its own (Vercel does).
+  `--crit-ink` is a colour in its own right, so a theme that repaints `--crit` repaints it too.
+  Fills, borders, lamps and the washes themselves keep the base token.
+  `test/themeContrast.test.js` holds every such rule to 4.5:1 in every theme.
 - **The Google button's four tokens are brand-fixed.** `--gbtn-bg`, `--gbtn-bg-hover`,
   `--gbtn-ink` and `--gbtn-border` are Google's sign-in identity, not the theme's — never
   repaint them.
@@ -231,6 +239,10 @@ The two functional accents are the theme-facing pair: the token names are semant
 - **LED Green** (#3ecf6e, `--ok`): reachable, healthy, success.
 - **LED Red** (#ff5c47, `--crit`): down, error, a blocked agent chip, destructive affordances.
   (Agent chips: done = `--commit`, idle = `--dim`, working = `--accent`.)
+- **LED Red Ink** (#ff6b58, `--crit-ink`): the red as *text on a wash of the red* (blocked
+  chip, error badge, armed key). A wash lifts the ground towards the ink, so the lamp red reads
+  4.38:1 on its own 16% wash over a raised part; this step lighter reads 4.78:1. Never a lamp,
+  a border or a fill. Amber needs no such step: `--accent-ink` is the amber itself.
 - **LED Violet** (#a98bff, `--auth`): reachable but needs a login — actionable, not dead.
 - Warn/degraded uses **Amber** in lamp form (`--warn`, a dot or chip), distinct from
   amber-as-glow by shape, matching annunciator practice.

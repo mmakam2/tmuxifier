@@ -44,6 +44,9 @@
   /* --- Functional light: blue alive, white commit -------------------------- */
   --accent: #0070f3;      /* literal (xterm cursor reads this) */
   --accent-deep: #0761d1;
+  --accent-ink: #52a8ff;  /* the blue as text on a wash of itself: #0070f3 read
+                             3.7-4.4:1 on the working chip and the running badges
+                             (test/themeContrast.test.js); this is 6.7:1 at worst */
   --commit: #ffffff;      /* the white inverted button — Vercel's primary CTA */
   /* Commit key material ramp: white face pressing into light gray. */
   --commit-hi: #ffffff;
@@ -62,6 +65,9 @@
   --ok: #45a557;
   --warn: #f5a623;
   --crit: #e5484d;
+  --crit-ink: #ff6166;    /* the red as text on a wash of itself (blocked chip,
+                             armed keys): #e5484d read 4.1-4.4:1 there, this 5.5:1
+                             at worst. Moves with --crit, as --crit-soft does */
   --crit-soft: #ffb3ae;
   /* --- Chrome face --------------------------------------------------------- */
   /* The real Geist (bundled in style.css's @font-face block, SIL OFL) for the

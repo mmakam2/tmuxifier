@@ -158,7 +158,11 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `[data-theme]`-scoped) + a `themes.ts` entry + its import in `theme.ts`; pinned by
   `test/styleTokens.test.js` and `test/themes.test.js`. Every theme's `--muted` and `--dim` must
   read 4.5:1 on `--panel` and `--panel-2` (`test/themeContrast.test.js`); subordinate text steps
-  down to `--dim`, never to a fraction of a token by `opacity`. PUA icon glyphs pin the Meslo
+  down to `--dim`, never to a fraction of a token by `opacity`. Accent or red text on a wash of
+  its own colour (state chips, running and error badges, armed keys) takes `--accent-ink` /
+  `--crit-ink`, never the base token: the same test scans every rule that pairs a token `color`
+  with a token wash and holds it to 4.5:1 on `--bg`, `--panel` and `--panel-2` in every theme,
+  and a theme that sets `--crit` must set `--crit-ink`. PUA icon glyphs pin the Meslo
   stack literally (`.box-meta .nf`, `.event-icon`).
 - **Fleet** — `fleetSelection.ts`, `fleetHistory.ts`, `fleetEditor.ts` (CodeMirror), `fleetPoll.ts`
   (generation-guarded), `fleetJobs.ts` (drawer view-model), `fleetScripts.ts`/`fleetScriptRail.ts`
