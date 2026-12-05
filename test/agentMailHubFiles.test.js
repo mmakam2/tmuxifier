@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createAgentMailFiles, STAGE_TTL_MS, STAGE_BUDGET_BYTES } from '../src/server/agentMailFiles.js';
-import { FILE_ID_RE, FILE_KEEP_MS, IDLE_DELETE_MS } from '../src/server/agentMailStore.js';
+import { FILE_ID_RE, FILE_KEEP_MS, IDLE_DELETE_MS, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from '../src/server/agentMailStore.js';
 import {
-  refusalText, statusPhrase, wakeText, renderInbox, renderReply, renderThread, attachedLines, FILES_TASK, FILES_REPORT,
+  refusalText, statusPhrase, agentStatusPhrase, wakeText, renderInbox, renderReply, renderThread, attachedLines, FILES_TASK, FILES_REPORT,
 } from '../src/server/agentMailText.js';
 import { createMailHarness, O, B, mark } from './helpers/agentMailHarness.js';
 
@@ -540,6 +540,80 @@ describe('agentMailHub files: fetching', () => {
     expect(store.thread(s.threadId)).toBeNull();
     expect(store.findFile(a)).toBeNull();
     await until(() => !onDisk(a), 'the deleted thread\'s file bytes to be deleted');
+  });
+});
+
+// A worker close (ruling R15): the lead that gave the work may still fetch the files of the worker's
+// messages it can see; everything else about a closed thread still refuses. The closes are made
+// through closeThread with the store's reasons, so both sides keep running agents; the real closes
+// (an idle close, a gone worker) are in agentMailHubWorkers.test.js and agentMailHubNotes.test.js.
+describe('agentMailHub files: after a worker close', () => {
+  const ROLE_KIND = { [WORKER_CLOSED_REASON]: 'closed-worker-idle', [WORKER_ENDED_REASON]: 'closed-worker-ended' };
+  // O gives billing/main a task with a file; billing reports with a file. `taken`: O takes the report.
+  async function reported(taken = true) {
+    const task = await h.stage(O, 'spec.txt', SCRIPT);
+    const s = await hub.send(O, 'billing', 'build it', { files: [task] });
+    expect(s.ok, s.text).toBe(true);
+    await hub.read(B, s.threadId);
+    const report = await h.stage(B, 'shot.png', PNG);
+    expect((await hub.reply(B, s.threadId, 'built', { files: [report] })).ok).toBe(true);
+    if (taken) await hub.read(O, s.threadId);
+    return { t: s.threadId, task, report };
+  }
+
+  test.each([WORKER_CLOSED_REASON, WORKER_ENDED_REASON])('closed "%s": the starter fetches the peer\'s file and the fetch is logged; its own file and the peer\'s side stay refused', async (reason) => {
+    const { t, task, report } = await reported();
+    expect(await hub.closeThread(t, reason)).toBe(true);
+    const got = await hub.fetchFile(O, report);
+    expect(got).toEqual({ ok: true, path: h.files.pathOf(report), name: 'shot.png', size: PNG.length, sha256: sha256(PNG), done: expect.any(Function) });
+    got.done();
+    expect(store.findFile(report).file).toMatchObject({ fetchCount: 1, fetches: [{ boxId: 'o', session: 'main', at: h.clock }] });
+    const kind = ROLE_KIND[reason];
+    expect(await hub.fetchFile(O, task)).toEqual({ ok: false, text: agentStatusPhrase(kind, { role: 'starter' }) });
+    expect(await hub.fetchFile(B, report)).toEqual({ ok: false, text: agentStatusPhrase(kind, { role: 'peer' }) });
+    expect(await hub.fetchFile(B, task)).toEqual({ ok: false, text: agentStatusPhrase(kind, { role: 'peer' }) });
+    expect(store.thread(t)).toMatchObject({ state: 'closed', reason });
+  });
+
+  test('a thread closed by the operator, or for its permission, still refuses the starter', async () => {
+    const stopped = await reported();
+    await hub.closeThread(stopped.t);
+    expect(await hub.fetchFile(O, stopped.report)).toEqual({ ok: false, text: closedBy('closed-operator') });
+    const withdrawn = await reported();
+    await hub.closeThread(withdrawn.t, 'permission withdrawn');
+    expect(await hub.fetchFile(O, withdrawn.report)).toEqual({ ok: false, text: closedBy('closed-withdrawn') });
+  });
+
+  test('a report the worker close dropped (still queued at the close): its file is refused as any dropped message\'s', async () => {
+    const { t, report } = await reported(false);
+    expect(await hub.closeThread(t, WORKER_CLOSED_REASON)).toBe(true);
+    expect(store.findFile(report).state).toBe('dropped');
+    expect(await hub.fetchFile(O, report)).toEqual({ ok: false, text: OUTSIDE });
+  });
+
+  test('a kept report whose permission is gone: refused as the close reads, and nothing about the thread changes', async () => {
+    const { t, report } = await reported(false);
+    expect(await hub.closeThread(t, WORKER_ENDED_REASON)).toBe(true);
+    expect(store.findFile(report).state).toBe('queued');
+    await h.setPolicy('b', { receive: false, receiveFrom: ['o'] });
+    expect(await hub.fetchFile(O, report)).toEqual({ ok: false, text: agentStatusPhrase('closed-worker-ended', { role: 'starter' }) });
+    expect(store.thread(t)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    expect(store.findFile(report).state).toBe('queued');
+  });
+
+  test('a peer file removed for space is refused with its reason', async () => {
+    withTotal(100);
+    const s = await hub.send(O, 'billing', 'build it');
+    await hub.read(B, s.threadId);
+    const a = await h.stage(B, 'a.bin', sixty('a'));
+    expect((await hub.reply(B, s.threadId, 'first', { files: [a] })).ok).toBe(true);
+    await hub.read(O, s.threadId);
+    h.clock += FILE_KEEP_MS + 1;
+    const b = await h.stage(O, 'b.bin', sixty('b'));
+    await hub.reply(O, s.threadId, 'second', { files: [b] });
+    expect(store.findFile(a).file.removed).toBe('storage limit');
+    expect(await hub.closeThread(s.threadId, WORKER_CLOSED_REASON)).toBe(true);
+    expect(await hub.fetchFile(O, a)).toEqual({ ok: false, text: refusalText('file-removed', { reason: 'storage limit' }) });
   });
 });
 

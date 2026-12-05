@@ -301,8 +301,10 @@ import {
 //     with nothing unanswered (the worker's report is its newest message), gets no note: its other
 //     side reads the role-worded close below, and the lead learns the worker ended from the closed
 //     thread's status line and the refusal of its next reply.
-// The only entries a closed thread still delivers (`deliverable`): on a `worker ended` close, what the
-// worker's side had already sent and Tmuxifier's own note, to the thread's starter only. The thread
+// The only things a closed thread still gives (the closed-thread exception): deliverable entries, and
+// files of the worker's non-dropped messages, to the starter only. The entries (`deliverable`): on a
+// `worker ended` close, what the worker's side had already sent and Tmuxifier's own note. The files:
+// after either worker close (`worker closed`, `worker ended`), see Files below. The thread
 // cannot stay open, since the name is handed out again, but the lead must still get a finished
 // worker's report and learn that the worker ended. `pending` keeps such a thread for the starter
 // (also when it is rebuilt at boot); they are handed in thread order, so a report comes before the
@@ -311,8 +313,8 @@ import {
 // thread: no permission check, and `endThread` gives it to a `tmx wait` of the starter held on that
 // thread instead of the status lines. A kept message of the worker's keeps its ordinary wording and
 // the ordinary permission re-check at hand-off; refused, it is dropped as a close would drop it (the
-// thread is closed already). `fetchFile` still refuses every closed thread, so a kept report's files
-// are listed but cannot be fetched. The note's wording is the worker's (`worker: true`), and its
+// thread is closed already). A kept report's files can be fetched by the starter, as a delivered
+// report's can (`fetchFile`, Files below). The note's wording is the worker's (`worker: true`), and its
 // `delivered` reads the starter's message after the close: one the close dropped (it was still queued
 // or handed) reads as not delivered, so nothing about it is stored. What a closed thread kept is
 // dropped when the starter's box is removed (`boxRemoved`), and by `policyChanged` when that box is
@@ -428,7 +430,15 @@ import {
 //                session learns nothing about other threads' files. Then the thread must be open
 //                and still permitted (`keepIfPermitted`, which closes it otherwise: after the
 //                operator's Stop no new fetch is granted, while a download already granted
-//                finishes), and the bytes still there (`file-removed`, with why). `done()` records
+//                finishes), and the bytes still there (`file-removed`, with why). One exception
+//                (ruling R15): on a thread closed `worker closed` or `worker ended`, its STARTER may
+//                fetch a file of a message FROM THE PEER that is not `dropped`, while the
+//                permission still holds (`permitted`, the test a kept report's hand-off makes; it
+//                closes nothing). The lead that received a worker's report keeps its files after
+//                the worker is idle-closed or gone. The peer side of such a thread, the starter's
+//                own files, and every other close reason refuse as before (`closedText`); a refused
+//                permission is that same refusal. The rest (participant, `file-removed`, `done()`)
+//                is as on an open thread. `done()` records
 //                the fetch (`store.noteFetch`) once, however often it is called; the listener
 //                calls it when it has written the whole body, also when the file was removed for
 //                space after the listener opened it (its bytes went out: the store records it).
@@ -1421,8 +1431,15 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const side = sideOf(thread, me);
     // Not a side of the thread, or a dropped message of the other side: one refusal for both.
     if (!side || (hit.state === 'dropped' && hit.from !== side)) return refuse(me, fileId, refusalText('not-a-participant'));
-    if (thread.state !== 'open') return refuse(me, fileId, closedText(thread, side));
-    if (!keepIfPermitted(thread, policies)) return refuse(me, fileId, closedText(store.thread(thread.id), side));
+    if (thread.state !== 'open') {
+      // The one closed-thread exception (header: Files): after a worker close, the starter may still
+      // fetch the files of the peer's messages it was not denied, under the permission as it stands
+      // (not keepIfPermitted: the thread is closed already). Anything else refuses as the close reads.
+      const left = WORKER_CLOSES.includes(thread.reason) && side === 'starter' && hit.from === 'peer' && hit.state !== 'dropped';
+      if (!left || !permitted(thread, policies)) return refuse(me, fileId, closedText(thread, side));
+    } else if (!keepIfPermitted(thread, policies)) {
+      return refuse(me, fileId, closedText(store.thread(thread.id), side));
+    }
     const { file } = hit;
     if (file.removed !== undefined) return refuse(me, fileId, refusalText('file-removed', { reason: file.removed }));
     let recorded = false;

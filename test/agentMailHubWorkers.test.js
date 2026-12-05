@@ -1348,6 +1348,24 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
   });
 
+  test('after an idle close the lead still fetches the file of the report it was delivered, and the fetch is logged', async () => {
+    const t = await startWorker();
+    const fid = await w.stage(W, 'fix.patch', Buffer.from('diff --git a/x b/x\n'));
+    const rep = await w.hub.reply(W, t, 'done, patch attached', { files: [fid] });
+    expect(rep.ok, rep.text).toBe(true);
+    w.marks.b['worker-api-1'] = mark('ready');
+    await look();
+    const from = w.clock;
+    await w.hub.read(O, t);
+    w.clock = from + 5 * MIN;
+    await look();
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
+    const got = await w.hub.fetchFile(O, fid);
+    expect(got).toMatchObject({ ok: true, name: 'fix.patch', path: w.files.pathOf(fid) });
+    got.done();
+    expect(w.store.findFile(fid).file).toMatchObject({ fetchCount: 1, fetches: [{ boxId: 'o', session: 'main', at: w.clock }] });
+  });
+
   // A close under way (ruling R14): the starter's close waits for `release()` before it runs the
   // real one on the bench, so the test can act while the hub waits for the answer.
   const gated = () => {

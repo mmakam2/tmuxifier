@@ -818,6 +818,20 @@ describe('agentMailHub notes: a worker that is gone', () => {
     expect(w.done).toBe(false);
   });
 
+  test('the file of a kept report stays fetchable by the lead after the close, and the fetch is logged', async () => {
+    const { t } = await deliverWorkerTask();
+    const fid = await h.stage(W, 'api.patch', Buffer.from('diff --git a/api b/api\n'));
+    expect(await h.hub.reply(W, t, 'the api is built', { files: [fid] })).toMatchObject({ ok: true });
+    workerEnds();
+    lookGone();
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(h.store.findFile(fid).state).toBe('queued');
+    const got = await h.hub.fetchFile(O, fid);
+    expect(got).toMatchObject({ ok: true, name: 'api.patch', path: h.files.pathOf(fid) });
+    got.done();
+    expect(h.store.findFile(fid).file).toMatchObject({ fetchCount: 1, fetches: [{ boxId: 'o', session: 'main', at: h.clock }] });
+  });
+
   test('a kept report survives a restart queued and is handed once', async () => {
     const { t, report } = await workerReports();
     workerEnds();
