@@ -1474,6 +1474,45 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(w.store.findFile(fid).file).toMatchObject({ fetchCount: 1, fetches: [{ boxId: 'o', session: 'main', at: w.clock }] });
   });
 
+  // A re-addressed box is another machine (CLAUDE.md): what the hub observed of the old one goes.
+  test('a re-addressed box loses the hub\'s quiet time of its workers, and its threads are untouched', async () => {
+    const t = await startWorker();
+    const from = await answered(t);
+    w.clock = from + 4 * MIN;
+    await look();
+    const before = structuredClone(thread(t));
+    w.hub.boxReaddressed('b');
+    expect(thread(t)).toEqual(before);
+    w.clock = from + 5 * MIN;
+    await look(); // quiet again from this look
+    notClosed(t);
+    w.clock = from + 10 * MIN - 1000;
+    await look();
+    expect(c.closes).toEqual([]);
+    w.clock = from + 10 * MIN;
+    await look();
+    expect(c.closes).toEqual(['worker-api-1']);
+  });
+
+  test('a re-addressed box loses the hub\'s not-mail memory of its sessions', async () => {
+    w.bench.tmux('new-session', '-d', '-s', 'worker-foo-1', 'sleep 600');
+    w.sessions.b = [pane('main', 'zsh'), pane('worker-foo-1', 'claude')];
+    w.marks.b = { 'worker-foo-1': mark('ready') };
+    await look();
+    w.clock += 5 * MIN;
+    await look();
+    expect(c.answers).toEqual([{ ok: false, code: 'not-mail' }]);
+    w.clock += 5 * MIN;
+    await look();
+    expect(c.answers).toHaveLength(1);
+    w.hub.boxReaddressed('b');
+    await look(); // quiet again from this look
+    expect(c.answers).toHaveLength(1);
+    w.clock += 5 * MIN;
+    await look();
+    expect(c.answers).toEqual([{ ok: false, code: 'not-mail' }, { ok: false, code: 'not-mail' }]);
+  });
+
   // A close under way (ruling R14): the starter's close waits for `release()` before it runs the
   // real one on the bench, so the test can act while the hub waits for the answer.
   const gated = () => {

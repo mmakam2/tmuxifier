@@ -51,6 +51,9 @@ import {
 //                                  closed thread kept for a starter whose box is no longer listed
 //   boxRemoved(boxId)              closes the box's threads, drops what closed threads kept for its
 //                                  starters, ends its waiters
+//   boxReaddressed(boxId)          the box's host, user, port or jump host changed: drops what the hub
+//                                  observed of it (quiet times, the close memories, holds, a close
+//                                  under way), as boxRemoved does; threads and policy stay
 //   closeThread(threadId, reason)  the operator's close (or a close for another reason the store
 //                                  knows); false for an unknown or closed thread
 //   listening(boxId)               { [session]: connected waiters }
@@ -259,7 +262,8 @@ import {
 // The holds are keyed `<thread id>:<message id>` and kept in `looks`, at most one per thread: a
 // thread's hold ends when its watched message or the judged kind changes, when a note is added,
 // and when a look finds the thread closed or with no watched message (the thread then also leaves
-// `watching`), and `boxRemoved` ends those of the box. So the holds never outnumber `watching`.
+// `watching`), and `boxRemoved` and `boxReaddressed` end those of the box. So the holds never
+// outnumber `watching`.
 // `watching` is the index of where a watched message may be: per receiver, the ids of open threads
 // whose starter has posted. A SUPERSET like `pending`: built from the store when the hub is created,
 // an id added on every message the starter posts (`send`, and `reply` from the starter), and dropped
@@ -287,9 +291,10 @@ import {
 // `agent-gone` above: a `claude` pane with no marker is `unmarked`, still at a start-up prompt), the
 // hub holds no `starts` entry for it, and a thread naming it is live (`liveFor`: open, or closed holding
 // something kept for it as starter, the one test of "live" every place below asks); held NOTE_GONE_MS
-// under its own key, `gone:<box>:<session>`,
-// which any look that does not match clears (`boxRemoved` clears the box's). Then every live thread
-// naming it ends in one synchronous step each (`workerGone`), whichever side the worker is on:
+// under its own key, `gone:<box>:<session>`, which any look that does not match clears (`boxRemoved`
+// and `boxReaddressed` clear the box's). Then every live thread naming it ends (`workerGone`, one
+// synchronous call each, not atomic: a throw from `addNote` leaves the thread open with its stale notes
+// dropped, logged, and judged again from a fresh hold), whichever side the worker is on:
 //   - every note of the thread still `queued` or `handed` becomes `dropped`: an older note is out of
 //     date, and the store's `worker ended` close would keep it;
 //   - an open thread whose PEER is the worker, with a watched message, gets an `agent-gone` note,
@@ -367,8 +372,9 @@ import {
 // the session must not take mail meanwhile: from the moment the record names it until the answer,
 // nothing is handed to it (`mayHand`, asked by `canTake`, `deliverTo`, `giveLeftNote`, and by
 // `waitReplies`, `inbox` and `read`, which show what they show but take nothing), and a bare send
-// never picks it (`mailSessions`). A box removed meanwhile is left alone: `boxRemoved` drops the
-// record, and an answer whose record is no longer in `closing` writes nothing back. The answer:
+// never picks it (`mailSessions`). A box removed or re-addressed meanwhile is left alone:
+// `boxRemoved` and `boxReaddressed` drop the record, and an answer whose record is no longer in
+// `closing` writes nothing back. The answer:
 //   closed      every open thread naming the session is read again after the close (one may have
 //               changed while it ran). One whose PEER is the session and that holds an undelivered
 //               message from its starter (it arrived during the close, and nothing was handed)
@@ -393,7 +399,8 @@ import {
 //   anything else (gone, setup-running)   nothing: the next look asks again
 // On every answer but `closed` the record is dropped and the session's mail is offered (`pump`): what
 // queued while nothing was handed to it goes now. `boxRemoved` drops the box's quiet times, the three
-// memories and its record. The close script's own checks are the
+// memories and its record, and so does `boxReaddressed` (the box is another machine: what was seen of
+// the old one says nothing about the new), which keeps the threads. The close script's own checks are the
 // last word on the box (agentWorkers.js). Accepted limits (spec 8.3, 10): a worker that asked its
 // lead a question and waits longer than N minutes for the answer is closed (a question and a final
 // report are both its newest message), and so is one waiting longer than N minutes for a background
@@ -1697,10 +1704,13 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // Ends `thread`, which names the gone worker `me`, in one synchronous step (header: A worker that
-  // is gone): its notes not yet delivered are dropped; an open thread then gets the `agent-gone`
-  // note when the worker is its peer and the starter's message is unanswered, and closes. When the
-  // worker is the thread's starter, nothing the close kept may reach the next holder of its name.
+  // Ends `thread`, which names the gone worker `me` (header: A worker that is gone): its notes not yet
+  // delivered are dropped; an open thread then gets the `agent-gone` note when the worker is its peer
+  // and the starter's message is unanswered, and closes. When the worker is the thread's starter,
+  // nothing the close kept may reach the next holder of its name. Synchronous, but not atomic: if
+  // `addNote` throws, the notes already dropped stay dropped and the thread stays open, otherwise
+  // unchanged; the caller logs the throw, and the thread, still naming an absent worker, is judged
+  // again from a fresh hold (another NOTE_GONE_MS on a newer read), which runs this again.
   function workerGone(thread, me, at) {
     for (const n of thread.messages) {
       if (n.kind === 'note' && UNDELIVERED.includes(n.state)) store.setMessageState(thread.id, n.id, 'dropped');
@@ -1836,8 +1846,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   // Reads the box's setting and the box, picks the session again on what holds now, and asks the
   // starter to close it. `job` is the box's record in `closing`: once it names the session nothing
-  // is handed to that session (mayHand). A record no longer in `closing` (boxRemoved dropped it)
-  // means the box was removed meanwhile: it is left alone, and the answer writes nothing back.
+  // is handed to that session (mayHand). A record no longer in `closing` (boxRemoved or
+  // boxReaddressed dropped it) means the box was removed or became another machine meanwhile: it is
+  // left alone, and the answer writes nothing back.
   async function closeIdle(boxId, job) {
     const live = () => closing.get(boxId) === job;
     const record = await recordOf(boxId);
@@ -1978,6 +1989,22 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
+  // The box's host, user, port or jump host changed: it is another machine for mail (CLAUDE.md "A
+  // re-addressed box is another machine for mail"). What the hub OBSERVED of the old one goes, as
+  // `boxRemoved` drops it: the quiet times, the `not-mail`, `attached` and failed-close memories, the
+  // holds of its gone workers and of the silences of threads whose receiver is on it, and a close
+  // under way (its answer, about the old machine, then writes nothing back). The threads, the indexes
+  // and the policy stay: the box is still listed. Synchronous; the caller kicks the mail sync after.
+  function boxReaddressed(boxId) {
+    for (const ids of watching.box(boxId)?.values() ?? []) for (const id of ids) forget(id);
+    for (const session of naming.box(boxId)?.keys() ?? []) held.clear(goneKey(boxId, session));
+    quietSince.delete(boxId);
+    notMail.delete(boxId);
+    attachedAt.delete(boxId);
+    closeFailed.delete(boxId);
+    closing.delete(boxId);
+  }
+
   async function boxRemoved(boxId) {
     // Its starts: boxChanged never runs for it again, and a send must not join one later.
     for (let i = starts.length - 1; i >= 0; i--) if (starts[i].boxId === boxId) starts.splice(i, 1);
@@ -2018,7 +2045,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   return {
     who, send, reply, read, inbox, stageFile, fetchFile,
-    waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, closeThread, listening, threadStatus, prune,
+    waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, boxReaddressed, closeThread, listening, threadStatus, prune,
     openWorkerNames,
   };
 }

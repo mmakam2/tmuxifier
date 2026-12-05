@@ -276,6 +276,21 @@ test('a box PATCH that changes a connection field kicks a mail sync at once; any
   expect(kicks).toBe(4);
 });
 
+test('a box PATCH that changes a connection field clears the hub\'s observations of the box before the kick', async () => {
+  const calls = [];
+  const { orders } = await boot({ kick: async () => { calls.push(['kick']); } });
+  const real = h.hub.boxReaddressed;
+  h.hub.boxReaddressed = (id) => { calls.push(['readdressed', id]); return real(id); };
+  const patch = (payload) => route('PATCH', `/api/boxes/${orders.id}`, { payload });
+  expect((await patch({ label: 'orders-renamed' })).statusCode).toBe(200);
+  expect((await patch({ sessionName: 'work' })).statusCode).toBe(200);
+  await new Promise((r) => setImmediate(r));
+  expect(calls).toEqual([]);
+  expect((await patch({ port: 2222 })).statusCode).toBe(200);
+  await new Promise((r) => setImmediate(r));
+  expect(calls).toEqual([['readdressed', orders.id], ['kick']]);
+});
+
 test('a box PATCH answers normally when the mail kick fails, and when messaging is off', async () => {
   const { orders: o2 } = await boot({ kick: async () => { kicks++; throw new Error('boxes unreadable'); } });
   const res = await route('PATCH', `/api/boxes/${o2.id}`, { payload: { host: '192.168.1.21' } });
