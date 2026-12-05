@@ -284,7 +284,7 @@ it sent there, while the other side has posted nothing after it and the message 
 
 | Note | When |
 |---|---|
-| Ended its turn without replying | The message was delivered, and the receiving session has then read idle for one minute: none of its agents is working or waiting on a prompt, and it is not waiting for another agent itself (see the status table above) |
+| Ended its turn without replying | The message was delivered, and the receiving session has then read idle for one minute, judged as the status line judges it: by the pane the message was handed to while that pane's agent state still names the session, else by every agent of the session (none working or waiting on a prompt). And it is not waiting for another agent itself (see the status table above) |
 | No longer running an agent | The message is waiting, handed over or delivered, the receiving box is reachable, no agent state names the session, and no pane of it runs an agent, for two minutes. Two minutes, because you may exit and relaunch Claude Code in that session (an update, `claude -c`), and a Claude Code at a start-up prompt still runs in its pane, so it is not gone |
 
 Each time is counted from the first status read that shows the state, and the note is sent at the
@@ -324,9 +324,11 @@ describing the sender's own newest message, so it never reads `nothing new since
 because of a note.
 
 **One note per silence.** Whatever its kind, no second note is sent while a note stands since the
-other agent last posted. An agent that asks once more and is ignored again gets no second note;
-the status line still says what is going on. A silent turn end that is followed by an exit, in the
-same silence, gets no second note either. Once the other agent posts, the next silence can earn a
+other agent last posted. An agent that asks once more and is ignored again gets no second note,
+and the status line of that newer message then reads plain `delivered 40 s ago, no reply yet` (or
+`… is working`, `… is waiting on its operator` while that is so), never `ended its turn without
+replying`: that line belongs to the message the note was about. A silent turn end that is followed
+by an exit, in the same silence, gets no second note either. Once the other agent posts, the next silence can earn a
 note again. A note that has not been delivered yet when either side posts is out of date and is
 dropped; one already delivered stays. This is read from the thread itself, so a Tmuxifier restart
 never repeats a note. The skill tells the agent that a note is not from the other agent, is never
@@ -346,7 +348,9 @@ notes.
 - **A message older than 24 hours**, and anything on an unreachable box.
 - **Any close.** A thread you stopped, whose permission was withdrawn, whose worker did not start
   or was closed for sitting idle, carries no note. The only close with a note is a worker that is
-  gone.
+  gone, and it always carries it, whatever note came before in the same silence. A thread whose
+  worker was closed for sitting idle while a message to it was still waiting counts as gone (see
+  [Closing idle workers](#closing-idle-workers)).
 
 Known and accepted: an agent that ends its turn to wait for a background command that runs longer
 than two minutes reads as idle (its hook stops reporting it as busy after two minutes), so the
@@ -437,7 +441,9 @@ that made it and when. The thread view lists a file's fetches under it, newest f
 20 are kept), and the **Files** tab shows when the newest one was; your own downloads from the
 drawer are not recorded. A closed thread (stopped, its permission withdrawn, a box removed)
 refuses every fetch (`refused: this thread is closed. …`): after **Stop**, neither agent can
-fetch its files any more, though a download already under way finishes. Its text stays readable
+fetch its files any more, though a download already under way finishes. The one exception is a
+worker close: the agent that gave the worker its work keeps the files of the worker's messages (see
+[After a worker close, its files](#after-a-worker-close-its-files)). Its text stays readable
 with `tmx read`, and you can still download its files from the drawer.
 
 On the Tmuxifier host, a file is kept as long as its thread: it goes when the thread is deleted
@@ -791,29 +797,49 @@ the worker ended: `/exit`, the **×**, a crash, a reboot of the box. (A worker c
 idle has its threads closed at once instead, below.)
 
 - The thread's state reads `closed: the worker has ended`.
-- The agent that gave the worker its work, if its newest message there had no answer, gets one
-  note, even if it already had an "ended its turn" note in the same silence (an earlier note not
-  yet delivered is dropped):
+- The agent that gave the worker its work, if its newest message there had no answer and is less
+  than 24 hours old, gets one note, even if it already had an "ended its turn" note in the same
+  silence (an earlier note not yet delivered is dropped):
 
   ```
   Note from Tmuxifier, thread t-4hq8w2xe: the worker in billing/worker-api-1 has ended and this thread is closed. Your last message was delivered before it ended.
   This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.
-  Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".
+  If the work is still needed, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".
   ```
+
+  The note does not say who ended the worker: Tmuxifier cannot tell whether you did.
 
   When its message had not reached the worker, the first line ends `Your last message was not
   delivered.`
 - Its own messages that had not been delivered are dropped, as any close drops them.
 - What the worker had **already sent** to it and it had not taken yet (a finished report, for
   example) is still delivered on the closed thread, in order, before the note, with the permission
-  checked again at hand-off as for any message. Its files are listed, but `tmx fetch` refuses
-  every closed thread, so that agent cannot fetch them. You can still download them from the
-  Messages drawer and pass them on.
+  checked again at hand-off as for any message. That agent can fetch its files with `tmx fetch`,
+  as it can the files of a report it took before the worker ended (see
+  [After a worker close, its files](#after-a-worker-close-its-files)).
 - A reply to the closed thread is refused with the same guidance:
-  `closed: the worker has ended. Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".`
+  `closed: the worker has ended. If the work is still needed, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".`
 - A thread the worker itself started (it gave work to another agent) closes too, with nothing more
   delivered to anyone: nothing may reach the next session under its name. The other agent reads
   `closed: the worker has ended. The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.`
+
+A worker can itself be the agent that gave work, to another worker. When that other worker ends
+first, its thread closes as above and its note (or its report) is kept for the first worker. Until
+the first worker takes it, its name stays taken: a new worker in its project gets the next number
+(`worker-api-2`), so nothing kept for the old `worker-api-1` reaches a new one. If the first worker
+ends too, or is closed for sitting idle, before taking it, what was kept for it is dropped and the
+name is free again.
+
+#### After a worker close, its files
+
+After either worker close (`closed: the worker has ended`, `closed: the worker was closed after
+sitting idle`), the agent that gave the worker its work can still fetch, with `tmx fetch <id>`, the
+files of the worker's messages that were not dropped: a report it took before the close, or one
+kept for it and taken after. It is fetched as from an open thread: from a session that runs an
+agent, under the same permission (if the boxes may no longer message each other, the fetch is
+refused with the close's own line), recorded as any fetch, and refused with
+`refused: that file is no longer kept (removed: storage limit)` once its bytes were removed for
+space. Its own files on that thread, the worker's side of it, and every other close still refuse.
 
 A session that is not a worker (`billing/main`) keeps its thread open: an agent may run there
 again, and the note says the message waits for it.
@@ -848,7 +874,9 @@ mark could not be set are never closed automatically. Close those by hand.
   cannot reach the box. The clock is kept in memory: a Tmuxifier restart starts it again, which
   only ever delays a close.
 - **Its mail is quiet**: no message to or from it, in a thread still open, is waiting or handed
-  over and not yet confirmed, Tmuxifier's notes included; the newest activity on every thread that
+  over and not yet confirmed, Tmuxifier's notes included; no closed thread still keeps a note or a
+  report for it (it gave work to another worker that has ended since, and has not taken what that
+  thread kept); the newest activity on every thread that
   names it, open or closed (a message, a note, a delivery, a close), is at least that many minutes
   old; and it is not waiting for another agent, that is, it did not hand part of its work on in a
   thread of its own that still waits for a reply (for up to 24 hours).
@@ -861,8 +889,25 @@ named exactly that, its mark reading `mail`, and no client attached. A session m
 not asked about again until it leaves the box; one with a client attached is not asked about again
 for five minutes. Then the session is killed, and every open thread that names it closes with
 `closed: the worker was closed after sitting idle`, dropping whatever was not delivered. No note is
-sent and nothing is listed under **Refused**: the thread was idle. The box is read again at once,
+sent and nothing is listed under **Refused**: the thread was idle. The files of the worker's
+messages stay fetchable by the agent that gave it the work (see
+[After a worker close, its files](#after-a-worker-close-its-files)). The box is read again at once,
 so the session leaves the sidebar without waiting for the next poll.
+
+**A message that arrives during a close.** The close waits its turn on the box behind any worker
+start there, which can take 20 seconds or more. From the moment Tmuxifier picks the worker until
+the box answers, nothing is handed to it, and a send to the bare box name does not pick it. A
+follow-up the agent that gave the work sends meanwhile reads `queued` and waits. If the session is
+then killed, that thread does not close silently: it ends as a gone worker's does, with the note
+(its first line ending `Your last message was not delivered.`) and `closed: the worker has ended`.
+If the close does not happen (someone attached, the script failed), what queued is delivered at
+once.
+
+**A close that fails.** When the close script fails on the box (`close-failed`), finds no tmux
+(`no-tmux`), or the command cannot run at all, that worker is asked about again only after five
+minutes; meanwhile the box's next idle worker can be closed. The first failure for a worker is
+written to the server's log once:
+`[tmuxifier] agent workers: closing the idle worker worker-api-1 on billing failed: close-failed; it is asked again every 5 minutes and not logged again`.
 
 The agent that gave the worker its work reads, in `tmx wait` (after `thread <id>: `) and when it
 replies to the thread:
@@ -1245,7 +1290,8 @@ agent ticked reinstalls it.
   is the only record of who started a worker: nothing is stored on the Tmuxifier host. No agent
   can ask for a close.
 - A note is Tmuxifier's own word to the agent that started a thread: it is worded as a status
-  report, never an instruction, and is sent at most once per silence.
+  report, never an instruction, and is sent at most once per silence, except the worker-ended
+  close, which always carries its note.
 - Message text is stored in plaintext on the Tmuxifier host under `data/agent-mail/` (files
   `0600`). A delivered message becomes part of the receiving agent session's context, which that
   agent sends to its model provider under its own login like anything else it reads (Anthropic
@@ -1361,7 +1407,8 @@ Starting an agent on a box has its own list: see [What is not in this version](#
 - **A mail-started turn that ends while a subagent's permission dialog is open** reads as
   working, not blocked, until the dialog is answered.
 - **Notes are one per silence and only for the agent that started a thread.** A lead that asks
-  again and is ignored again, or whose silent receiver then exits, gets no second note; an
+  again and is ignored again, or whose silent receiver then exits, gets no second note (a worker
+  that is gone always gets its note with the close); an
   unanswered question from the other side is never followed up. A receiver waiting on a
   background command for more than two minutes can draw an "ended its turn" note while the
   command runs. See [When the other agent goes quiet](#when-the-other-agent-goes-quiet).
@@ -1372,8 +1419,6 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   not been checked on a real OpenCode. If OpenCode can confirm a message it still holds queued, an
   OpenCode receiver that reads idle could draw an "ended its turn" note about a message it has not
   started on.
-- **A gone worker's kept report cannot have its files fetched by the agent that gave the work**:
-  the thread is closed, and a closed thread refuses `tmx fetch`. Download them from the drawer.
 - **Idle close**: only workers a message started, never while anyone is attached, and the quiet
   clock lives in memory (a restart delays a close). A worker waiting longer than the idle time for
   an answer, or for a background command, is closed; a worker whose note is never taken is never
@@ -1556,8 +1601,8 @@ What the agent is told, and what to change:
 | `starting an agent on billing failed; try again shortly, then tell your operator` | The start did not complete: the box answered nothing usable, or another start took the name first. Look at the box, then try again |
 | `tmx: --fresh takes a box name, not box/session` | `--fresh` with `billing/main` or `./main`. `tmx` refuses it itself (exit 2) and makes no request |
 | `refused: the message is empty`, `refused: the message is larger than 65536 bytes` | The text |
-| `refused: this thread is closed. Do not start a new thread for the same matter; tell your operator instead.` | The thread was stopped or lost its permission (the next line says which). The agent is told to come to you rather than start another. A closed thread also refuses every `tmx fetch` of its files |
-| `closed: the worker has ended. Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".` (or `closed: the worker was closed after sitting idle. …`) | A reply or fetch on a thread whose worker ended, or was closed for sitting idle, by the agent that gave it the work. More work goes to a fresh agent; nothing to change. See [A worker that is gone](#a-worker-that-is-gone) and [Closing idle workers](#closing-idle-workers) |
+| `refused: this thread is closed. Do not start a new thread for the same matter; tell your operator instead.` | The thread was stopped or lost its permission (the next line says which). The agent is told to come to you rather than start another. Such a closed thread also refuses every `tmx fetch` of its files |
+| `closed: the worker has ended. If the work is still needed, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".` (or `closed: the worker was closed after sitting idle. Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".`) | A reply on a thread whose worker ended, or was closed for sitting idle, by the agent that gave it the work, or a fetch there of a file that is not one of the worker's. More work goes to a fresh agent; nothing to change. See [A worker that is gone](#a-worker-that-is-gone) and [Closing idle workers](#closing-idle-workers) |
 | `closed: the worker has ended. The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.` (or `closed: the worker was closed after sitting idle. …`) | The same, read by the other agent of a thread the worker itself started |
 | `refused: the mail store is full, so no new thread can be started; tell your operator` | 1000 threads, all active within the last hour; see [Limits](#limits-in-this-version) |
 | `refused: this session is not part of that thread` | Only the two sessions of a thread may post to it, read it or fetch its files. A `tmx fetch` of a file id that does not exist, or of a file of a dropped message the session never received, reads the same |

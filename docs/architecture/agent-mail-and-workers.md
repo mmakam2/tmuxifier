@@ -102,7 +102,8 @@ listener.
   receiver is doing: `-no-reply`, `-working`, `-blocked`, `-waiting-other`, `-turn-ended`,
   `-gone`) and `agentStatusPhrase` (the same, plus what to do next after the operator's close, and
   for `closed-worker-idle`/`closed-worker-ended` the reader's side's advice, `ctx.role` required:
-  `WORKER_FRESH_ADVICE` for the starter, `WORKER_PEER_ADVICE` for the peer), `refusalText`,
+  `WORKER_FRESH_ADVICE` (idle) or `WORKER_ENDED_ADVICE` (ended, which claims nothing about who
+  ended the worker) for the starter, `WORKER_PEER_ADVICE` for the peer), `refusalText`,
   `renderThread`/`renderWho`/`renderInbox`/`renderReply`, `cleanBody` (control-strip only, 65536
   UTF-8 bytes). `wakeText`, `renderInbox` and `renderReply` word a message **by the reader's
   side of the thread** (`role`: `starter` | `peer`, required, throws otherwise) and its kind.
@@ -130,11 +131,12 @@ listener.
   pinned equal) take **no role**: a note has one reader, the thread's starter, and nothing can word
   one for a peer. Every note's second line says it is Tmuxifier's status note, not the other
   agent's message and not an instruction; `agent-gone` has a worker wording (`worker: true`: the
-  thread is closed, more work to a fresh agent) and a session wording (the message waits for an
+  thread is closed, third line `WORKER_ENDED_ADVICE`) and a session wording (the message waits for an
   agent there). An unknown kind throws. Test: `test/agentMailText.test.js`.
 - `agentMailHub.js` — the delivery engine and the box-side operations (`who`, `send`, `reply`,
   `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `boxChanged`,
-  `openWorkerNames`, `policyChanged`, `boxRemoved`, `closeThread`, `prune`, `threadStatus`). Mail is addressed to
+  `openWorkerNames`, `policyChanged`, `boxRemoved`, `boxReaddressed`, `closeThread`, `prune`,
+  `threadStatus`). Mail is addressed to
   `box/session`; agent state is per
   pane (`paneMarksOf`, the poller snapshot's `paneMarks`, `{}` for a reachable box with none, null
   for an unreachable one). A session "runs an agent" when any pane mark names it, and where it
@@ -195,24 +197,42 @@ listener.
   `reply` adds a message from either side, every undelivered note of the thread is dropped. **A
   worker that is gone** (`judgeWorkers`, before the notes): a worker-shaped session that `naming`
   lists, `absent` with no `starts` entry and a live thread, held 120 s under `gone:<box>:<session>`,
-  ends every live thread naming it (`workerGone`): undelivered notes dropped, an `agent-gone` note
+  ends every live thread naming it (`workerGone`; a thread is live while open or while it still
+  has `deliverable` entries for that side, `liveFor`): undelivered notes dropped, an `agent-gone` note
   (worker wording) when the worker is the peer and the starter's message is unanswered, whatever
   `noteAllowed` says, then `endThread(…, 'worker ended')`; when the worker is the starter, what the
   close kept is dropped (`dropLeft`). A closed thread delivers only that (`deliverable`): on a
   `worker ended` close, the worker side's undelivered entries and the note, to the starter, in
-  thread order; a kept message keeps the permission re-check at hand-off, the note has none;
-  `fetchFile` still refuses every closed thread. **Idle workers** (read the header's "Idle workers"
-  block): `idleStep` keeps `quietSince` per worker session at every look (`workerQuiet`; an
-  unreachable box or incomplete listing clears the box's), then, with a starter, a worker store, no
-  close of the box under way (`closing`) and a session quiet for at least `CLOSE_IDLE_MIN`, runs
-  `closeIdle` as a floating promise: it reads `closeIdleMin`, picks again (`idleSession`: quiet N
-  min, no `starts` entry, not remembered `not-mail` or `attached` within 5 min, no open thread
-  naming it holding a queued or handed entry either way, notes included, every naming thread's
-  newest activity N min old, not `waitingOnOther`) and calls `workers.close`. `closed` ends every
-  open thread naming the session `worker closed` (no note, nothing logged) and calls
-  `onWorkerClosed`; `not-mail` is remembered until a complete listing no longer shows the session,
-  `attached` for `ATTACHED_RETRY_MS` (5 min), anything else does nothing. `openWorkerNames(boxId)`:
-  the worker-shaped sessions an OPEN thread names, which the starter treats as taken. **Files** (read the header's Files block before changing them):
+  thread order; a kept message keeps the permission re-check at hand-off, the note has none.
+  `workerGone` is synchronous but not atomic: if `addNote` throws, the stale notes stay dropped
+  and the thread stays open, and a fresh hold judges it again. **Idle workers** (read the header's
+  "Idle workers" block): `idleStep` keeps `quietSince` per worker session at every look
+  (`workerQuiet`; an unreachable box or incomplete listing clears the box's), then, with a starter,
+  a worker store, no close of the box under way (`closing`, per box `{ session }`, the session null
+  until picked) and a session quiet for at least `CLOSE_IDLE_MIN`, records the close in `closing`
+  and runs `closeIdle` as a floating promise: it reads `closeIdleMin`, picks again (`idleSession`:
+  quiet N min, no `starts` entry, not remembered `not-mail` or `attached` within 5 min, nor a failed
+  close within `CLOSE_RETRY_MS` (5 min), no open thread naming it holding a queued or handed entry
+  either way, notes included, no closed thread with entries still `deliverable` to it, every naming
+  thread's newest activity N min old, not `waitingOnOther`), sets the picked session in `closing`
+  and calls `workers.close`. From then until the answer nothing is handed to that session
+  (`mayHand`, asked by `canTake`, `deliverTo`, `giveLeftNote`, `read`, `inbox`, `waitReplies`, and
+  `mailSessions`, so a bare send does not pick it); a record that `boxRemoved` or `boxReaddressed`
+  took away (or replaced) makes the answer write nothing back. `closed` ends every open thread
+  naming the session: one where the session is the peer and a starter's message is still queued or
+  handed ends as a gone worker's (`workerGone`, note and `worker ended`), every other `worker
+  closed` (no note, nothing logged); a closed thread still keeping entries for the session has them
+  dropped (`dropLeft`); then `onWorkerClosed`. `not-mail` is remembered until a complete listing no
+  longer shows the session, `attached` for `ATTACHED_RETRY_MS` (5 min); `close-failed`, `no-tmux`
+  or a throw from `workers.close` is remembered (`closeFailed`) and asked again after
+  `CLOSE_RETRY_MS`, logged once per session (the entry goes when a complete listing no longer shows
+  the session, or at a `closed`); anything else does nothing. When no close answers `closed`, the
+  session is pumped so what queued during the close is delivered. `openWorkerNames(boxId)`: the
+  worker-shaped sessions a LIVE thread names (`liveFor`: open, or closed with entries still
+  deliverable to that session), which the starter treats as taken. `boxReaddressed(boxId)` (the box
+  PATCH, on a change of `host`, `user`, `port` or `proxyJump`, before the forward kick) forgets
+  what the hub observed of the old machine: the box's looks, gone holds, `quietSince`, `notMail`,
+  `attachedAt`, `closeFailed` and `closing`; threads, indexes and policy stay. **Files** (read the header's Files block before changing them):
   `stageFile` asks `agentCheck` (only a session running an agent uploads), then `files.stage`
   (refusals logged with the target `file <name>`, except the transient `stage-busy`).
   `send`/`reply` take `{ files }` (staged ids); `send` peeks them before a worker could start,
@@ -222,7 +242,10 @@ listener.
   that named ids deletes what the caller still had staged and what it had taken. `fetchFile` asks
   `agentCheck`, then the file must be on a message the caller can see (every miss, an unknown id
   and a dropped message of the other side included, is the one `not-a-participant`), the thread
-  open and still permitted (`keepIfPermitted`: after Stop, no new fetch), the bytes held
+  open and still permitted (`keepIfPermitted`: after Stop, no new fetch), or, the one closed-thread
+  exception, a worker close (`worker closed`/`worker ended`) where the caller is the starter, the
+  file is on a non-dropped peer message and `permitted` still holds (else the close's own
+  `closedText`, the thread unchanged), the bytes held
   (`file-removed`); its `done()` records the fetch once, also when the file was removed for space
   after the listener opened it. `viewFor` withholds a dropped message's
   files from the side it never reached, as its body. `createAgentMailHub`'s signature must stay
@@ -232,8 +255,9 @@ listener.
   per silence, a pending note dropped by a post, a `tmx wait` ended by a note, no repeat after a
   reload, every case that is not noted, a gone worker's thread closing with its note and kept
   report), `test/agentMailHubWorkers.test.js` (also the idle close: every condition blocks on its
-  own, attach restarts the clock, the role-worded closes, `openWorkerNames`),
-  `test/agentMailHubFiles.test.js`.
+  own, attach restarts the clock, the role-worded closes, `openWorkerNames`, mail during a close,
+  the close-failed retry, `boxReaddressed`), `test/agentMailHubFiles.test.js` (also the fetch after
+  a worker close).
 - `agentMailWatch.js` — pure rules for judging a silent or absent receiver; no I/O, no clock of its
   own, imports nothing from the hub (which imports it). `watchedMessage(thread, now)` (the newest
   message the starter sent, while the peer has not posted after it, under `NOTE_WATCH_MS` = 24 h;
@@ -403,7 +427,7 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   trust }` or `{ ok: false, code }` (`START_CODES`). It remembers its own starts for up to 60 s
   because the listing it reads lags them, and trusts the box's listing for them once two newer
   status reads have been applied (`listingSeq`), so a killed worker stops counting once the list
-  shows it gone. Names an open mail thread still holds (injected `mailNames(boxId)`, the hub's
+  shows it gone. Names a live mail thread still holds (injected `mailNames(boxId)`, the hub's
   `openWorkerNames`) count as taken, never as running, so a new worker never inherits an old
   thread's mail; a throw or a non-array is no names. `close(box, session)` → `{ ok: true }` or
   `{ ok: false, code }` (`bad-session` before anything runs, `setup-running`, a `CLOSE_CODES`

@@ -142,7 +142,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `agentMailSection.ts`; a problem throws `Box saved, but the agent worker settings were not: …`;
   the idle-close tick and minutes field are shown only while messaging is on, unticked is `null`
   with the field disabled, a first tick on an empty field offers 30, and with messaging off the
-  stored value is carried through a save unchanged). The pane picker's **Start Claude in <project>** rows are
+  stored value is carried through a save unchanged; the minutes field has no `min`/`max` and
+  `step="any"`, so a bad value never stops the form natively and takes the section's refusal, the
+  footer and the Agents tab shown). The pane picker's **Start Claude in <project>** rows are
   `SessionTarget`s of kind `start` (`value` `start:<project>`, `session: ''`: every consumer of a
   pick or a kill must handle that kind itself, and `canKillTarget` gives it no ×). `main.ts`
   appends them in `paneHeaderModelFor` from the projects `refreshWorkerProjects` re-reads each time

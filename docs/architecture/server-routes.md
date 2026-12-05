@@ -105,7 +105,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `POST /api/mail/threads/:id/close` (the operator's Stop), `GET /api/mail/refusals`,
   `GET`/`PUT /api/boxes/:id/mail` (policy + pair results + forward status; the PUT carries
   `mirror: { sendTo?, receiveFrom? }` and kicks a forward sync, as does a `PATCH /api/boxes/:id`
-  that changed `host`, `user`, `port` or `proxyJump`). The thread list's `status` is
+  that changed `host`, `user`, `port` or `proxyJump`, which first calls `hub.boxReaddressed` so the
+  hub forgets what it observed of the old machine). The thread list's `status` is
   `hub.threadStatus(t, 'operator')`, and its `count` leaves Tmuxifier's notes out; the thread view
   carries notes as entries (`kind: 'note'`, `note`, empty `body`). Browser session only: absent from
   `DEVICE_ALLOWED_ROUTES` **and** 403 for a device id inside the handler; 404 when messaging is off.

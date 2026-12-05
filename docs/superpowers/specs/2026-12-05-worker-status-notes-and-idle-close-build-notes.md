@@ -38,16 +38,19 @@ in Edit Box. The skill gains a paragraph about notes; the drawer shows notes and
    ("a note is already the thread's newest entry from Tmuxifier"); the one exception is the
    worker-ended close below, which is the hub's own bypass, not a per-kind rule. Cost if wrong: a
    lead whose silent receiver later exits on an open (non-worker) thread gets no second note; the
-   status line still says it.
+   status line of its newest message then reads plain `no reply yet` (the judged phrases belong
+   to the message a note was about).
 
 2. **A held state is judged by time and a newer read only [7.2].** `createHeld` judges at a later
    look once the time has passed and `listingSeq` is higher than at the first look that saw the
    state, exactly as the design says. An extra rule the first implementation added (skip a look
    whose `listingSeq` equals the previous look's), which only served a plan test sketch, was
    removed, and the sketch was corrected: it raised the clock at 59 s and expected no judgement at
-   60 s, which the design's rule does not say. Cost if wrong: a note can come one read interval
-   earlier than under the stricter rule, the state having been seen on two reads at least the hold
-   time apart.
+   60 s, which the design's rule does not say (review ruling R7). Cost if wrong: a note can come
+   one read interval earlier than under the stricter rule. What holds is that the state was seen at
+   two looks at least the hold time apart, the later one on a newer read (`listingSeq`) than the
+   first; the two reads themselves need not be the hold time apart (the newer one may have been
+   taken just after the first look and still be the newest at the later one).
 
 3. **The other side's `tmx read` leaves notes out [7.3, 7.5].** A note is addressed to the
    starter (`from: 'peer'`), and the design says notes go only to the starter; `renderThread` would
@@ -88,6 +91,8 @@ in Edit Box. The skill gains a paragraph about notes; the drawer shows notes and
    `openWorkerNames`. The operator's Start does not pass through the hub, so skipping the name was
    smaller than closing threads at start time, and it needs no session identity. Cost: for about
    two minutes after a worker is gone, the next worker of that project is numbered one higher.
+   Widened by the fix wave (Critical 2, below): a closed thread still keeping a note or a report
+   for the session holds the name too.
 
 ### Idle close
 
@@ -158,18 +163,9 @@ measured**; the design asked for it. Since every unreadable answer ends as `not-
 
 ## Known limits and open questions
 
-- **A kept report's files cannot be fetched by the lead.** `tmx fetch` refuses on every closed
-  thread, and a `worker ended` thread is closed, so the files of a report delivered under item 6
-  are listed but the lead's fetch is refused (with the worker-close guidance). The operator can
-  still download them from the Messages drawer. Left as is; stated in the guide.
-- **Open at the time of writing (recommended before merge by the idle-close review; the final
-  review may fix them):**
-  - Mail can still be handed to a worker while its idle close is in flight: the delivery check does
-    not know about a close under way. The fix suggested is to refuse delivery to a session whose
-    close is running, so the message stays queued and the close drops it.
-  - A close that keeps failing (`close-failed`, `no-tmux`) is retried at every look, with no log
-    line and no back-off. The fix suggested is to log the first non-closed answer per session and
-    back off as for `attached`.
+- **Fixed by the fix wave (below):** the lead could not fetch a kept report's files (ruling R15);
+  mail could be handed to a worker while its idle close was in flight, and a failing close was
+  retried at every look with no log (ruling R14 and Important C3).
 - **OpenCode and the turn-ended note [11]: still open.** Turn-ended is judged for every agent kind.
   Nobody has checked on a real OpenCode when its plugin reports a message `delivered` relative to
   the start of the turn that message starts. If OpenCode can confirm a message it still holds
@@ -181,11 +177,72 @@ measured**; the design asked for it. Since every unreadable answer ends as `not-
   read when the note is worded, not when it was judged (an `agent-gone` note can read "was
   delivered" if a later agent took the queued message); `workerGone` is not atomic when `addNote`
   throws (older notes are already dropped, the thread stays open and is judged again after another
-  two minutes); a note handed to a held wait could, in a narrow async window, arrive before a kept
+  two minutes; its header now says so); a note handed to a held wait could, in a narrow async window, arrive before a kept
   report still queued on the same thread; `runningWorkers` counts by the loose `worker-` prefix
   while the idle close uses the strict `isWorkerSession`, so a hand-made `worker-API-1` uses up
   the cap but is never closed or judged; a closed name stays counted as running in the starter's
   memory for up to 60 s after its own start.
+
+## Fix wave after the whole-branch review
+
+The whole-branch review's findings were fixed on the branch after this record was first written.
+Each departs from, or adds to, what the sections above describe.
+
+- **Ruling R14: no mail is handed to a worker whose idle close is under way.** The hub's per-box
+  `closing` record names the session once it is picked; while it does, one predicate (`mayHand`)
+  keeps every delivery path (`canTake`, `deliverTo`, the re-offer, `waitReplies`, `giveLeftNote`,
+  `inbox`, and `read`'s marking) from handing it anything, and `mailSessions` never picks it for a
+  bare send. When the close answers `closed`, a thread where the session is the peer and a
+  starter's message is still queued or handed ends as a gone worker's (`workerGone`: the
+  `agent-gone` note, reading "was not delivered", and `worker ended`); every other open thread
+  closes `worker closed`. Any other answer, or a throw, clears the record and pumps the session.
+  A record taken away by `boxRemoved` (or a re-address) makes the answer write nothing back.
+- **Critical 2: a kept note or report never reaches the next holder of a worker's name.** One
+  predicate (`liveFor`: open, or closed with entries still deliverable to that side) is used by
+  `judgeWorker`, `openWorkerNames` (a name stays taken while such a thread names it),
+  `idleSession` (a kept entry blocks the close like queued mail) and the idle close's `closed`
+  answer (what a closed thread kept for the closed session is dropped).
+- **Ruling R15: the lead keeps the files of a worker's messages.** On a thread closed `worker
+  closed` or `worker ended`, its starter may fetch a file of a peer message that is not dropped,
+  under the permission as it stands (refused, it reads the close's own line and the thread is
+  unchanged), with the ordinary `file-removed` refusal and fetch log. The peer side and every other
+  close still refuse. This replaces the "kept report's files cannot be fetched" limit above.
+- **The ended close no longer says the operator did not stop the work.** `WORKER_ENDED_ADVICE`
+  (`If the work is still needed, send it to a fresh agent in a new thread: tmx send --fresh <box>
+  "the task".`) is the starter's advice on `closed-worker-ended` and the worker `agent-gone`
+  note's third line; `WORKER_FRESH_ADVICE` stays for `closed-worker-idle`.
+- **A failing close backs off.** `close-failed`, `no-tmux` or a throw is remembered per session
+  and asked again after `CLOSE_RETRY_MS` (5 minutes), logged once per session; the box's next idle
+  worker is picked meanwhile. The memory is pruned when a complete listing no longer shows the
+  session (not by time, so the log stays one line per session), and by a `closed` answer.
+- **A re-addressed box loses what the hub observed of it.** `boxReaddressed(boxId)`, called by the
+  box PATCH on a change of connection fields before the forward kick, clears the box's looks, gone
+  holds, quiet times, `not-mail`, attached and failed-close memories and a close under way; threads
+  and policy stay.
+- **Ruling R13: the idle-minutes field has no native range** (`step="any"`, no `min`/`max`), so a
+  bad value is refused by the section (its line, the "Box saved, but…" footer, the Agents tab
+  shown) and never stops the box form itself.
+- **Tests the review asked for:** the test harness now wires the starter's `mailNames` to the hub,
+  a worker gone but not yet judged gives the next `--fresh` send the next number, a peer's message
+  with a silent starter earns no note, and a real store's note goes through the drawer's
+  `messageRow`.
+
+### Left for later
+
+The review's remaining minors, each with little effect:
+
+- An undelivered note has no expiry: it waits until it is taken, dropped by a post or the thread
+  is deleted.
+- The peer advice on a worker close is chosen by the reader's side of the thread, not by which
+  side is the worker.
+- `judgeWorker` and `threadsNaming` copy threads on every look.
+- A stale `handedPane` can speak for a message (its mark while it still names the session).
+- An operator attached through a grouped session reads as not attached to the worker.
+- A slow close ahead of a start on the starter's shared per-box chain can push a `--fresh` send
+  past `tmx`'s 30 s.
+- A closed thread whose starter was a worker could, in principle, have its peer's files fetched by
+  the next holder of that worker's name once the thread no longer holds the name; `tmx read` of the
+  old thread already shows that holder its ids and bodies. Left as the ruling has it.
 
 ## Pre-existing weakness found and left unchanged
 
@@ -220,6 +277,11 @@ On the test box only, with Claude Code in **auto mode** [12]:
   tests could not show.
 - If it can be reached, the oldest tmux in use on the fleet: setting and reading the session
   option by exact target.
+- A follow-up sent during an idle close: it stays `queued`, and the thread then ends `worker
+  ended` with the note.
+- A worker that delegated to another worker and was then replaced: the new worker gets the next
+  number and nothing kept for the old one.
+- A `tmx fetch` of a worker's report file after an idle close.
 
 ## What the release notes' Upgrading section must carry
 
@@ -232,6 +294,9 @@ On the test box only, with Claude Code in **auto mode** [12]:
 - The first start may send a note for each thread already stuck: an unanswered message under 24
   hours old whose receiver is idle or gone.
 - Open threads to workers that have already ended close at the first start, about two minutes
-  after the box is first read, with `closed: the worker has ended` (and a note where the lead's
-  message is unanswered and under 24 hours old).
+  after the box is first read while reachable with a pane listing (an unreachable box is not
+  judged), with `closed: the worker has ended` (and a note where the lead's message is unanswered
+  and under 24 hours old). Threads such a worker itself started close too.
+- A browser tab opened before the upgrade that saves the Agent workers section turns that box's
+  idle close off (its form does not know the setting). Reload open tabs after upgrading.
 - `data/agent-workers.json` needs no migration: a record without `closeIdleMin` reads as off.
