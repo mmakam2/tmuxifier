@@ -206,13 +206,20 @@ export function statusPhrase(kind, ctx = {}) {
 const CLOSED_ADVICE = 'Do not start a new thread for the same matter; tell your operator instead.';
 
 // What an agent is told about a worker thread that has closed, by the reader's side of the thread.
-// The starter gave the work: the operator did not stop it, and more of it goes to a fresh agent in a
-// new thread (`<box>` and "the task" are the agent's to fill in). The peer is the worker: whoever
-// gave it work has ended and expects nothing more.
+// The starter gave the work, and more of it goes to a fresh agent in a new thread (`<box>` and "the
+// task" are the agent's to fill in). After an idle close Tmuxifier itself closed the worker, so the
+// operator did not stop the work (WORKER_FRESH_ADVICE). A worker that ended may have been ended by
+// its operator, which Tmuxifier cannot know, so that advice claims nothing about who ended it
+// (WORKER_ENDED_ADVICE). The peer is the worker: whoever gave it work has ended and expects nothing
+// more.
 export const WORKER_FRESH_ADVICE = 'Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".';
+export const WORKER_ENDED_ADVICE = 'If the work is still needed, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".';
 export const WORKER_PEER_ADVICE = 'The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.';
-const WORKER_CLOSE_ADVICE = Object.assign(Object.create(null), { starter: WORKER_FRESH_ADVICE, peer: WORKER_PEER_ADVICE });
-const WORKER_CLOSE_KINDS = Object.freeze(['closed-worker-idle', 'closed-worker-ended']);
+// worker close kind -> role -> the advice an agent on that side reads.
+const WORKER_CLOSE_ADVICE = Object.assign(Object.create(null), {
+  'closed-worker-idle': Object.assign(Object.create(null), { starter: WORKER_FRESH_ADVICE, peer: WORKER_PEER_ADVICE }),
+  'closed-worker-ended': Object.assign(Object.create(null), { starter: WORKER_ENDED_ADVICE, peer: WORKER_PEER_ADVICE }),
+});
 
 // A status phrase as an AGENT reads it (`tmx wait`'s lines): the operator's close also says what
 // to do next, and a worker close says it by the reader's side (`ctx.role`, required for those two
@@ -220,8 +227,8 @@ const WORKER_CLOSE_KINDS = Object.freeze(['closed-worker-idle', 'closed-worker-e
 export function agentStatusPhrase(kind, ctx = {}) {
   const phrase = statusPhrase(kind, ctx);
   if (kind === 'closed-operator') return `${phrase}. ${CLOSED_ADVICE}`;
-  if (WORKER_CLOSE_KINDS.includes(kind)) {
-    const advice = WORKER_CLOSE_ADVICE[ctx.role];
+  if (Object.hasOwn(WORKER_CLOSE_ADVICE, kind)) {
+    const advice = WORKER_CLOSE_ADVICE[kind][ctx.role];
     if (advice === undefined) throw new Error(`unknown mail role: ${String(ctx.role)}`);
     return `${phrase}. ${advice}`;
   }
@@ -249,7 +256,7 @@ const NOTE = Object.assign(Object.create(null), {
     lines: ({ who, threadId: t, delivered, worker }) => (worker ? [
       `Note from Tmuxifier, thread ${t}: the worker in ${who} has ended and this thread is closed. Your last message ${delivered ? 'was delivered before it ended' : 'was not delivered'}.`,
       NOTE_NOT_AN_AGENT,
-      WORKER_FRESH_ADVICE,
+      WORKER_ENDED_ADVICE,
     ] : [
       `Note from Tmuxifier, thread ${t}: the agent in ${who} is no longer running. Your last message ${delivered ? 'was delivered before it stopped' : 'has not been delivered and waits for an agent in that session'}.`,
       NOTE_NOT_AN_AGENT,

@@ -4,7 +4,7 @@ import {
   cleanBody, bodyProblem, wakeText, statusPhrase, agentStatusPhrase, refusalText,
   renderThread, renderWho, renderInbox, renderReply,
   FILES_TASK, FILES_REPORT, fmtSize, fileLines, attachedLines,
-  WORKER_FRESH_ADVICE, WORKER_PEER_ADVICE, noteText, noteWake, noteLine,
+  WORKER_FRESH_ADVICE, WORKER_ENDED_ADVICE, WORKER_PEER_ADVICE, noteText, noteWake, noteLine,
 } from '../src/server/agentMailText.js';
 
 describe('wakeText', () => {
@@ -202,9 +202,13 @@ describe('statusPhrase / refusalText', () => {
   });
   test('an agent reads a worker close with the advice for its side of the thread; the phrase itself stays short', () => {
     expect(WORKER_FRESH_ADVICE).toBe('Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".');
+    // Tmuxifier cannot know that a worker that ended was not stopped by its operator: that advice
+    // claims nothing about who ended it.
+    expect(WORKER_ENDED_ADVICE).toBe('If the work is still needed, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".');
     expect(WORKER_PEER_ADVICE).toBe('The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.');
     expect(agentStatusPhrase('closed-worker-idle', { role: 'starter' })).toBe(`closed: the worker was closed after sitting idle. ${WORKER_FRESH_ADVICE}`);
-    expect(agentStatusPhrase('closed-worker-ended', { role: 'starter' })).toBe(`closed: the worker has ended. ${WORKER_FRESH_ADVICE}`);
+    expect(agentStatusPhrase('closed-worker-ended', { role: 'starter' })).toBe(`closed: the worker has ended. ${WORKER_ENDED_ADVICE}`);
+    expect(agentStatusPhrase('closed-worker-ended', { role: 'starter' })).not.toContain('did not stop');
     expect(agentStatusPhrase('closed-worker-idle', { role: 'peer' })).toBe(`closed: the worker was closed after sitting idle. ${WORKER_PEER_ADVICE}`);
     expect(agentStatusPhrase('closed-worker-ended', { role: 'peer' })).toBe(`closed: the worker has ended. ${WORKER_PEER_ADVICE}`);
     expect(agentStatusPhrase('closed-worker-idle', { role: 'peer' })).not.toContain('--fresh');
@@ -342,12 +346,12 @@ describe('notes', () => {
     expect(noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered: true, worker: true })).toBe([
       `Note from Tmuxifier, thread ${T}: the worker in ${WHO} has ended and this thread is closed. Your last message was delivered before it ended.`,
       SECOND,
-      WORKER_FRESH_ADVICE,
+      WORKER_ENDED_ADVICE,
     ].join('\n'));
     expect(noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered: false, worker: true })).toBe([
       `Note from Tmuxifier, thread ${T}: the worker in ${WHO} has ended and this thread is closed. Your last message was not delivered.`,
       SECOND,
-      WORKER_FRESH_ADVICE,
+      WORKER_ENDED_ADVICE,
     ].join('\n'));
   });
   test('noteText takes no other note kind, and passes who and the thread id through as given', () => {

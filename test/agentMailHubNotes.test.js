@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { noteWake, noteText, noteLine, renderInbox, wakeText, WORKER_FRESH_ADVICE, WORKER_PEER_ADVICE } from '../src/server/agentMailText.js';
+import { noteWake, noteText, noteLine, renderInbox, wakeText, WORKER_ENDED_ADVICE, WORKER_PEER_ADVICE } from '../src/server/agentMailText.js';
 import { createAgentMailStore } from '../src/server/agentMailStore.js';
 import { createMailHarness, O, B, mark, paneRow } from './helpers/agentMailHarness.js';
 
@@ -587,7 +587,7 @@ describe('agentMailHub notes: a worker that is gone', () => {
     workerEnds();
     lookGone();
     const r = await h.hub.reply(O, t, 'and the docs?');
-    expect(r).toEqual({ ok: false, text: `closed: the worker has ended. ${WORKER_FRESH_ADVICE}` });
+    expect(r).toEqual({ ok: false, text: `closed: the worker has ended. ${WORKER_ENDED_ADVICE}` });
   });
 
   test('an open tmx wait of the lead on the thread ends with the note', async () => {
@@ -606,7 +606,7 @@ describe('agentMailHub notes: a worker that is gone', () => {
     lookGone();
     expect(await h.hub.waitReplies(O, [t], 540_000, ac.signal)).toEqual({ got: true, text: noteText(workerNote(t, true)) });
     expect(await h.hub.waitReplies(O, [t], 540_000, ac.signal)).toEqual({
-      got: false, text: `thread ${t}: closed: the worker has ended. ${WORKER_FRESH_ADVICE}`,
+      got: false, text: `thread ${t}: closed: the worker has ended. ${WORKER_ENDED_ADVICE}`,
     });
   });
 
