@@ -11,11 +11,14 @@ import { agentKindOf } from './agentKind.js';
 //                                    has not posted after it and it is under NOTE_WATCH_MS old. A
 //                                    note is Tmuxifier's own entry, never the other agent's word,
 //                                    so it does not end the watch.
-//   noteAllowed(thread, note)        once per silence: false while a note of that kind that is not
-//                                    dropped stands after the other agent's last post (a note not
-//                                    yet delivered is dropped when that agent posts, a delivered
-//                                    one is simply older than the post). Derived from the thread
-//                                    alone, so a restart cannot repeat a note.
+//   noteAllowed(thread)              once per silence: false while any note that is not dropped
+//                                    stands after the other agent's last post, whatever its kind
+//                                    (a `turn-ended` note blocks an `agent-gone` one and the
+//                                    reverse), and whatever the lead has sent since: a lead that
+//                                    asks again and is ignored again gets no second note. A note
+//                                    not yet delivered is dropped when the other agent posts, a
+//                                    delivered one is simply older than the post. Derived from
+//                                    the thread alone, so a restart cannot repeat a note.
 //   judgedAs(thread, m)              the kind of the newest live note after `m` that the other
 //                                    agent has not answered, else null: what the status line says
 //                                    about a message that was already judged.
@@ -78,12 +81,12 @@ export function watchedMessage(thread, now) {
   return null;
 }
 
-export function noteAllowed(thread, note) {
+export function noteAllowed(thread) {
   const messages = messagesOf(thread);
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (isAgentReply(m)) return true;
-    if (m.kind === 'note' && m.note === note && m.state !== 'dropped') return false;
+    if (m.kind === 'note' && m.state !== 'dropped') return false;
   }
   return true;
 }

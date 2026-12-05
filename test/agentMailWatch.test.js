@@ -209,29 +209,39 @@ describe('watchedMessage', () => {
 });
 
 describe('noteAllowed', () => {
-  it('noteAllowed: false after a note of that kind, true again after the peer posts, a dropped note does not count', () => {
+  it('noteAllowed: once per silence: false after a note, true again after the peer posts, a dropped note does not count', () => {
     const base = [task('m-1', 1000)];
-    expect(noteAllowed(thread(base), 'turn-ended')).toBe(true);
-    // a note of that kind, in any state but dropped
+    expect(noteAllowed(thread(base))).toBe(true);
+    // a note in any state but dropped
     for (const state of ['queued', 'handed', 'delivered']) {
-      expect(noteAllowed(thread([...base, note('m-2', 'turn-ended', 2000, state)]), 'turn-ended')).toBe(false);
+      expect(noteAllowed(thread([...base, note('m-2', 'turn-ended', 2000, state)]))).toBe(false);
     }
-    // the other kind is a different silence
-    expect(noteAllowed(thread([...base, note('m-2', 'turn-ended', 2000)]), 'agent-gone')).toBe(true);
     // a dropped note does not count
-    expect(noteAllowed(thread([...base, note('m-2', 'turn-ended', 2000, 'dropped')]), 'turn-ended')).toBe(true);
-    // true again after the peer posts, and the lead asking again changes nothing
+    expect(noteAllowed(thread([...base, note('m-2', 'turn-ended', 2000, 'dropped')]))).toBe(true);
+    expect(noteAllowed(thread([...base, note('m-2', 'agent-gone', 2000, 'dropped')]))).toBe(true);
+    // true again after the peer posts
     const answered = [...base, note('m-2', 'turn-ended', 2000, 'delivered'), answer('m-3', 3000), followUp('m-4', 4000)];
-    expect(noteAllowed(thread(answered), 'turn-ended')).toBe(true);
-    expect(noteAllowed(thread([...answered, note('m-5', 'turn-ended', 5000)]), 'turn-ended')).toBe(false);
-    const asked = [...base, note('m-2', 'turn-ended', 2000, 'delivered'), followUp('m-3', 3000)];
-    expect(noteAllowed(thread(asked), 'turn-ended')).toBe(false); // a lead that asks again and is ignored again gets no second note
+    expect(noteAllowed(thread(answered))).toBe(true);
+    // and the next silence is limited again
+    expect(noteAllowed(thread([...answered, note('m-5', 'turn-ended', 5000)]))).toBe(false);
   });
-  it('noteAllowed: a note before a reply does not count, and a thread with no entries allows both kinds', () => {
-    expect(noteAllowed(thread([]), 'turn-ended')).toBe(true);
-    expect(noteAllowed(thread([]), 'agent-gone')).toBe(true);
+  it('noteAllowed: a note of one kind blocks the other kind, both ways', () => {
+    const base = [task('m-1', 1000)];
+    expect(noteAllowed(thread([...base, note('m-2', 'turn-ended', 2000, 'delivered')]))).toBe(false); // no agent-gone after it
+    expect(noteAllowed(thread([...base, note('m-2', 'agent-gone', 2000, 'delivered')]))).toBe(false); // no turn-ended after it
+    // a dropped one of either kind beside a live one of the other still blocks
+    expect(noteAllowed(thread([...base, note('m-2', 'turn-ended', 2000, 'dropped'), note('m-3', 'agent-gone', 3000)]))).toBe(false);
+  });
+  it('noteAllowed: a message from the starter after the note does not allow another', () => {
+    // a lead that asks again and is ignored again gets no second note
+    const asked = [task('m-1', 1000), note('m-2', 'turn-ended', 2000, 'delivered'), followUp('m-3', 3000)];
+    expect(noteAllowed(thread(asked))).toBe(false);
+    expect(noteAllowed(thread([...asked, followUp('m-4', 4000)]))).toBe(false);
+  });
+  it('noteAllowed: a note before a reply does not count, and a thread with no entries allows one', () => {
+    expect(noteAllowed(thread([]))).toBe(true);
     const t = thread([task('m-1', 1000), note('m-2', 'agent-gone', 2000), answer('m-3', 3000)]);
-    expect(noteAllowed(t, 'agent-gone')).toBe(true);
+    expect(noteAllowed(t)).toBe(true);
   });
 });
 
