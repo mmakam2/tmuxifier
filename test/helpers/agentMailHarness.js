@@ -54,6 +54,10 @@ export const paneRow = (session, pane, cmd, extra = {}) => ({ session, windowId:
 // when called, so a test may replace either. The hub gets `h.files`, the 1 MiB limit and
 // `h.maxTotal` (default 5 GiB) as they are when `h.makeHub()` runs. `h.stage(caller, name, buffer)`
 // stages through the hub and returns the id (it throws on a refusal).
+// The box's listing clock: `h.seq` ({ <box id>: number }) is what the hub's `listingSeq` reads, null
+// for a box with no entry (no clock: time alone judges a held state). `h.look(boxId)` is one applied
+// read of the box: it raises `h.seq[boxId]` by one and calls `h.hub.boxChanged(boxId)`; a bare
+// `h.hub.boxChanged` is a look at the read the hub already saw.
 // Call h.cleanup() in afterEach.
 export async function createMailHarness(hubOptions = {}, world = {}) {
   const h = {};
@@ -120,6 +124,7 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
     }
     return out;
   };
+  h.seq = {};
   h.maxFile = 1024 * 1024;
   h.free = 100 * 1024 ** 3;
   h.maxTotal = undefined;
@@ -173,6 +178,7 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
       paneMarksOf: h.paneMarksOf,
       panesOf: h.panesOf,
       now: () => h.clock,
+      listingSeq: (id) => h.seq[id] ?? null,
       workers: h.workers,
       workerStore: h.workerStore,
       mailInstalled: (id) => h.installed.has(id),
@@ -185,6 +191,10 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
     const waitMail = hub.waitMail;
     hub.waitMail = (caller, pane, signal) => { note(caller, pane); return waitMail(caller, pane, signal); };
     return hub;
+  };
+  h.look = (boxId) => {
+    h.seq[boxId] = (h.seq[boxId] ?? 0) + 1;
+    h.hub.boxChanged(boxId);
   };
   h.stage = async (caller, name, buffer) => {
     const r = await h.hub.stageFile(caller, { name, size: buffer.length }, Readable.from([buffer]));

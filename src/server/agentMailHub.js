@@ -2,11 +2,15 @@ import { SESSION_NAME_RE } from './sshCommand.js';
 import { mayStart } from './agentMailPolicy.js';
 import { STORAGE_REASON, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from './agentMailStore.js';
 import { agentKindOf } from './agentKind.js';
-import { receiverState, judgedAs, waitingOnOther } from './agentMailWatch.js';
+import {
+  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, NOTE_ENDED_MS, NOTE_GONE_MS,
+} from './agentMailWatch.js';
+import { isWorkerSession } from './agentWorkerRules.js';
 import { START_CODES } from './agentWorkers.js';
 import { MAX_FILES_PER_MESSAGE } from './agentMailFiles.js';
 import {
   cleanBody, bodyProblem, statusPhrase, agentStatusPhrase, refusalText, renderThread, renderWho, renderInbox, renderReply, wakeText, attachedLines,
+  noteText, noteWake,
 } from './agentMailText.js';
 
 // The agent-mail hub: what a coding agent on a box can ask of the backend (design 6.5). The
@@ -35,7 +39,8 @@ import {
 //                                  `tmx wait`: { got: true, text } with the replies, or
 //                                  { got: false, text } with one status line per thread
 //   ack(caller, messageId)         the prompt hook's confirmation of a handed message
-//   boxChanged(boxId)              the box's markers were re-read (sweep, real-time refresh)
+//   boxChanged(boxId)              the box's markers were re-read (sweep, real-time refresh): starts
+//                                  are checked, silences judged (Status notes, below), mail offered
 //   policyChanged()                closes every open thread whose permission is gone
 //   boxRemoved(boxId)              closes the box's threads, ends its waiters
 //   closeThread(threadId, reason)  the operator's close (or a close for another reason the store
@@ -123,13 +128,14 @@ import {
 // Two looks, because `age` is the entry's age at the look, not the listing's: a sweep that read
 // the box before the start can finish 30 s after it. The first failing look only sets
 // `failedSeen`; any look that does not find it failing (a claude pane, no listing, too young)
-// clears it. What makes the second look read a newer listing is the poller's ordering rule
+// clears it. The second look is meant to read a newer listing, by the poller's ordering rule
 // (statusPoller.js): a read is applied only if it STARTED after the previously applied one was
-// applied, so the read behind the second look started after the read behind the first was
-// applied. That holds only while `boxChanged` is called at most once per applied read, as
-// index.js does (after each sweep, and after each applied real-time refresh via `onAgents`):
-// two calls for one read would be two looks at one listing. `boxRemoved` drops the box's entries
-// and its bare start under way; a start under way when its box is removed is not recorded.
+// applied. That would hold only if `boxChanged` ran at most once per applied read, and it does
+// not: index.js calls it for every box after every sweep (a box whose read was declined
+// included) and again from the real-time refresh, so two looks can be two views of one listing.
+// The status notes below therefore count reads by `listingSeq`, not looks; this table still
+// counts looks. `boxRemoved` drops the box's entries and its bare start under way; a start under
+// way when its box is removed is not recorded.
 //
 // An entry may hold no thread (the store filled after the start); it is dropped the same way,
 // with nothing to close. While an entry is there and the session has no marker, a queued
@@ -179,7 +185,7 @@ import {
 // `pending` is the hub's index of where undelivered mail may be: per recipient session, the ids
 // of threads that may hold a `queued`/`handed` message addressed to it. It is a SUPERSET: built
 // from the store once, when the hub is created (the store must be loaded by then), an id is added
-// on every message the hub queues (the hub is the only writer of messages), and an id is removed
+// on every message and note the hub queues (the hub is the only writer of both), and an id is removed
 // only after reading that thread from the store and finding nothing undelivered for that session
 // (or the thread gone or closed). So the hot paths (boxChanged after every sweep, a waiter
 // connecting) copy only the threads that have mail for that one session, and only when someone
@@ -210,7 +216,52 @@ import {
 // Notes (agentMailStore.js) are Tmuxifier's own entries, never an agent's word: `threadStatus`
 // skips them when it picks the thread's newest message and the viewer's own, so a note never
 // reads as an answer (`nothing-new`), and what it says shows on the message it judged. Nothing in
-// the hub words a note as mail.
+// the hub words a note as mail (Status notes, below).
+//
+// Status notes (worker status notes spec 7.2, 7.3, 11a). `boxChanged(boxId)`, after the starts and
+// before the delivery check, judges the WATCHED message (agentMailWatch.js `watchedMessage`: the
+// newest one the starter sent, unanswered, under 24 h old) of every open thread whose receiver
+// (`peer`) is on that box, and may add one note to the thread for its starter:
+//
+//   turn-ended   the message is `delivered`, the receiver reads `ready` (`receiverState`, judged
+//                by `handedPane` while its mark names the session, else the session's summary)
+//                and is not waiting on a thread of its own (`waitingOnOther` over
+//                `threadsNaming(receiver)`); held NOTE_ENDED_MS (60 s)
+//   agent-gone   the message is `queued`, `handed` or `delivered`; the receiver is `absent` (box
+//                reachable with a pane listing, no mark names the session, no pane of it runs an
+//                agent); no `starts` entry for the session (it is still starting); not a worker
+//                session (`isWorkerSession`: a worker's thread is another matter); held
+//                NOTE_GONE_MS (120 s)
+//
+// "Held" (agentMailWatch.js `createHeld`): the state is first seen at one look, and judged at a
+// later look once the time has passed AND the box's `listingSeq` is higher than at that first
+// look. A look whose `listingSeq` is the one the previous look of that hold already saw shows
+// nothing new and is skipped, so what judges is a read taken after the time has passed: the hub
+// is called more often than once per applied read (above). With no clock (`listingSeq` null) time
+// alone judges. Any look that does not match clears the hold: a working or blocked receiver, an
+// unreachable box (`unknown`), an unmarked agent pane, a reply, a note already standing. A note is
+// added only while `noteAllowed`: once per silence, whatever its kind, derived from the thread, so
+// a restart repeats nothing.
+// The holds are keyed `<thread id>:<message id>` and kept in `looks`, at most one per thread: a
+// thread's hold ends when its watched message or the judged kind changes, when a note is added,
+// and when a look finds the thread closed or with no watched message (the thread then also leaves
+// `watching`), and `boxRemoved` ends those of the box. So the holds never outnumber `watching`.
+// `watching` is the index of where a watched message may be: per receiver, the ids of open threads
+// whose starter has posted. A SUPERSET like `pending`: built from the store when the hub is created,
+// an id added on every message the starter posts (`send`, and `reply` from the starter), and dropped
+// only by a look that reads the thread and finds nothing to watch.
+//
+// A note is delivered like a message from the peer to the starter: it goes into `pending`, then to
+// an open `tmx wait` on its thread (which ends with it), else to one ready waiter (handed, acked,
+// offered again like any other), else `tmx inbox` and `tmx read` show it and deliver it. It is
+// never offered to the peer: its `from` is the peer's side, so it is addressed to the starter
+// alone. Every text that shows an entry goes through `entryText`, which words a note with
+// `noteWake`/`noteText` (who: the receiver's `<label>/<session>`; `delivered`: whether the
+// starter's message before it is `delivered`) and a message as before; `tmx read` prints a note's
+// line through `renderThread`. Before `reply` adds a message from EITHER side, every note of the
+// thread still `queued` or `handed` becomes `dropped` (out of date: the receiver posted, or the
+// starter's newest message is another one), so no hand-off or ack can deliver it afterwards; a
+// note already delivered stays, and keeps that silence noted.
 //
 // A worker thread Tmuxifier closed (WORKER_CLOSED_REASON: closed for idleness; WORKER_ENDED_REASON:
 // the worker ended) reads by the reader's side: an agent's line (`closedPhrase` with its role) and
@@ -371,8 +422,12 @@ const MAIL_KINDS = new Set(['claude', 'opencode', null]);
 // `mailInstalled(boxId)` whether the box's mail tools are installed; without the first two no
 // send starts a worker. `files` is the files object (agentMailFiles.js), `maxFileBytes` the
 // per-file limit and `maxTotalBytes` the bound on attached bytes (header: Files).
+// `listingSeq(boxId)` is the box's listing clock (statusPoller.listingSeq: it rises with every
+// applied status read of the box), or null when there is none (header: Status notes).
+// `sessionsOf(boxId)` is the box's session rows ({ name, paneCmd, ... }[]) or null; it is taken
+// here and not read yet.
 // Create the hub after `store.load()`: its delivery index is built from the store here.
-export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf, panesOf = () => null, workers = null, workerStore = null, mailInstalled = () => false, files = null, maxFileBytes, maxTotalBytes, now = () => Date.now(), holdMs = 300000 }) {
+export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf, panesOf = () => null, sessionsOf = () => null, listingSeq = () => null, workers = null, workerStore = null, mailInstalled = () => false, files = null, maxFileBytes, maxTotalBytes, now = () => Date.now(), holdMs = 300000 }) {
   // A missing limit would read as "no limit" to makeFileRoom's caller, or as NaN in a refusal.
   if (files && ![maxFileBytes, maxTotalBytes].every((n) => Number.isSafeInteger(n) && n > 0)) {
     throw new Error('createAgentMailHub: with files, maxFileBytes and maxTotalBytes must be positive whole numbers');
@@ -538,6 +593,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const replyWaits = bySession(); // caller -> held waitReplies requests
   const pending = bySession(); // recipient -> thread ids that may hold mail for it (see header)
   const naming = bySession(); // session -> ids of the threads that name it, either side (header)
+  const watching = bySession(); // receiver -> ids of open threads that may hold a watched message (header)
 
   // Connected waiters of one session.
   const waitersOf = (boxId, session) => waiters.get(boxId, session)?.size ?? 0;
@@ -742,6 +798,29 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     store.setMessageState(threadId, messageId, 'delivered', { deliveredAt: now() });
   }
 
+  // Was the starter's message a note is about (the newest one before the note) delivered?
+  function judgedDelivered(thread, note) {
+    const at = thread.messages.findIndex((x) => x.id === note.id);
+    const about = thread.messages.slice(0, Math.max(0, at)).findLast((x) => x.from === 'starter' && x.kind !== 'note');
+    return about?.state === 'delivered';
+  }
+
+  // The text that shows entry `m` of `thread` to the participant on `side`, `from` being the other
+  // side's name: `use` is 'wake' (a waiter's), 'wait' (`tmx wait`'s) or 'inbox' (one `tmx inbox`
+  // item). A note is addressed to the starter alone (its `from` is the peer's side), so it only ever
+  // reaches this for the starter, and is worded as a note (header: Status notes), never as mail.
+  function entryText(use, thread, side, m, from) {
+    if (m.kind === 'note') {
+      // `worker` is false: a worker-shaped receiver is never judged gone here.
+      const ctx = { note: m.note, who: from, threadId: thread.id, delivered: judgedDelivered(thread, m), worker: false };
+      return use === 'wake' ? noteWake({ messageId: m.id, ...ctx }) : noteText(ctx);
+    }
+    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files };
+    if (use === 'wake') return wakeText(item);
+    if (use === 'inbox') return renderInbox([item]);
+    return renderReply(item);
+  }
+
   // ---- delivery ----
 
   let lastBoxes = [];
@@ -837,10 +916,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const from = nameOf(boxes, thread[otherSide(side)]);
       if (wait) {
         markDelivered(thread.id, m.id);
-        wait.settle({ got: true, text: renderReply({ from, threadId: thread.id, body: m.body, role: side, files: m.files }) });
+        wait.settle({ got: true, text: entryText('wait', thread, side, m, from) });
       } else {
         store.setMessageState(thread.id, m.id, 'handed', { handedAt: now(), handedPane: waiter.pane });
-        waiter.settle({ text: wakeText({ messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files }), messageId: m.id });
+        waiter.settle({ text: entryText('wake', thread, side, m, from), messageId: m.id });
       }
     }
   }
@@ -914,6 +993,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     indexNaming(t);
     if (t.state !== 'open') continue;
     for (const side of SIDES) if (undeliveredFor(t, side).length > 0) pending.add(t[side].boxId, t[side].session, t.id);
+    if (watchedMessage(t, now()) !== null) watching.add(t.peer.boxId, t.peer.session, t.id);
   }
 
   // ---- operations ----
@@ -1022,6 +1102,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const thread = store.createThread({ starter: me, peer });
     indexNaming(thread);
     const m = store.addMessage(thread.id, { from: 'starter', body, files: got.entries });
+    watching.add(peer.boxId, peer.session, thread.id);
     start?.threadIds.push(thread.id);
     queued(peer, thread.id, boxes, policies);
     return { ok: true, threadId: thread.id, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };
@@ -1055,7 +1136,13 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const recipient = thread[otherSide(side)];
     const got = attach(me, ids);
     if (got.text) return { ...refuse(me, threadId, got.text), taken: got.taken };
+    // A note not yet delivered is about a silence this message ends (header: Status notes): it is
+    // dropped, so no hand-off or ack can deliver it now. The pending index forgets it on its own.
+    for (const n of thread.messages) {
+      if (n.kind === 'note' && UNDELIVERED.includes(n.state)) store.setMessageState(thread.id, n.id, 'dropped');
+    }
     const m = store.addMessage(thread.id, { from: side, body, files: got.entries });
+    if (side === 'starter') watching.add(recipient.boxId, recipient.session, thread.id);
     queued(recipient, thread.id, boxes, policies);
     return { ok: true, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };
   }
@@ -1086,11 +1173,13 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const pending = undeliveredFor(thread, side);
       if (pending.length === 0 || !keepIfPermitted(thread, policies)) continue;
       const from = nameOf(boxes, thread[otherSide(side)]);
-      for (const m of pending) items.push({ messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, at: m.at });
+      for (const m of pending) items.push({ thread, side, m, from });
     }
-    items.sort((a, b) => a.at - b.at); // oldest first; stable within one timestamp
-    for (const i of items) markDelivered(i.threadId, i.messageId);
-    return { ok: true, text: renderInbox(items.map(({ messageId, threadId, from, body, kind, role, files: f }) => ({ messageId, threadId, from, body, kind, role, files: f }))) };
+    items.sort((a, b) => a.m.at - b.m.at); // oldest first; stable within one timestamp
+    for (const { thread, m } of items) markDelivered(thread.id, m.id);
+    // One item each, joined as renderInbox joins them, so a note can be worded as one.
+    if (items.length === 0) return { ok: true, text: renderInbox([]) };
+    return { ok: true, text: items.map(({ thread, side, m, from }) => entryText('inbox', thread, side, m, from)).join('\n\n') };
   }
 
   // An upload (header: Files). Everything is decided before `files.stage` reads the stream, and
@@ -1196,7 +1285,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (taken.length > 0) {
       taken.sort((a, b) => a.m.at - b.m.at);
       for (const { t, m } of taken) markDelivered(t.id, m.id);
-      const text = taken.map(({ t, side, m }) => renderReply({ from: nameOf(boxes, t[otherSide(side)]), threadId: t.id, body: m.body, role: side, files: m.files }));
+      const text = taken.map(({ t, side, m }) => entryText('wait', t, side, m, nameOf(boxes, t[otherSide(side)])));
       return { got: true, text: text.join('\n\n') };
     }
     if (closed) return { got: false, text: statusLines(me, ids, boxes) };
@@ -1251,10 +1340,89 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // The box's markers were re-read: a start may have come up or failed, and a session that
-  // turned `ready` may take its mail now.
+  // ---- status notes (header) ----
+
+  const held = createHeld();
+  const looks = new Map(); // thread id -> { key, kind, seq }: the hold under way on its watched message
+
+  // The box's listing clock, or null when there is none.
+  function seqOf(boxId) {
+    const n = listingSeq(boxId);
+    return typeof n === 'number' && Number.isFinite(n) ? n : null;
+  }
+
+  // Ends the hold under way on a thread, if any.
+  function forget(threadId) {
+    const look = looks.get(threadId);
+    if (!look) return;
+    held.clear(look.key);
+    looks.delete(threadId);
+  }
+
+  // What this look shows about `thread`'s watched message `m` (header: Status notes): the kind of
+  // note it would earn once held, or null.
+  function silenceOf(thread, m, at) {
+    const peer = thread.peer;
+    const state = receiverState({
+      marks: marksOf(peer.boxId),
+      panes: panesOf(peer.boxId),
+      session: peer.session,
+      pane: typeof m.handedPane === 'string' ? m.handedPane : undefined,
+    });
+    if (state === 'ready') {
+      return m.state === 'delivered' && !waitingOnOther(threadsNaming(peer), peer, at) ? 'turn-ended' : null;
+    }
+    if (state === 'absent') {
+      if (!['queued', 'handed', 'delivered'].includes(m.state) || isWorkerSession(peer.session)) return null;
+      return starts.some((s) => s.boxId === peer.boxId && s.session === peer.session) ? null : 'agent-gone';
+    }
+    return null;
+  }
+
+  // Judges the watched message of every open thread whose receiver is on `boxId`, and adds the
+  // note a held silence has earned, for the thread's starter.
+  function judge(boxId) {
+    const sessions = watching.box(boxId);
+    if (!sessions) return;
+    const at = now();
+    const seq = seqOf(boxId);
+    for (const [session, ids] of [...sessions]) {
+      for (const id of [...ids]) {
+        const thread = store.thread(id);
+        const m = thread && thread.peer.boxId === boxId && thread.peer.session === session ? watchedMessage(thread, at) : null;
+        if (!m) {
+          watching.delete(boxId, session, id);
+          forget(id);
+          continue;
+        }
+        const key = `${id}:${m.id}`;
+        const kind = noteAllowed(thread) ? silenceOf(thread, m, at) : null;
+        const look = looks.get(id);
+        if (look && (look.key !== key || look.kind !== kind)) forget(id);
+        if (kind === null) continue;
+        // A look at the read the previous look of this hold already saw shows nothing new: what
+        // judges is a newer read once the time has passed (header).
+        const same = looks.get(id);
+        if (same && seq !== null && same.seq === seq) continue;
+        looks.set(id, { key, kind, seq });
+        if (!held.check(key, true, kind === 'turn-ended' ? NOTE_ENDED_MS : NOTE_GONE_MS, at, seq)) continue;
+        forget(id);
+        store.addNote(id, kind);
+        pending.add(thread.starter.boxId, thread.starter.session, id);
+        void pump(thread.starter);
+      }
+    }
+  }
+
+  // The box's markers were re-read: a start may have come up or failed, a silence may have held
+  // long enough for a note, and a session that turned `ready` may take its mail now.
   function boxChanged(boxId) {
     checkStarts(boxId);
+    try {
+      judge(boxId);
+    } catch (e) {
+      console.error(`[tmuxifier] agent mail: judging the threads of a box failed: ${e.message}`);
+    }
     const sessions = pending.box(boxId);
     if (!sessions) return;
     for (const session of [...sessions.keys()]) {
@@ -1280,6 +1448,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
     for (const w of [...(waiters.box(boxId)?.values() ?? [])].flatMap((set) => [...set])) w.settle(IDLE());
     pending.dropBox(boxId);
+    for (const ids of watching.box(boxId)?.values() ?? []) for (const id of ids) forget(id);
+    watching.dropBox(boxId);
   }
 
   // The operator's close. False for an unknown thread and for one already closed.
