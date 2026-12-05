@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test, expect } from 'vitest';
 import {
   nameOf, participant, pairLine, statusLine, threadRow, messageRow, refusalRow, policyChanged, relAge, mailEnabledFrom,
@@ -7,7 +10,7 @@ import {
 } from '../src/web/agentMailView.ts';
 import { mailFileHref } from '../src/web/agentMail.ts';
 import { STATUS_KINDS, statusPhrase, fmtSize as serverFmtSize, noteLine as serverNoteLine } from '../src/server/agentMailText.js';
-import { NOTE_KINDS } from '../src/server/agentMailStore.js';
+import { NOTE_KINDS, createAgentMailStore } from '../src/server/agentMailStore.js';
 
 const boxes = [
   { id: 'o', label: 'orders' },
@@ -155,6 +158,31 @@ test('messageRow: a note reads as from Tmuxifier, worded about the peer', () => 
   expect(messageRow(note('agent-gone'), { ...t, peer: { boxId: 'gone', session: 'w2' } }, boxes).body).toBe('removed box/w2 is no longer running an agent');
   // A note kind this bundle does not know (a newer server) still names Tmuxifier, with a neutral line.
   expect(messageRow(note('something-new'), t, boxes)).toMatchObject({ who: 'Tmuxifier', body: 'a status note about billing/worker-api-1' });
+});
+
+// A note exactly as the real store writes it (addNote: its id, `from`, empty body, state) reads as
+// the drawer's note row, for every kind the store accepts: the fixtures above are hand-made.
+test('messageRow: a note the real store added reads as from Tmuxifier, in the server\'s words', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mailview-'));
+  try {
+    const at = new Date(2026, 11, 5, 10, 30).getTime();
+    const store = createAgentMailStore({ dataDir: dir, now: () => at });
+    await store.load();
+    for (const kind of NOTE_KINDS) {
+      const created = store.createThread({ starter: { boxId: 'o', session: 'main' }, peer: { boxId: 'b', session: 'worker-api-1' } });
+      store.addMessage(created.id, { from: 'starter', body: 'build the api' });
+      store.addNote(created.id, kind);
+      const stored = store.thread(created.id);
+      const n = stored.messages.at(-1);
+      expect(n.kind).toBe('note');
+      expect(messageRow(n, stored, boxes), kind).toEqual({
+        who: 'Tmuxifier', when: '2026-12-05 10:30', state: 'waiting', body: serverNoteLine(kind, 'billing/worker-api-1'),
+      });
+    }
+    await store.whenIdle();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // The drawer keeps its own copy of the note lines (the bundle does not import server code); this

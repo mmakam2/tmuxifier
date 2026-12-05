@@ -1426,6 +1426,36 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
   });
 
+  // Ruling R10's two halves together: the hub's openWorkerNames and the starter's mailNames.
+  test('a worker gone but not yet judged: a fresh send for its project inside the hold gets the next number and none of the old thread\'s mail', async () => {
+    const t = await startWorker();
+    // the worker's session ends on the box
+    w.bench.tmux('kill-session', '-t', '=worker-api-1');
+    w.sessions.b = [pane('main', 'zsh')];
+    w.marks.b = {};
+    await look();
+    w.clock += 70_000; // past the starter's own memory of the start (START_MEMORY_MS)
+    await look();
+    expect(thread(t).state).toBe('open');
+    const r = await w.hub.send(O, 'billing', 'build the api again', { fresh: '' });
+    expect(r.ok, r.text).toBe(true);
+    const W2 = { boxId: 'b', session: 'worker-api-2' };
+    expect(thread(r.threadId).peer).toEqual(W2);
+    expect(benchHas('worker-api-2')).toBe(true);
+    // it comes up and listens: its own task only
+    w.sessions.b = [pane('main', 'zsh'), pane('worker-api-2', 'claude')];
+    w.marks.b = { 'worker-api-2': mark('ready', 'start') };
+    const got = await w.hub.waitMail(W2, '%5', ac.signal);
+    expect(got.messageId).toBe(thread(r.threadId).messages[0].id);
+    const second = watch(w.hub.waitMail(W2, '%6', ac.signal));
+    // the old worker is judged gone: its thread closes, and the lead is told
+    w.clock += 60_000;
+    await look();
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    expect(thread(t).messages.filter((m) => m.kind === 'note').map((n) => n.note)).toEqual(['agent-gone']);
+    expect(second.done).toBe(false);
+  });
+
   test('after an idle close the lead still fetches the file of the report it was delivered, and the fetch is logged', async () => {
     const t = await startWorker();
     const fid = await w.stage(W, 'fix.patch', Buffer.from('diff --git a/x b/x\n'));

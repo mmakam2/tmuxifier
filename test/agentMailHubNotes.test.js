@@ -127,6 +127,21 @@ describe('agentMailHub notes: turn ended', () => {
     expect(status(t)).toBe('delivered 6000 s ago, no reply yet: billing/main is waiting on its operator');
   });
 
+  // Spec section 12: notes judge only what the starter sent. The peer's report, delivered to a
+  // starter that then sits ready and silent, is not a silence anyone is told about.
+  test('a peer\'s delivered message with a silent, ready starter earns no note, however long', async () => {
+    const { t } = await deliverTask();
+    expect(await h.hub.reply(B, t, 'the totals match')).toMatchObject({ ok: true });
+    await h.hub.read(O, t);
+    expect(entries(t).at(-1)).toMatchObject({ from: 'peer', state: 'delivered' });
+    h.marks.o.main = mark('ready');
+    h.marks.b.main = mark('ready');
+    for (let i = 0; i < 10; i++) { h.look('o'); h.look('b'); h.clock += 600_000; }
+    h.look('o');
+    h.look('b');
+    expect(allNotes(t)).toHaveLength(0);
+  });
+
   test('once per silence: no second note for a lead that asks again and is ignored again; a new silence after a post earns one', async () => {
     const { t } = await queuedNote();
     expect((await h.hub.inbox(O)).text).toBe(noteText(note(t, 'turn-ended', true)));

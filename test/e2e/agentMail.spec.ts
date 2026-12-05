@@ -703,8 +703,9 @@ test('a file\'s metadata and a fetch\'s session are shown as text, never as mark
 // can close two new ways. A real note needs one to two minutes of an agent's quiet, so the server's
 // answers are served by page.route as the file tests above do, shaped exactly as the store keeps
 // them (agentMailStore.js `validMessage`, its close reasons) and as the list counts them (notes left
-// out of `count`).
-test('a note reads as from Tmuxifier in its thread and is not counted, and a worker close reads in operator words', async ({ page }) => {
+// out of `count`). The row shows the `count` the route answers: that the server leaves notes out of
+// it is pinned by test/agentMailRoutes.test.js, not here.
+test('a note reads as from Tmuxifier in its thread, the row shows the count the server sent, and a worker close reads in operator words', async ({ page }) => {
   await login(page);
   const ids = await boxIds(page);
   const at = Date.now() - 60000;
