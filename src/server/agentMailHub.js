@@ -355,8 +355,10 @@ import {
 //     activity once the lead takes it, the lead has N minutes from reading the note to ask again.
 // Also no `starts` entry for it (the hub is still starting it). At each `boxChanged`, after the
 // judging above, `idleStep` updates the quiet times, then, with a starter and a worker store, no
-// close of the box under way, and some session already quiet the shortest setting long (so the
-// record is not read on every look), records the close in `closing` (per box: `{ session }`) and
+// close of the box under way, and some session already quiet the shortest setting long and passing
+// every test above at that length (the record is read only from then on, though then at every look
+// until that session closes or stops passing: a box set longer than the minimum reads it each look
+// meanwhile), records the close in `closing` (per box: `{ session }`) and
 // runs `closeIdle` on its own, a floating promise whose throw is logged: `boxChanged` stays
 // synchronous and never throws for it. `closeIdle` reads the record and the box list, picks again on
 // what holds NOW (the first session that passes), names that session in the record, and calls
@@ -382,10 +384,15 @@ import {
 //               again on every look
 //   attached    remembered with its time (`attachedAt`), not asked again for ATTACHED_RETRY_MS: a
 //               client the snapshot did not show
-//   anything else (gone, setup-running, close-failed, no-tmux, a throw)   nothing: the next look
-//               asks again
+//   close-failed, no-tmux, a throw   remembered with its time (`closeFailed`), not asked again for
+//               CLOSE_RETRY_MS, so `idleCandidate` picks the box's next idle worker meanwhile instead
+//               of the same failing one at every look; the first such answer per session is logged
+//               (box label, session, the code or what the throw said), later ones are not. The entry
+//               stays while a complete listing shows the session (that is what keeps the log to one
+//               line) and goes once it does not, or when a close of the session answers `closed`
+//   anything else (gone, setup-running)   nothing: the next look asks again
 // On every answer but `closed` the record is dropped and the session's mail is offered (`pump`): what
-// queued while nothing was handed to it goes now. `boxRemoved` drops the box's quiet times, both
+// queued while nothing was handed to it goes now. `boxRemoved` drops the box's quiet times, the three
 // memories and its record. The close script's own checks are the
 // last word on the box (agentWorkers.js). Accepted limits (spec 8.3, 10): a worker that asked its
 // lead a question and waits longer than N minutes for the answer is closed (a question and a final
@@ -481,6 +488,8 @@ export const WORKER_FAIL_MS = 30000;
 export const WORKER_STUCK_MS = 60000;
 // A close the box answered `attached` is not asked for again for this long (header: Idle workers).
 export const ATTACHED_RETRY_MS = 300_000;
+// A close that failed (`close-failed`, `no-tmux`, a throw) is not asked for again for this long.
+export const CLOSE_RETRY_MS = 300_000;
 const MINUTE_MS = 60_000;
 
 // `tmx wait`'s timeout, clamped; anything that is not a number is the minimum.
@@ -1717,6 +1726,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const quietSince = new Map(); // box id -> Map(session -> when it was first seen quiet)
   const notMail = new Map(); // box id -> Set of sessions the close answered `not-mail`
   const attachedAt = new Map(); // box id -> Map(session -> when the close answered `attached`)
+  const closeFailed = new Map(); // box id -> Map(session -> when the close last failed)
 
   // What this look shows about the box's worker sessions: each one `workerQuiet` keeps its quiet
   // time (set at its first quiet look), every other one loses it; an unreachable box or an
@@ -1755,6 +1765,13 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       for (const [session, t] of [...asked]) if (!listed.has(session) || !(at - t < ATTACHED_RETRY_MS)) asked.delete(session);
       if (asked.size === 0) attachedAt.delete(boxId);
     }
+    // Kept past its retry window while the session is listed: the entry is also what logs a session's
+    // failing close only once.
+    const failed = closeFailed.get(boxId);
+    if (failed) {
+      for (const session of [...failed.keys()]) if (!listed.has(session)) failed.delete(session);
+      if (failed.size === 0) closeFailed.delete(boxId);
+    }
     return true;
   }
 
@@ -1770,6 +1787,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (notMail.get(boxId)?.has(session)) return false;
     const asked = attachedAt.get(boxId)?.get(session);
     if (asked !== undefined && at - asked < ATTACHED_RETRY_MS) return false;
+    // Inside its retry window a failing close is skipped, so the box's next idle worker is picked.
+    const failedAt = closeFailed.get(boxId)?.get(session);
+    if (failedAt !== undefined && at - failedAt < CLOSE_RETRY_MS) return false;
     const me = { boxId, session };
     const threads = threadsNaming(me);
     // Either direction on an open thread: nothing for it, nor anything of its own (its report, a note)
@@ -1829,11 +1849,20 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const session = idleCandidate(boxId, minutes * MINUTE_MS, now());
     if (session === null) return;
     job.session = session;
-    const res = await workers.close(box, session);
+    let res;
+    let threw = null;
+    try {
+      res = await workers.close(box, session);
+    } catch (e) {
+      threw = e;
+    }
     if (!live()) return;
-    if (res?.ok === true) {
+    if (threw === null && res?.ok === true) {
       job.closed = true;
+      closeFailed.get(boxId)?.delete(session);
       workerClosed(boxId, session);
+    } else if (threw !== null || res?.code === 'close-failed' || res?.code === 'no-tmux') {
+      failedClose(boxId, session, threw !== null ? (threw?.message ?? String(threw)) : res.code);
     } else if (res?.code === 'not-mail') {
       if (!notMail.has(boxId)) notMail.set(boxId, new Set());
       notMail.get(boxId).add(session);
@@ -1841,6 +1870,19 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       if (!attachedAt.has(boxId)) attachedAt.set(boxId, new Map());
       attachedAt.get(boxId).set(session, now());
     }
+  }
+
+  // A close of `session` that failed (`why`: the starter's code, or what a throw said): not asked for
+  // again for CLOSE_RETRY_MS, and logged at its first failure only, so a box where it keeps failing
+  // leaves one line, not one per look.
+  function failedClose(boxId, session, why) {
+    if (!closeFailed.has(boxId)) closeFailed.set(boxId, new Map());
+    const failed = closeFailed.get(boxId);
+    const first = !failed.has(session);
+    failed.set(session, now());
+    if (!first) return;
+    const where = labelOf(lastBoxes, boxId) || boxId;
+    console.error(`[tmuxifier] agent workers: closing the idle worker ${session} on ${where} failed: ${why}; it is asked again every ${CLOSE_RETRY_MS / MINUTE_MS} minutes and not logged again`);
   }
 
   // The starter killed `session`. Every open thread naming it is read now (one may have changed while
@@ -1955,6 +1997,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     quietSince.delete(boxId);
     notMail.delete(boxId);
     attachedAt.delete(boxId);
+    closeFailed.delete(boxId);
     // A close under way finds its record gone and writes nothing back (closeIdle).
     closing.delete(boxId);
   }

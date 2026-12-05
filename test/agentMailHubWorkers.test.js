@@ -1,7 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { resolveTarget, WORKER_FAIL_MS, WORKER_STUCK_MS, ATTACHED_RETRY_MS } from '../src/server/agentMailHub.js';
+import { resolveTarget, WORKER_FAIL_MS, WORKER_STUCK_MS, ATTACHED_RETRY_MS, CLOSE_RETRY_MS } from '../src/server/agentMailHub.js';
 import { WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from '../src/server/agentMailStore.js';
 import { refusalText, wakeText, renderWho, statusPhrase, noteWake, WORKER_FRESH_ADVICE } from '../src/server/agentMailText.js';
 import { createMailHarness, O, B, mark, paneMark, paneRow } from './helpers/agentMailHarness.js';
@@ -1317,7 +1318,11 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(r.text).toContain(WORKER_FRESH_ADVICE);
   });
 
-  test('a close that throws is logged and not remembered: the next look asks again', async () => {
+  test('the retry interval of a failed close', () => {
+    expect(CLOSE_RETRY_MS).toBe(300_000);
+  });
+
+  test('a close that throws is logged once and asked again only after 5 minutes', async () => {
     const t = await startWorker();
     const from = await answered(t);
     const k = counting();
@@ -1337,14 +1342,87 @@ describe('agentMailHub: closing an idle worker', () => {
     try {
       w.clock = from + 5 * MIN;
       await look();
+      expect(k.answers).toEqual(['threw']);
+      for (let i = 1; i <= 4; i++) {
+        w.clock = from + 5 * MIN + i * MIN;
+        await look();
+      }
+      expect(k.closes).toEqual(['worker-api-1']);
+      w.clock = from + 10 * MIN;
+      await look();
+      expect(k.answers).toEqual(['threw', 'threw']);
     } finally { console.error = saved; }
-    expect(k.answers).toEqual(['threw']);
     expect(logged).toHaveLength(1);
-    expect(logged[0]).toMatch(/^\[tmuxifier\] agent workers: .*ssh broke$/);
+    expect(logged[0]).toMatch(/^\[tmuxifier\] agent workers: closing the idle worker worker-api-1 on billing failed: ssh broke;/);
     failing = false;
-    w.clock += MIN;
+    w.clock = from + 15 * MIN;
     await look();
-    expect(k.answers).toEqual(['threw', { ok: true }]);
+    expect(k.answers).toEqual(['threw', 'threw', { ok: true }]);
+    expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
+  });
+
+  test('a close the box answers close-failed is not asked again for 5 minutes and is logged once; another idle worker of the box is closed meanwhile', async () => {
+    const webDir = path.join(w.bench.home, 'web');
+    fs.mkdirSync(webDir, { recursive: true });
+    const rec = await w.workerStore.get('b');
+    await w.workerStore.set('b', { ...rec, projects: [...rec.projects, { name: 'web', dir: webDir }] });
+    const WEB = { boxId: 'b', session: 'worker-web-1' };
+    const t = await startWorker();
+    const r = await w.hub.send(O, 'billing', 'build the web client', { fresh: 'web' });
+    expect(r.ok, r.text).toBe(true);
+    expect(thread(r.threadId).peer).toEqual(WEB);
+    w.sessions.b = [...listed(), pane('worker-web-1', 'claude')];
+    w.marks.b['worker-web-1'] = mark('ready', 'start');
+    expect(await w.hub.ack(WEB, (await w.hub.waitMail(WEB, '%4', ac.signal)).messageId)).toBe(true);
+    // both report and end their turns; the lead takes both reports
+    expect((await w.hub.reply(W, t, 'the api is built')).ok).toBe(true);
+    expect((await w.hub.reply(WEB, r.threadId, 'the web client is built')).ok).toBe(true);
+    w.marks.b['worker-api-1'] = mark('ready');
+    w.marks.b['worker-web-1'] = mark('ready');
+    await look();
+    const from = w.clock;
+    await w.hub.read(O, t);
+    await w.hub.read(O, r.threadId);
+    // The close script of worker-api-1 exits non-zero on the box: the starter answers close-failed.
+    const run = w.bench.run;
+    let failing = true;
+    w.bench.run = (shell, remote, opts) => (failing && remote.includes('kill-session') && remote.includes('worker-api-1') ? { code: 1, stdout: '' } : run(shell, remote, opts));
+    const logged = [];
+    const saved = console.error;
+    console.error = (...a) => { logged.push(a.join(' ')); };
+    try {
+      w.clock = from + 5 * MIN;
+      await look();
+      expect(c.closes).toEqual(['worker-api-1']);
+      expect(c.answers).toEqual([{ ok: false, code: 'close-failed' }]);
+      w.clock = from + 6 * MIN;
+      await look();
+      expect(c.closes).toEqual(['worker-api-1', 'worker-web-1']);
+      expect(c.answers[1]).toEqual({ ok: true });
+      expect(benchHas('worker-web-1')).toBe(false);
+      expect(thread(r.threadId).reason).toBe(WORKER_CLOSED_REASON);
+      w.sessions.b = listed();
+      delete w.marks.b['worker-web-1'];
+      for (let i = 7; i <= 9; i++) {
+        w.clock = from + i * MIN;
+        await look();
+      }
+      w.clock = from + 10 * MIN - 1000;
+      await look();
+      expect(c.closes).toEqual(['worker-api-1', 'worker-web-1']);
+      w.clock = from + 10 * MIN;
+      await look();
+      expect(c.closes).toEqual(['worker-api-1', 'worker-web-1', 'worker-api-1']);
+      expect(c.answers[2]).toEqual({ ok: false, code: 'close-failed' });
+    } finally {
+      console.error = saved;
+    }
+    expect(logged).toEqual(['[tmuxifier] agent workers: closing the idle worker worker-api-1 on billing failed: close-failed; it is asked again every 5 minutes and not logged again']);
+    failing = false;
+    w.bench.run = run;
+    w.clock = from + 15 * MIN;
+    await look();
+    expect(c.answers[3]).toEqual({ ok: true });
     expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
   });
 
