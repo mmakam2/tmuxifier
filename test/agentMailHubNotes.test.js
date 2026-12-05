@@ -1,5 +1,5 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { noteWake, noteText, noteLine, renderInbox, wakeText } from '../src/server/agentMailText.js';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
+import { noteWake, noteText, noteLine, renderInbox, wakeText, WORKER_FRESH_ADVICE, WORKER_PEER_ADVICE } from '../src/server/agentMailText.js';
 import { createAgentMailStore } from '../src/server/agentMailStore.js';
 import { createMailHarness, O, B, mark, paneRow } from './helpers/agentMailHarness.js';
 
@@ -236,6 +236,18 @@ describe('agentMailHub notes: delivery', () => {
     expect(text).toContain(noteLine('turn-ended', 'billing/main'));
     expect(entries(t).find((x) => x.id === n.id).state).toBe('delivered');
   });
+
+  test('the peer\'s tmx read leaves the note out; the starter\'s still shows it', async () => {
+    const { t, m, n } = await queuedNote();
+    const peerText = (await h.hub.read(B, t)).text;
+    expect(peerText).toContain(`--- ${m.id} from orders/main, `);
+    expect(peerText).toContain('check the invoice totals');
+    expect(peerText).not.toContain(n.id);
+    expect(peerText).not.toContain('note from Tmuxifier');
+    expect(peerText).not.toContain(noteLine('turn-ended', 'billing/main'));
+    expect(entries(t).find((x) => x.id === n.id).state).toBe('queued');
+    expect((await h.hub.read(O, t)).text).toContain(`--- ${n.id} note from Tmuxifier, `);
+  });
 });
 
 describe('agentMailHub notes: gone', () => {
@@ -395,5 +407,340 @@ describe('agentMailHub notes: a restart', () => {
     expect(other.done).toBe(false);
     expect(allNotes(t)).toHaveLength(1);
     await reloaded.whenIdle();
+  });
+});
+
+// One applied read of `boxId` during which the real store's addNote fails for thread `failing` (a
+// full disk, say): what the hub logged.
+function lookWithFailingNote(boxId, failing) {
+  const real = h.store.addNote;
+  h.store.addNote = (id, kind) => {
+    if (id === failing) throw new Error('disk full');
+    return real(id, kind);
+  };
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    h.look(boxId);
+    return errors.mock.calls.map((c) => String(c[0]));
+  } finally {
+    errors.mockRestore();
+    h.store.addNote = real;
+  }
+}
+
+describe('agentMailHub notes: one thread\'s failure', () => {
+  test('a throw while judging one thread does not skip the box\'s other threads on that look', async () => {
+    const { t: first } = await deliverTask();
+    const { t: second } = await deliverTask();
+    h.marks.b.main = mark('ready');
+    h.look('b');
+    h.clock += ENDED;
+    const logged = lookWithFailingNote('b', first);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('disk full');
+    expect(allNotes(first)).toHaveLength(0);
+    expect(liveNotes(second).map((x) => x.note)).toEqual(['turn-ended']);
+  });
+});
+
+// A worker (`worker-<project>-<n>`, spec 7.4, 11a): when it is gone its threads close `worker
+// ended`, and the lead of an unanswered message gets the one note a closed thread still delivers.
+describe('agentMailHub notes: a worker that is gone', () => {
+  const W = { boxId: 'b', session: 'worker-api-1' };
+  const W2 = { boxId: 'b', session: 'worker-api-2' };
+  const workerNote = (t, delivered) => ({ note: 'agent-gone', who: 'billing/worker-api-1', threadId: t, delivered, worker: true });
+  const thread = (t) => h.store.thread(t);
+
+  // O sends worker-api-1 a task; its waiter takes it on %2 and acks: delivered, and it works on it.
+  async function deliverWorkerTask() {
+    const { out, messageId } = await deliverBy(W, '%2', () => h.hub.send(O, 'billing/worker-api-1', 'build the api'));
+    const m = entries(out.threadId).find((x) => x.id === messageId);
+    expect(m.state).toBe('delivered');
+    return { t: out.threadId, m };
+  }
+  // The worker's session ends: no marker names it and the listing has no pane of it.
+  function workerEnds(session = W.session) {
+    delete h.marks.b[session];
+    h.panes.b = (h.panes.b ?? [paneRow('main', '%1', 'claude')]).filter((r) => r.session !== session);
+  }
+  // Two applied reads 120 s apart: a gone worker is judged at the second.
+  function lookGone() {
+    h.look('b');
+    h.clock += GONE;
+    h.look('b');
+  }
+
+  test('an unanswered delivered task: after 120 s the thread closes worker ended, and the lead is woken with the note, which its ack confirms', async () => {
+    const { t, m } = await deliverWorkerTask();
+    workerEnds();
+    h.look('b');
+    h.clock += GONE - 1000;
+    h.look('b');
+    expect(thread(t).state).toBe('open');
+    expect(allNotes(t)).toHaveLength(0);
+    h.marks.o.main = mark('ready');
+    const wake = h.hub.waitMail(O, '%1', ac.signal);
+    h.clock += 1000;
+    h.look('b');
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    const [n] = allNotes(t);
+    expect(n).toMatchObject({ kind: 'note', note: 'agent-gone', from: 'peer' });
+    const got = await wake;
+    expect(got).toEqual({ messageId: n.id, text: noteWake({ messageId: n.id, ...workerNote(t, true) }) });
+    expect(allNotes(t)[0]).toMatchObject({ state: 'handed', handedPane: '%1' });
+    expect(await h.hub.ack(O, n.id)).toBe(true);
+    expect(allNotes(t)[0].state).toBe('delivered');
+    expect(entries(t).find((x) => x.id === m.id).state).toBe('delivered');
+    // nothing more: no second note, the thread stays as it is
+    for (let i = 0; i < 3; i++) { h.clock += GONE; h.look('b'); }
+    expect(allNotes(t)).toHaveLength(1);
+    expect((await h.hub.inbox(O)).text).toBe('inbox empty');
+  });
+
+  test('the lead\'s message still queued: the close drops it and the note says it was not delivered', async () => {
+    h.marks.b[W.session] = mark('working'); // running, no waiter: the task stays queued
+    const s = await h.hub.send(O, 'billing/worker-api-1', 'build the api');
+    expect(s).toMatchObject({ ok: true });
+    const [task] = entries(s.threadId);
+    expect(task.state).toBe('queued');
+    workerEnds();
+    lookGone();
+    expect(thread(s.threadId)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(entries(s.threadId).find((x) => x.id === task.id).state).toBe('dropped');
+    expect((await h.hub.inbox(O)).text).toBe(noteText(workerNote(s.threadId, false)));
+  });
+
+  test('an earlier turn-ended note that was delivered: the agent-gone note is still added', async () => {
+    const { t } = await deliverWorkerTask();
+    h.marks.b[W.session] = mark('ready');
+    h.look('b');
+    h.clock += ENDED;
+    h.look('b');
+    expect(liveNotes(t).map((x) => x.note)).toEqual(['turn-ended']);
+    await h.hub.inbox(O);
+    workerEnds();
+    lookGone();
+    expect(thread(t).reason).toBe('worker ended');
+    expect(allNotes(t).map((x) => [x.note, x.state])).toEqual([['turn-ended', 'delivered'], ['agent-gone', 'queued']]);
+  });
+
+  test('an earlier turn-ended note still pending is dropped; only the agent-gone note reaches the lead', async () => {
+    const { t } = await deliverWorkerTask();
+    h.marks.b[W.session] = mark('ready');
+    h.look('b');
+    h.clock += ENDED;
+    h.look('b');
+    expect(liveNotes(t).map((x) => [x.note, x.state])).toEqual([['turn-ended', 'queued']]);
+    workerEnds();
+    lookGone();
+    expect(allNotes(t).map((x) => [x.note, x.state])).toEqual([['turn-ended', 'dropped'], ['agent-gone', 'queued']]);
+    expect((await h.hub.inbox(O)).text).toBe(noteText(workerNote(t, true)));
+  });
+
+  test('a handed earlier note is dropped too, and its late ack confirms nothing', async () => {
+    const { t } = await deliverWorkerTask();
+    h.marks.b[W.session] = mark('ready');
+    h.look('b');
+    h.clock += ENDED;
+    h.marks.o.main = mark('ready');
+    const wake = h.hub.waitMail(O, '%1', ac.signal);
+    h.look('b');
+    const first = await wake;
+    h.marks.o.main = mark('working');
+    workerEnds();
+    lookGone();
+    expect(entries(t).find((x) => x.id === first.messageId).state).toBe('dropped');
+    expect(await h.hub.ack(O, first.messageId)).toBe(false);
+    expect(liveNotes(t).map((x) => x.note)).toEqual(['agent-gone']);
+  });
+
+  test('a thread to the worker with nothing unanswered closes with no note', async () => {
+    const { t } = await deliverWorkerTask();
+    expect(await h.hub.reply(W, t, 'the api is built')).toMatchObject({ ok: true });
+    await h.hub.inbox(O);
+    workerEnds();
+    lookGone();
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(allNotes(t)).toHaveLength(0);
+  });
+
+  test('a thread the worker itself started closes with no note; the other side\'s tmx wait reads the peer advice', async () => {
+    await h.setPolicy('b', { send: true, sendTo: [], receive: true, receiveFrom: ['o'] });
+    h.marks.b[W.session] = mark('working');
+    const s = await h.hub.send(W, './main', 'which schema version?');
+    expect(s).toMatchObject({ ok: true });
+    expect(thread(s.threadId)).toMatchObject({ starter: W, peer: B });
+    await h.hub.read(B, s.threadId);
+    const r = h.hub.waitReplies(B, [s.threadId], 540_000, ac.signal);
+    await flush();
+    workerEnds();
+    lookGone();
+    expect(thread(s.threadId)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(allNotes(s.threadId)).toHaveLength(0);
+    const got = await r;
+    expect(got.got).toBe(false);
+    expect(got.text).toBe(`thread ${s.threadId}: closed: the worker has ended. ${WORKER_PEER_ADVICE}`);
+  });
+
+  test('a reply to the closed thread by the lead is refused with the fresh-agent guidance', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    lookGone();
+    const r = await h.hub.reply(O, t, 'and the docs?');
+    expect(r).toEqual({ ok: false, text: `closed: the worker has ended. ${WORKER_FRESH_ADVICE}` });
+  });
+
+  test('an open tmx wait of the lead on the thread ends with the note', async () => {
+    const { t } = await deliverWorkerTask();
+    const r = h.hub.waitReplies(O, [t], 540_000, ac.signal);
+    await flush();
+    workerEnds();
+    lookGone();
+    expect(await r).toEqual({ got: true, text: noteText(workerNote(t, true)) });
+    expect(allNotes(t)[0].state).toBe('delivered');
+  });
+
+  test('a tmx wait after the close takes the note at once, then reads the close', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    lookGone();
+    expect(await h.hub.waitReplies(O, [t], 540_000, ac.signal)).toEqual({ got: true, text: noteText(workerNote(t, true)) });
+    expect(await h.hub.waitReplies(O, [t], 540_000, ac.signal)).toEqual({
+      got: false, text: `thread ${t}: closed: the worker has ended. ${WORKER_FRESH_ADVICE}`,
+    });
+  });
+
+  test('tmx read by the lead shows the note on the closed thread and delivers it', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    lookGone();
+    const [n] = allNotes(t);
+    const text = (await h.hub.read(O, t)).text;
+    expect(text).toContain('closed: worker ended');
+    expect(text).toContain(`--- ${n.id} note from Tmuxifier, `);
+    expect(allNotes(t)[0].state).toBe('delivered');
+  });
+
+  test('the note on a closed thread survives a restart and is delivered once', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    lookGone();
+    const [n] = allNotes(t);
+    await h.store.whenIdle();
+    const reloaded = createAgentMailStore({ dataDir: h.dir, now: () => h.clock });
+    await reloaded.load();
+    h.store = reloaded;
+    h.hub = h.makeHub({ store: reloaded });
+    h.marks.o.main = mark('ready');
+    expect(await h.hub.waitMail(O, '%1', ac.signal)).toEqual({ messageId: n.id, text: noteWake({ messageId: n.id, ...workerNote(t, true) }) });
+    expect(await h.hub.ack(O, n.id)).toBe(true);
+    await reloaded.whenIdle();
+  });
+
+  test('billing/main gone: its thread stays open and its note is not a worker\'s', async () => {
+    const { t } = await deliverTask();
+    h.marks.b = {};
+    h.panes.b = [paneRow('main', '%1', 'bash')];
+    for (let i = 0; i < 3; i++) lookGone();
+    expect(thread(t).state).toBe('open');
+    expect(liveNotes(t).map((x) => x.note)).toEqual(['agent-gone']);
+    expect((await h.hub.inbox(O)).text).toBe(noteText(note(t, 'agent-gone', true)));
+  });
+
+  test('a worker still at a start-up prompt (a claude pane, no marker): nothing closes', async () => {
+    const { t } = await deliverWorkerTask();
+    delete h.marks.b[W.session];
+    h.panes.b = [paneRow('main', '%1', 'claude'), paneRow(W.session, '%2', 'claude')];
+    for (let i = 0; i < 5; i++) lookGone();
+    expect(thread(t).state).toBe('open');
+    expect(allNotes(t)).toHaveLength(0);
+  });
+
+  test('a worker back inside 120 s starts the count over', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    h.look('b');
+    h.clock += 90_000;
+    h.marks.b[W.session] = mark('working');
+    h.look('b');
+    h.clock += 1000;
+    delete h.marks.b[W.session];
+    h.look('b');
+    h.clock += GONE - 1000;
+    h.look('b');
+    expect(thread(t).state).toBe('open');
+    h.clock += 1000;
+    h.look('b');
+    expect(thread(t).reason).toBe('worker ended');
+  });
+
+  test('looks at one read close nothing, however long', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    h.look('b');
+    for (let i = 0; i < 5; i++) { h.clock += GONE; h.hub.boxChanged('b'); }
+    expect(thread(t).state).toBe('open');
+  });
+
+  test('the starter\'s box removed while the note is pending: the note is dropped and never handed', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    lookGone();
+    expect(allNotes(t)[0].state).toBe('queued');
+    h.boxes = h.boxes.filter((b) => b.id !== 'o');
+    await h.hub.boxRemoved('o');
+    expect(allNotes(t)[0].state).toBe('dropped');
+    h.marks.o.main = mark('ready');
+    const w = watch(h.hub.waitMail(O, '%1', ac.signal));
+    await flush();
+    expect(w.done).toBe(false);
+    expect((await h.hub.inbox(O)).text).toBe('inbox empty');
+  });
+
+  test('a policy change keeps the note for a starter whose permission went, and drops it for one whose box is gone', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    lookGone();
+    await h.setPolicy('b', { receive: false });
+    await h.hub.policyChanged();
+    expect(allNotes(t)[0].state).toBe('queued');
+    h.boxes = h.boxes.filter((b) => b.id !== 'o');
+    await h.hub.policyChanged();
+    expect(allNotes(t)[0].state).toBe('dropped');
+  });
+
+  test('a note left for a worker that started the thread is dropped when that worker is gone too, so the next worker of that name never gets it', async () => {
+    await h.setPolicy('b', { send: true, sendTo: [], receive: true, receiveFrom: ['o'] });
+    h.marks.b[W.session] = mark('working');
+    const { out } = await deliverBy(W2, '%3', () => h.hub.send(W, './worker-api-2', 'write the tests'));
+    const t = out.threadId;
+    h.panes.b = [paneRow('main', '%1', 'claude'), paneRow(W.session, '%2', 'claude')];
+    workerEnds(W2.session);
+    lookGone();
+    expect(thread(t).reason).toBe('worker ended');
+    expect(allNotes(t).map((x) => [x.note, x.state])).toEqual([['agent-gone', 'queued']]);
+    workerEnds(W.session);
+    lookGone();
+    expect(allNotes(t)[0].state).toBe('dropped');
+    // a new worker-api-1 comes up and listens: nothing is handed to it
+    h.marks.b[W.session] = mark('ready');
+    const w = watch(h.hub.waitMail(W, '%9', ac.signal));
+    h.look('b');
+    await flush();
+    expect(w.done).toBe(false);
+  });
+
+  test('a throw while closing one of a worker\'s threads does not skip its others', async () => {
+    const { t: first } = await deliverWorkerTask();
+    const { t: second } = await deliverWorkerTask();
+    workerEnds();
+    h.look('b');
+    h.clock += GONE;
+    const logged = lookWithFailingNote('b', first);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('disk full');
+    expect(thread(first).state).toBe('open');
+    expect(thread(second)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(liveNotes(second).map((x) => x.note)).toEqual(['agent-gone']);
   });
 });
