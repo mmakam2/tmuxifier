@@ -106,9 +106,10 @@ export const WORKER_TRUST_CODES = Object.freeze(['written', 'already', 'failed',
 export const CLOSE_CODES = Object.freeze(['no-tmux', 'gone', 'not-mail', 'attached', 'closed']);
 
 // The session's user option that records its origin (a constant: it reaches the scripts
-// unquoted), and the one origin the close script accepts, looked up in the closed table.
+// unquoted), and the one origin the close script accepts, looked up in the closed table. The
+// mail hub passes the same word to `start`, so what it marks and what `close` accepts are one.
 const ORIGIN_OPTION = '@tmuxifier-worker';
-const MAIL_ORIGIN = WORKER_ORIGINS[WORKER_ORIGINS.indexOf('mail')];
+export const MAIL_ORIGIN = WORKER_ORIGINS[WORKER_ORIGINS.indexOf('mail')];
 
 // The launch word is a table constant, re-checked anyway: it reaches the script unquoted
 // inside `command -v`, the ~/.local/bin test and the launch line.
@@ -343,6 +344,15 @@ export function parseWorkerCloseResult(stdout) {
 // `close-failed` (a non-zero exit, a timeout, no allowlisted result line, any throw on the way).
 // On the same per-box chain as `start`; never throws. The starter's own memory of its starts is
 // left as it is: a closed name it still remembers only stays taken a little longer.
+//
+// Idle workers (design 8.3). `close` decides nothing about idleness: its one caller is the mail
+// hub (agentMailHub.js, "Idle workers"), which keeps how long each worker has looked quiet, reads
+// the box's `closeIdleMin`, checks the worker's mail, and asks for at most one close per box at a
+// time. The script's own checks are the last word on the box: a session that is not marked `mail`
+// or that has a client attached is refused whatever the hub saw, and the hub remembers those two
+// answers (`not-mail` until the session leaves the listing, `attached` for five minutes) so it does
+// not ask again on every look. The browser's Start passes no origin, so `operator`: such a worker,
+// like one started before the mark existed, is never closed this way.
 //
 // The listing lags a start: it is the poller's last applied read, which may have been taken
 // before the session existed. So the starter remembers what it started, START_MEMORY_MS per

@@ -37,7 +37,9 @@ export const paneRow = (session, pane, cmd, extra = {}) => ({ session, windowId:
 // `panes: { <box id>: PaneRow[] }` and/or `sessions: { <box id>: { name, paneCmd }[] }`. Either
 // stands in for the other: with only session rows, each session lists one pane running its
 // `paneCmd` (and each waiter's pane of it, running the same); with only pane rows, each session
-// is listed with its active pane's command. A box with neither reads as unknown (`null`).
+// is listed with its active pane's command. A box with neither reads as unknown (`null`). The
+// hub reads both (`panesOf`, `sessionsOf`); a session row is `attached: false` unless it says
+// `attached: true` itself.
 //
 // `world.workers` ({ <box id>: raw worker record }) turns on agent workers: a real worker store
 // in the same temp dir holding those records (`h.workerStore`) and a real starter (`h.workers`)
@@ -99,13 +101,17 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
     }
     return rows;
   };
+  // Session rows carry `attached` (status.js), `false` unless a row of `h.sessions` says otherwise.
   h.sessionsOf = (id) => {
-    if (Object.hasOwn(h.sessions, id)) return h.sessions[id];
+    if (Object.hasOwn(h.sessions, id)) {
+      const rows = h.sessions[id];
+      return Array.isArray(rows) ? rows.map((s) => (s && typeof s === 'object' ? { attached: false, ...s } : s)) : rows;
+    }
     if (!Object.hasOwn(h.panes, id) || !Array.isArray(h.panes[id])) return null;
     const out = new Map();
     for (const p of h.panes[id]) {
       if (!p || typeof p.session !== 'string') continue;
-      if (!out.has(p.session) || p.active) out.set(p.session, { name: p.session, paneCmd: p.cmd });
+      if (!out.has(p.session) || p.active) out.set(p.session, { name: p.session, paneCmd: p.cmd, attached: false });
     }
     return [...out.values()];
   };
@@ -169,7 +175,9 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
     });
   }
   // A hub over the same stores and world; tests that need a second one (a restart) call it again.
-  // Every waiter's pane is noted as a pane of its session (see above).
+  // Every waiter's pane is noted as a pane of its session (see above). Each idle worker the hub
+  // closes is recorded in `h.closedWorkers` (its box id, in order).
+  h.closedWorkers = [];
   h.makeHub = (opts = {}) => {
     const hub = createAgentMailHub({
       store: h.store,
@@ -177,6 +185,8 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
       listBoxes: async () => h.boxes.map((b) => ({ ...b })),
       paneMarksOf: h.paneMarksOf,
       panesOf: h.panesOf,
+      sessionsOf: h.sessionsOf,
+      onWorkerClosed: (id) => { h.closedWorkers.push(id); },
       now: () => h.clock,
       listingSeq: (id) => h.seq[id] ?? null,
       workers: h.workers,

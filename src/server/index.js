@@ -316,6 +316,9 @@ try {
     // How many of the box's status reads have been applied: it tells the starter whether the
     // listing was read after a start it remembers. Late-bound like sessionsOf.
     listingSeq: (id) => statusPoller.listingSeq(id),
+    // Worker names an open mail thread still names: a new worker must not inherit that thread's
+    // mail. Late-bound: the hub is built below, and only when messaging is on.
+    mailNames: (id) => (agentMail ? agentMail.hub.openWorkerNames(id) : []),
   });
   agentWorkers = { store: workerStore, starter };
 } catch (err) {
@@ -374,6 +377,17 @@ async function createAgentMail() {
     paneMarksOf: (id) => { const e = statusPoller.getSnapshot()[id]; return e?.reachable ? (e.paneMarks ?? {}) : null; },
     // Which sessions can take mail, and whether a worker the hub started is on claude.
     panesOf,
+    // Whether a worker session has a client attached, for its idle close.
+    sessionsOf,
+    // The box's listing clock: a held state is judged only on a newer read. Late-bound like
+    // paneMarksOf.
+    listingSeq: (id) => statusPoller.listingSeq(id),
+    // After an idle worker was closed: re-probe the box, then refresh its agents, as the kill
+    // route does, so the session leaves the UI at once. Each best-effort.
+    onWorkerClosed: async (boxId) => {
+      try { await statusPoller.probeOne(boxId); } catch (err) { console.error(`[tmuxifier] agent workers: re-probing a box after closing an idle worker failed: ${err?.message || err}`); }
+      try { await statusPoller.refreshAgents(boxId); } catch (err) { console.error(`[tmuxifier] agent workers: refreshing a box's agents after closing an idle worker failed: ${err?.message || err}`); }
+    },
     // Agent workers: a send to a box with no agent may start one (spec 5.3). Without a starter
     // the hub refuses such a send as before.
     workers: agentWorkers?.starter ?? null,

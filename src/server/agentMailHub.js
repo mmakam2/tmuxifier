@@ -5,8 +5,8 @@ import { agentKindOf } from './agentKind.js';
 import {
   receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, NOTE_ENDED_MS, NOTE_GONE_MS,
 } from './agentMailWatch.js';
-import { isWorkerSession } from './agentWorkerRules.js';
-import { START_CODES } from './agentWorkers.js';
+import { isWorkerSession, workerQuiet, CLOSE_IDLE_MIN, CLOSE_IDLE_MAX } from './agentWorkerRules.js';
+import { START_CODES, MAIL_ORIGIN } from './agentWorkers.js';
 import { MAX_FILES_PER_MESSAGE } from './agentMailFiles.js';
 import {
   cleanBody, bodyProblem, statusPhrase, agentStatusPhrase, refusalText, renderThread, renderWho, renderInbox, renderReply, wakeText, attachedLines,
@@ -42,7 +42,10 @@ import {
 //   ack(caller, messageId)         the prompt hook's confirmation of a handed message
 //   boxChanged(boxId)              the box's markers were re-read (sweep, real-time refresh): starts
 //                                  are checked, gone workers and silences judged (Status notes, A
-//                                  worker that is gone, below), mail offered
+//                                  worker that is gone, below), idle workers looked at (Idle
+//                                  workers, below), mail offered
+//   openWorkerNames(boxId)         the worker names of the box an open thread still names, which a
+//                                  new worker must not take (Idle workers, below)
 //   policyChanged()                closes every open thread whose permission is gone; drops what a
 //                                  closed thread kept for a starter whose box is no longer listed
 //   boxRemoved(boxId)              closes the box's threads, drops what closed threads kept for its
@@ -319,6 +322,62 @@ import {
 // the generic refusal's "do not start a new thread" would contradict it. The operator reads the
 // short phrase. Every other close keeps the refusal, then the reason.
 //
+// Idle workers (worker status notes spec 8.3, 8.4, 10). A worker a message started is closed once it
+// has sat idle for its box's `closeIdleMin` minutes (the worker record, 5 to 1440; null is off).
+// Idle is two things, and both must hold for N minutes:
+//   - the worker itself is QUIET, as this hub has seen it: `quietSince`, in memory, per box and
+//     session, is set at the first look where `workerQuiet` (agentWorkerRules.js) holds for it (a
+//     complete listing, the worker name shape, a pane on claude, at least one mark naming it and every
+//     such mark `ready`, its session row not attached), and cleared by any look where it does not.
+//     So a turn, a prompt, or a person attaching starts the clock again, and so does a box that is
+//     unreachable (marks null) or listed incompletely (no pane or session rows): that clears every
+//     quiet time of the box. It is kept at every look whether the setting is on or off, so turning the
+//     setting on never closes at once a worker that was busy a minute ago. A session a complete
+//     listing no longer shows loses its entry at that look (the map is rebuilt from the listing), so it
+//     never holds more than the box's quiet worker sessions. Quiet is OBSERVED, not derived from mail:
+//     the mail says nothing about a turn the operator started by typing, or about a worker that ended
+//     its turn to wait for a background command; and a restart starts the clock again, which only
+//     ever delays a close;
+//   - its MAIL is idle: no open thread naming it (either side) holds a `queued` or `handed` entry,
+//     whichever way it goes and notes included (a report must reach its lead first); across every
+//     thread naming it, open or closed, the newest activity (`activeAt`: the newest entry, a note
+//     included, or the close; and every entry's `deliveredAt`) is at least N minutes old, a session
+//     no thread names being idle; and it is not waiting for another agent (`waitingOnOther`, the
+//     test of the status line: the lead of an open thread whose newest agent message is its own,
+//     under 24 h). Because a `turn-ended` note comes after one minute of quiet and counts as
+//     activity once the lead takes it, the lead has N minutes from reading the note to ask again.
+// Also no `starts` entry for it (the hub is still starting it). At each `boxChanged`, after the
+// judging above, `idleStep` updates the quiet times, then, with a starter and a worker store, no
+// close of the box under way, and some session already quiet the shortest setting long (so the
+// record is not read on every look), marks the box as closing and runs `closeIdle` on its own, a
+// floating promise whose throw is logged: `boxChanged` stays synchronous and never throws for it.
+// `closeIdle` reads the record and the box list, picks again on what holds NOW (the first session
+// that passes), and calls `workers.close(box, session)`: one close per box at a time, so at most one
+// per look. A box removed meanwhile is left alone. The answer:
+//   closed      every open thread naming the session, read again after the close (one may have
+//               changed while it ran), closes `worker closed` through `endThread`, which drops what
+//               is undelivered (a message that arrived during the close included: the session is
+//               gone, and the lead's next reply reads the role-worded refusal); no note is added and
+//               nothing is logged under Refused (the thread was idle); its gone hold and quiet time
+//               go; `onWorkerClosed(boxId)` re-probes the box
+//   not-mail    remembered (`notMail`) until a complete listing no longer shows the session: an
+//               operator's worker, an older one with no mark, a hand-made `worker-x-1`, never asked
+//               again on every look
+//   attached    remembered with its time (`attachedAt`), not asked again for ATTACHED_RETRY_MS: a
+//               client the snapshot did not show
+//   anything else (gone, setup-running, close-failed, no-tmux, a throw)   nothing: the next look
+//               asks again
+// `boxRemoved` drops the box's quiet times and both memories. The close script's own checks are the
+// last word on the box (agentWorkers.js). Accepted limits (spec 8.3, 10): a worker that asked its
+// lead a question and waits longer than N minutes for the answer is closed (a question and a final
+// report are both its newest message), and so is one waiting longer than N minutes for a background
+// command; the operator's setting has to be longer than either.
+// `openWorkerNames(boxId)` lists the worker-shaped sessions of the box that at least one OPEN thread
+// names, on either side, from `naming`; the starter treats them as taken (agentWorkers.js
+// `mailNames`). A worker's name is handed out again once its session is gone, and mail is addressed by
+// name: until the old thread closes (worker ended, worker closed, the operator), a new session under
+// that name would inherit its mail.
+//
 // Files (attachments design 5.3, 5.4). A message may carry up to MAX_FILES_PER_MESSAGE files that
 // rest on the host: `files` (agentMailFiles.js) holds the bytes and what is staged, and the store's
 // messages are the catalogue. With `files` null every call about files refuses `file-not-staged`.
@@ -392,6 +451,9 @@ const IDLE = () => ({ idle: true });
 // and stuck at a start-up prompt (on claude) after WORKER_STUCK_MS.
 export const WORKER_FAIL_MS = 30000;
 export const WORKER_STUCK_MS = 60000;
+// A close the box answered `attached` is not asked for again for this long (header: Idle workers).
+export const ATTACHED_RETRY_MS = 300_000;
+const MINUTE_MS = 60_000;
 
 // `tmx wait`'s timeout, clamped; anything that is not a number is the minimum.
 function clampWait(ms) {
@@ -467,16 +529,17 @@ const MAIL_KINDS = new Set(['claude', 'opencode', null]);
 // `holdMs` is how long a waiter is held before it is answered idle (design 6.7: five minutes).
 // `paneMarksOf(boxId)` is the box's pane marks (header) and `panesOf(boxId)` its pane rows
 // ({ session, pane, cmd, ... }[]), or null when the listing is not known or not complete.
-// `workers` is the starter ({ start }), `workerStore` the worker settings ({ get }), and
+// `workers` is the starter ({ start, close }), `workerStore` the worker settings ({ get }), and
 // `mailInstalled(boxId)` whether the box's mail tools are installed; without the first two no
 // send starts a worker. `files` is the files object (agentMailFiles.js), `maxFileBytes` the
 // per-file limit and `maxTotalBytes` the bound on attached bytes (header: Files).
 // `listingSeq(boxId)` is the box's listing clock (statusPoller.listingSeq: it rises with every
 // applied status read of the box), or null when there is none (header: Status notes).
-// `sessionsOf(boxId)` is the box's session rows ({ name, paneCmd, ... }[]) or null; it is taken
-// here and not read yet.
+// `sessionsOf(boxId)` is the box's session rows ({ name, paneCmd, attached, ... }[]) or null;
+// `onWorkerClosed(boxId)` is told after the hub closed an idle worker of the box, so the box is
+// re-probed (header: Idle workers); a throw or a rejection from it is logged.
 // Create the hub after `store.load()`: its delivery index is built from the store here.
-export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf, panesOf = () => null, sessionsOf = () => null, listingSeq = () => null, workers = null, workerStore = null, mailInstalled = () => false, files = null, maxFileBytes, maxTotalBytes, now = () => Date.now(), holdMs = 300000 }) {
+export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf, panesOf = () => null, sessionsOf = () => null, listingSeq = () => null, onWorkerClosed = () => {}, workers = null, workerStore = null, mailInstalled = () => false, files = null, maxFileBytes, maxTotalBytes, now = () => Date.now(), holdMs = 300000 }) {
   // A missing limit would read as "no limit" to makeFileRoom's caller, or as NaN in a refusal.
   if (files && ![maxFileBytes, maxTotalBytes].every((n) => Number.isSafeInteger(n) && n > 0)) {
     throw new Error('createAgentMailHub: with files, maxFileBytes and maxTotalBytes must be positive whole numbers');
@@ -593,7 +656,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       if ((removals.get(box.id) ?? 0) === removed) starts.push(entry);
       return { entry };
     };
-    const job = new Promise((resolve) => { resolve(workers.start(box, { project: bare ? undefined : fresh || undefined })); })
+    // Marked `mail`: only such a worker may be closed for idleness (header: Idle workers).
+    const job = new Promise((resolve) => { resolve(workers.start(box, { project: bare ? undefined : fresh || undefined, origin: MAIL_ORIGIN })); })
       .then(done, () => done(null));
     if (bare) bareStarting.set(box.id, job);
     return job;
@@ -1531,6 +1595,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // Every worker-shaped session of `boxId` that a thread names (`naming`): gone once it has been
   // absent, with no `starts` entry and a live thread (open, or closed holding something kept for it
   // as starter), for NOTE_GONE_MS on a newer read. Then each live thread is ended (`workerGone`).
+  // A throw about one session is logged and the look goes on with the box's other sessions.
   function judgeWorkers(boxId, at, seq) {
     const sessions = naming.box(boxId);
     if (!sessions) return;
@@ -1538,19 +1603,28 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const panes = panesOf(boxId);
     for (const session of [...sessions.keys()]) {
       if (!isWorkerSession(session)) continue;
-      const me = { boxId, session };
-      const absent = receiverState({ marks, panes, session }) === 'absent'
-        && !starts.some((s) => s.boxId === boxId && s.session === session);
-      const live = absent ? threadsNaming(me).filter((t) => t.state === 'open' || deliverable(t, sideOf(t, me)).length > 0) : [];
-      const key = goneKey(boxId, session);
-      if (!held.check(key, live.length > 0, NOTE_GONE_MS, at, seq)) continue;
-      held.clear(key);
-      for (const t of live) {
-        try {
-          workerGone(t, me, at);
-        } catch (e) {
-          console.error(`[tmuxifier] agent mail: closing thread ${t.id} of an ended worker failed: ${e.message}`);
-        }
+      try {
+        judgeWorker({ boxId, session }, marks, panes, at, seq);
+      } catch (e) {
+        console.error(`[tmuxifier] agent mail: judging worker ${session} failed: ${e.message}`);
+      }
+    }
+  }
+
+  // One worker session of `judgeWorkers`; `marks` and `panes` are its box's, already read.
+  function judgeWorker(me, marks, panes, at, seq) {
+    const { boxId, session } = me;
+    const absent = receiverState({ marks, panes, session }) === 'absent'
+      && !starts.some((s) => s.boxId === boxId && s.session === session);
+    const live = absent ? threadsNaming(me).filter((t) => t.state === 'open' || deliverable(t, sideOf(t, me)).length > 0) : [];
+    const key = goneKey(boxId, session);
+    if (!held.check(key, live.length > 0, NOTE_GONE_MS, at, seq)) return;
+    held.clear(key);
+    for (const t of live) {
+      try {
+        workerGone(t, me, at);
+      } catch (e) {
+        console.error(`[tmuxifier] agent mail: closing thread ${t.id} of an ended worker failed: ${e.message}`);
       }
     }
   }
@@ -1579,14 +1653,178 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     void pump(thread.starter);
   }
 
+  // ---- idle workers (header) ----
+
+  const quietSince = new Map(); // box id -> Map(session -> when it was first seen quiet)
+  const notMail = new Map(); // box id -> Set of sessions the close answered `not-mail`
+  const attachedAt = new Map(); // box id -> Map(session -> when the close answered `attached`)
+  const closing = new Set(); // box ids with an idle close under way
+
+  // What this look shows about the box's worker sessions: each one `workerQuiet` keeps its quiet
+  // time (set at its first quiet look), every other one loses it; an unreachable box or an
+  // incomplete listing clears them all. With a complete listing, the memories of sessions it no
+  // longer shows go, and so do `attached` answers past ATTACHED_RETRY_MS. True when complete.
+  function trackQuiet(boxId, at) {
+    const marks = marksOf(boxId);
+    const panes = panesOf(boxId);
+    const sessions = sessionsOf(boxId);
+    if (marks === null || !Array.isArray(panes) || !Array.isArray(sessions)) {
+      quietSince.delete(boxId);
+      return false;
+    }
+    const listed = new Set();
+    for (const p of panes) if (p && typeof p.session === 'string') listed.add(p.session);
+    for (const s of sessions) if (s && typeof s.name === 'string') listed.add(s.name);
+    const before = quietSince.get(boxId);
+    const next = new Map();
+    for (const session of listed) {
+      if (!isWorkerSession(session)) continue;
+      try {
+        if (workerQuiet({ session, panes, marks, sessions })) next.set(session, before?.get(session) ?? at);
+      } catch (e) {
+        console.error(`[tmuxifier] agent workers: reading whether ${session} is quiet failed: ${e.message}`);
+      }
+    }
+    if (next.size > 0) quietSince.set(boxId, next);
+    else quietSince.delete(boxId);
+    const refused = notMail.get(boxId);
+    if (refused) {
+      for (const session of [...refused]) if (!listed.has(session)) refused.delete(session);
+      if (refused.size === 0) notMail.delete(boxId);
+    }
+    const asked = attachedAt.get(boxId);
+    if (asked) {
+      for (const [session, t] of [...asked]) if (!listed.has(session) || !(at - t < ATTACHED_RETRY_MS)) asked.delete(session);
+      if (asked.size === 0) attachedAt.delete(boxId);
+    }
+    return true;
+  }
+
+  // The newest mail activity of a thread: its `activeAt` (its newest entry, notes included, or its
+  // close) and every entry's delivery.
+  const lastActivity = (t) => t.messages.reduce((n, m) => (Number.isFinite(m.deliveredAt) ? Math.max(n, m.deliveredAt) : n), t.activeAt);
+
+  // May worker session `session` of `boxId`, quiet since `since`, be closed for `idleMs` of idleness
+  // at `at`? The cheap tests first; the threads are read last (header: Idle workers).
+  function idleSession(boxId, session, since, idleMs, at) {
+    if (!(at - since >= idleMs)) return false;
+    if (starts.some((s) => s.boxId === boxId && s.session === session)) return false;
+    if (notMail.get(boxId)?.has(session)) return false;
+    const asked = attachedAt.get(boxId)?.get(session);
+    if (asked !== undefined && at - asked < ATTACHED_RETRY_MS) return false;
+    const me = { boxId, session };
+    const threads = threadsNaming(me);
+    // Either direction: nothing for it, nor anything of its own (its report, a note) for the other side.
+    if (threads.some((t) => t.state === 'open' && t.messages.some((m) => UNDELIVERED.includes(m.state)))) return false;
+    if (threads.some((t) => !(at - lastActivity(t) >= idleMs))) return false;
+    return !waitingOnOther(threads, me, at);
+  }
+
+  // The first worker session of `boxId` that may be closed now, or null. A throw about one session
+  // is logged and the others are still looked at.
+  function idleCandidate(boxId, idleMs, at) {
+    const quiet = quietSince.get(boxId);
+    if (!quiet) return null;
+    for (const [session, since] of [...quiet]) {
+      try {
+        if (idleSession(boxId, session, since, idleMs, at)) return session;
+      } catch (e) {
+        console.error(`[tmuxifier] agent workers: judging whether ${session} is idle failed: ${e.message}`);
+      }
+    }
+    return null;
+  }
+
+  // The idle step of a look: the quiet times always; then, with a starter, no close of the box under
+  // way and a session quiet for at least the shortest setting, one close begins, on its own.
+  function idleStep(boxId) {
+    const at = now();
+    if (!trackQuiet(boxId, at) || !workers || !workerStore || closing.has(boxId)) return;
+    if (idleCandidate(boxId, CLOSE_IDLE_MIN * MINUTE_MS, at) === null) return;
+    closing.add(boxId);
+    const removed = removals.get(boxId) ?? 0;
+    closeIdle(boxId, removed)
+      .catch((e) => console.error(`[tmuxifier] agent workers: closing an idle worker of box ${JSON.stringify(boxId)} failed: ${e?.message ?? e}`))
+      .finally(() => { closing.delete(boxId); });
+  }
+
+  // Reads the box's setting and the box, picks the session again on what holds now, and asks the
+  // starter to close it. `removed` is the box's removal count when the step began: a box removed
+  // meanwhile is left alone (boxRemoved closed its threads).
+  async function closeIdle(boxId, removed) {
+    const record = await recordOf(boxId);
+    const minutes = record?.closeIdleMin;
+    if (!Number.isInteger(minutes) || minutes < CLOSE_IDLE_MIN || minutes > CLOSE_IDLE_MAX) return;
+    const boxes = await boxesNow();
+    const box = Array.isArray(boxes) ? boxes.find((b) => b && b.id === boxId) : undefined;
+    if (!box || (removals.get(boxId) ?? 0) !== removed) return;
+    const session = idleCandidate(boxId, minutes * MINUTE_MS, now());
+    if (session === null) return;
+    const res = await workers.close(box, session);
+    if ((removals.get(boxId) ?? 0) !== removed) return;
+    if (res?.ok === true) workerClosed(boxId, session);
+    else if (res?.code === 'not-mail') {
+      if (!notMail.has(boxId)) notMail.set(boxId, new Set());
+      notMail.get(boxId).add(session);
+    } else if (res?.code === 'attached') {
+      if (!attachedAt.has(boxId)) attachedAt.set(boxId, new Map());
+      attachedAt.get(boxId).set(session, now());
+    }
+  }
+
+  // The starter killed `session`: every open thread naming it, read now (one may have changed while
+  // the close ran), closes WORKER_CLOSED_REASON, which drops what was undelivered. No note, nothing
+  // logged. Then the box is re-probed.
+  function workerClosed(boxId, session) {
+    for (const t of threadsNaming({ boxId, session })) {
+      if (t.state !== 'open') continue;
+      try {
+        endThread(t.id, WORKER_CLOSED_REASON);
+        watching.delete(t.peer.boxId, t.peer.session, t.id);
+        forget(t.id);
+      } catch (e) {
+        console.error(`[tmuxifier] agent mail: closing thread ${t.id} of an idle worker failed: ${e.message}`);
+      }
+    }
+    held.clear(goneKey(boxId, session));
+    quietSince.get(boxId)?.delete(session);
+    const fail = (e) => console.error(`[tmuxifier] agent workers: re-probing box ${JSON.stringify(boxId)} after closing ${session} failed: ${e?.message ?? e}`);
+    try {
+      const out = onWorkerClosed(boxId);
+      if (out && typeof out.catch === 'function') out.catch(fail);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  // The worker-shaped sessions of `boxId` that an open thread still names, either side: a new worker
+  // must not take such a name (header: Idle workers). Never throws.
+  function openWorkerNames(boxId) {
+    try {
+      const sessions = naming.box(boxId);
+      if (!sessions) return [];
+      return [...sessions.keys()].filter((session) => isWorkerSession(session)
+        && threadsNaming({ boxId, session }).some((t) => t.state === 'open'));
+    } catch (e) {
+      console.error(`[tmuxifier] agent mail: listing the worker names threads hold failed: ${e.message}`);
+      return [];
+    }
+  }
+
   // The box's markers were re-read: a start may have come up or failed, a silence may have held
-  // long enough for a note, and a session that turned `ready` may take its mail now.
+  // long enough for a note, a worker may have sat idle long enough to close, and a session that
+  // turned `ready` may take its mail now.
   function boxChanged(boxId) {
     checkStarts(boxId);
     try {
       judge(boxId);
     } catch (e) {
       console.error(`[tmuxifier] agent mail: judging the threads of a box failed: ${e.message}`);
+    }
+    try {
+      idleStep(boxId);
+    } catch (e) {
+      console.error(`[tmuxifier] agent workers: looking for idle workers failed: ${e.message}`);
     }
     const sessions = pending.box(boxId);
     if (!sessions) return;
@@ -1627,6 +1865,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const ids of watching.box(boxId)?.values() ?? []) for (const id of ids) forget(id);
     watching.dropBox(boxId);
     for (const session of naming.box(boxId)?.keys() ?? []) held.clear(goneKey(boxId, session));
+    quietSince.delete(boxId);
+    notMail.delete(boxId);
+    attachedAt.delete(boxId);
   }
 
   // The operator's close. False for an unknown thread and for one already closed.
@@ -1646,5 +1887,6 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   return {
     who, send, reply, read, inbox, stageFile, fetchFile,
     waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, closeThread, listening, threadStatus, prune,
+    openWorkerNames,
   };
 }
