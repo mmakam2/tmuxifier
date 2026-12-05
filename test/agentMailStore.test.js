@@ -2,7 +2,10 @@ import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAgentMailStore, WORKER_FAILED_REASON, FILE_KEEP_MS, FILE_REMOVED, MAX_FETCHES_KEPT, FILE_TYPES } from '../src/server/agentMailStore.js';
+import {
+  createAgentMailStore, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON, NOTE_KINDS, MSG_ID_RE, MAX_MESSAGES,
+  FILE_KEEP_MS, FILE_REMOVED, MAX_FETCHES_KEPT, FILE_TYPES,
+} from '../src/server/agentMailStore.js';
 import { MAX_FILES_PER_MESSAGE } from '../src/server/agentMailFiles.js';
 
 const A = { boxId: 'box-a', session: 'orders' };
@@ -1002,5 +1005,197 @@ describe('agentMailStore: files', () => {
     expect(s.reconcileFiles([])).toEqual({ orphans: [] });
     expect(s.thread(t.id).messages[0].files[0].removed).toBe('storage limit');
     expect(s.thread(t.id).messages[1].files[0].removed).toBe('missing');
+  });
+});
+
+// ---- notes: a status line Tmuxifier adds to a thread, for its starter ----
+
+describe('agentMailStore: notes', () => {
+  // A thread with its first message in, as the hub always has before it judges anything.
+  const started = (s) => {
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'task' });
+    return t;
+  };
+  // Writes `doc` as the thread's file and asserts a fresh store refuses it the way load() refuses
+  // any unreadable thread: nothing loaded, one log line, the file moved aside.
+  const quarantined = async (doc, label) => {
+    fs.writeFileSync(thFile(doc.id), JSON.stringify(doc));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const s2 = make();
+      await s2.load();
+      expect(s2.thread(doc.id), label).toBeNull();
+      expect(logged, label).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(thFile(doc.id)), label).toBe(false);
+      expect(fs.readdirSync(mailDir()).filter((n) => n.startsWith(`${doc.id}.json.corrupt-`)), label).toHaveLength(1);
+    } finally {
+      logged.mockRestore();
+      for (const n of fs.readdirSync(mailDir())) if (n.includes('.corrupt-')) fs.unlinkSync(path.join(mailDir(), n));
+    }
+  };
+
+  test('the exported constants are the design\'s', () => {
+    expect(NOTE_KINDS).toEqual(['turn-ended', 'agent-gone']);
+    expect(WORKER_CLOSED_REASON).toBe('worker closed');
+    expect(WORKER_ENDED_REASON).toBe('worker ended');
+    expect(Object.isFrozen(NOTE_KINDS)).toBe(true);
+  });
+
+  test('addNote adds a queued note from the peer side with no body', () => {
+    const s = make();
+    const t = started(s);
+    clock += 25;
+    const n = s.addNote(t.id, 'turn-ended');
+    expect(n).toEqual({ id: n.id, kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: clock, state: 'queued' });
+    expect(MSG_ID_RE.test(n.id)).toBe(true);
+    const th = s.thread(t.id);
+    expect(th.messages).toHaveLength(2);
+    expect(th.messages[1]).toEqual(n);
+    expect(th.activeAt).toBe(clock);
+    // Both kinds of the closed set are accepted.
+    expect(s.addNote(t.id, 'agent-gone')).toMatchObject({ kind: 'note', note: 'agent-gone', from: 'peer', body: '', state: 'queued' });
+  });
+
+  test('a note is not a message: the first message is still the task, and the next one a reply', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    expect(s.addMessage(t.id, { from: 'starter', body: 'do it' }).kind).toBe('task');
+    s.addNote(t.id, 'turn-ended');
+    expect(s.addMessage(t.id, { from: 'peer', body: 'done' }).kind).toBe('reply');
+    expect(s.thread(t.id).messages.map((m) => m.kind)).toEqual(['task', 'note', 'reply']);
+  });
+
+  test('a returned note is a copy: mutating it does not touch the store', () => {
+    const s = make();
+    const t = started(s);
+    const n = s.addNote(t.id, 'turn-ended');
+    n.note = 'agent-gone'; n.state = 'delivered'; n.body = 'tampered';
+    expect(s.thread(t.id).messages[1]).toMatchObject({ note: 'turn-ended', state: 'queued', body: '' });
+  });
+
+  test('addNote refuses an unknown kind, an unknown thread and a closed thread, and stores nothing', () => {
+    const s = make();
+    const t = started(s);
+    for (const bad of ['thanks', '', 'TURN-ENDED', 'turn-ended ', undefined, null, 7, ['turn-ended'], { note: 'turn-ended' }, '__proto__', 'constructor']) {
+      expect(() => s.addNote(t.id, bad), String(bad)).toThrow(/note/);
+    }
+    expect(() => s.addNote('t-zzzzzzzz', 'turn-ended')).toThrow(/unknown thread/);
+    expect(() => s.addNote('__proto__', 'turn-ended')).toThrow(/unknown thread/);
+    expect(s.thread(t.id).messages).toHaveLength(1);
+    s.closeThread(t.id, 'operator');
+    expect(() => s.addNote(t.id, 'agent-gone')).toThrow(/closed/);
+    expect(s.thread(t.id).messages).toHaveLength(1);
+  });
+
+  test('addNote trims past 500 entries as addMessage does', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    for (let i = 0; i < MAX_MESSAGES; i++) s.addMessage(t.id, { from: i % 2 ? 'peer' : 'starter', body: `m${i}` });
+    clock += 5;
+    const n = s.addNote(t.id, 'turn-ended');
+    const th = s.thread(t.id);
+    expect(th.messages).toHaveLength(500);
+    expect(th.dropped).toBe(1);
+    expect(th.messages[0].body).toBe('m1');
+    expect(th.messages[499]).toEqual(n);
+    expect(th.activeAt).toBe(clock);
+  });
+
+  test('a message that is not a note takes no `note` from its caller', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    const m = s.addMessage(t.id, { from: 'starter', body: 'x', note: 'turn-ended', kind: 'note' });
+    expect(m.kind).toBe('task');
+    expect(Object.hasOwn(m, 'note')).toBe(false);
+    expect(Object.hasOwn(s.thread(t.id).messages[0], 'note')).toBe(false);
+  });
+
+  test('a close drops an undelivered note, except a worker-ended close', () => {
+    const s = make();
+    for (const reason of ['operator', 'permission withdrawn', 'box removed', 'storage limit', WORKER_FAILED_REASON, WORKER_CLOSED_REASON]) {
+      const t = started(s);
+      const n = s.addNote(t.id, 'turn-ended');
+      expect(s.closeThread(t.id, reason), reason).toBe(true);
+      expect(s.thread(t.id), reason).toMatchObject({ state: 'closed', reason });
+      expect(s.thread(t.id).messages.map((m) => m.state), reason).toEqual(['dropped', 'dropped']);
+      expect(s.thread(t.id).messages[1].id).toBe(n.id);
+    }
+    // A worker ended: the lead's undelivered message goes, the note for the lead stays deliverable.
+    const t = started(s);
+    const note = s.addNote(t.id, 'agent-gone');
+    expect(s.closeThread(t.id, WORKER_ENDED_REASON)).toBe(true);
+    const th = s.thread(t.id);
+    expect(th).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(th.messages.map((m) => [m.kind, m.state])).toEqual([['task', 'dropped'], ['note', 'queued']]);
+    expect(th.messages[1]).toEqual(note);
+  });
+
+  test('a worker-ended close leaves a handed note handed and a delivered one delivered, and still drops handed messages', () => {
+    const s = make();
+    const t = started(s);
+    const m = s.addMessage(t.id, { from: 'peer', body: 'reply' });
+    const n1 = s.addNote(t.id, 'turn-ended');
+    const n2 = s.addNote(t.id, 'agent-gone');
+    s.setMessageState(t.id, m.id, 'handed', { handedAt: 3, handedPane: '%1' });
+    s.setMessageState(t.id, n1.id, 'handed', { handedAt: 4, handedPane: '%2' });
+    s.setMessageState(t.id, n2.id, 'delivered', { deliveredAt: 5 });
+    s.closeThread(t.id, WORKER_ENDED_REASON);
+    expect(s.thread(t.id).messages.map((x) => x.state)).toEqual(['dropped', 'dropped', 'handed', 'delivered']);
+    // Closing again keeps the first reason and changes nothing.
+    expect(s.closeThread(t.id, 'operator')).toBe(true);
+    expect(s.thread(t.id)).toMatchObject({ reason: 'worker ended' });
+    expect(s.thread(t.id).messages.map((x) => x.state)).toEqual(['dropped', 'dropped', 'handed', 'delivered']);
+  });
+
+  test('a note survives a reload, a handed one comes back queued, and a closed thread keeps its note', async () => {
+    const s = make();
+    const t = started(s);
+    const n = s.addNote(t.id, 'turn-ended');
+    s.setMessageState(t.id, n.id, 'handed', { handedAt: 9, handedPane: '%4' });
+    const t2 = started(s);
+    const n2 = s.addNote(t2.id, 'agent-gone');
+    s.closeThread(t2.id, WORKER_ENDED_REASON);
+    await s.whenIdle();
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id).messages[1]).toEqual({ id: n.id, kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: clock, state: 'queued' });
+    expect(s2.thread(t2.id)).toEqual(s.thread(t2.id));
+    expect(s2.thread(t2.id)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(s2.thread(t2.id).messages[1]).toEqual(n2);
+  });
+
+  test('a thread file with a malformed note is quarantined, and a well-formed one loads', async () => {
+    const s = make();
+    const t = started(s);
+    s.addMessage(t.id, { from: 'peer', body: 'a reply' });
+    s.addNote(t.id, 'turn-ended');
+    await s.whenIdle();
+    const good = JSON.parse(fs.readFileSync(thFile(t.id), 'utf8'));
+    expect(good.messages.map((m) => m.kind)).toEqual(['task', 'reply', 'note']);
+    const cases = {
+      'a note with no `note`': (d) => { delete d.messages[2].note; },
+      'a note of an unknown kind': (d) => { d.messages[2].note = 'x'; },
+      'a note of an empty kind': (d) => { d.messages[2].note = ''; },
+      'a note whose kind is not a string': (d) => { d.messages[2].note = ['turn-ended']; },
+      'a note from the starter': (d) => { d.messages[2].from = 'starter'; },
+      'a note with a body': (d) => { d.messages[2].body = 'hello'; },
+      'a note with a missing body': (d) => { delete d.messages[2].body; },
+      'a `note` on a reply': (d) => { d.messages[1].note = 'turn-ended'; },
+      'a `note` on a task': (d) => { d.messages[0].note = 'agent-gone'; },
+      'a null `note` on a reply': (d) => { d.messages[1].note = null; },
+    };
+    for (const [label, breakIt] of Object.entries(cases)) {
+      const doc = structuredClone(good);
+      breakIt(doc);
+      await quarantined(doc, label);
+    }
+    // The untouched file, and the other kind, still load.
+    const ok = structuredClone(good);
+    ok.messages[2].note = 'agent-gone';
+    fs.writeFileSync(thFile(t.id), JSON.stringify(ok));
+    const s3 = make();
+    await s3.load();
+    expect(s3.thread(t.id).messages[2]).toMatchObject({ kind: 'note', note: 'agent-gone', from: 'peer', body: '' });
   });
 });

@@ -48,6 +48,23 @@ import { validUploadName } from './uploads.js';
 //   - `makeFileRoom(bytes, limit)` is the total-size rule: it plans removals over the oldest messages'
 //     files, never one whose message is FILE_KEEP_MS old or less, and applies the plan only if it
 //     reaches room; otherwise it changes nothing. The caller deletes the bytes of the ids it returns.
+//
+// Notes. A thread entry with `kind: 'note'` is a status line Tmuxifier itself adds, never something an
+// agent wrote: `{ id, kind: 'note', note, from: 'peer', body: '', at, state }`. `note` is one of NOTE_KINDS
+// (`turn-ended`, `agent-gone`): the store keeps the kind and never prose, so the wording lives in
+// agentMailText.js and can change without rewriting a thread. `from` is always `peer`, the side opposite the
+// thread's starter, so a note is addressed to the starter like any message from the other agent.
+//   - `validMessage` holds a message to that shape exactly: when `kind` is `note`, `note` must be a known
+//     kind, `from` must be `peer` and `body` must be empty; any other message has no own `note` key. A thread
+//     file that breaks it is quarantined like any other unreadable one.
+//   - `addNote` appends one to an open thread, queued, and trims past MAX_MESSAGES and sets `activeAt` as
+//     `addMessage` does. It takes no caller's words, and `addMessage` cannot write a note. The store does not
+//     refuse a note on an empty thread, but its owner only notes a message it is waiting on, so a note is
+//     never a thread's first entry and `addMessage`'s first-message rule (`task`, then `reply`) is unchanged.
+//   - A close drops what was not delivered, a note included, except for the reason WORKER_ENDED_REASON: the
+//     worker a thread was addressed to has ended, the starter's own undelivered messages are dropped, and the
+//     note that says so stays queued (or handed) on the closed thread, because it is for the starter and the
+//     close is why it exists. WORKER_CLOSED_REASON (a worker closed for idleness) has no such exception.
 
 const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'; // no i, l, o, 0, 1
 const ID_BODY = '[a-hj-km-np-z2-9]{8}';
@@ -73,9 +90,15 @@ export const MAX_FETCHES_KEPT = 20;
 export const FILE_REMOVED = Object.freeze([STORAGE_REASON, 'missing']);
 // The close of a thread whose target was an agent Tmuxifier started, when that start never became one.
 export const WORKER_FAILED_REASON = 'worker did not start';
+// The close of a thread whose target was a worker Tmuxifier closed for idleness, and of one whose worker ended
+// some other way. Only the second leaves a note deliverable on the closed thread (see the header).
+export const WORKER_CLOSED_REASON = 'worker closed';
+export const WORKER_ENDED_REASON = 'worker ended';
+// The kinds of note: the other agent ended its turn without replying, or is no longer running.
+export const NOTE_KINDS = Object.freeze(['turn-ended', 'agent-gone']);
 
 const MESSAGE_STATES = ['queued', 'handed', 'delivered', 'dropped'];
-const CLOSE_REASONS = ['operator', 'permission withdrawn', 'box removed', STORAGE_REASON, WORKER_FAILED_REASON];
+const CLOSE_REASONS = ['operator', 'permission withdrawn', 'box removed', STORAGE_REASON, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON];
 const SIDES = ['starter', 'peer'];
 // The most files one message carries. agentMailFiles.js has the same number (a test pins them equal);
 // it cannot be imported here, since that module imports this one.
@@ -124,9 +147,13 @@ function validStoredFile(f) {
 
 const validFiles = (files) => Array.isArray(files) && files.length >= 1 && files.length <= FILES_PER_MESSAGE && files.every(validStoredFile);
 
+// A note is a message exactly when its kind is `note`, and then it names a known kind and says nothing itself.
+const validNote = (m) => NOTE_KINDS.includes(m.note) && m.from === 'peer' && m.body === '';
+
 function validMessage(m) {
   return isObj(m) && MSG_ID_RE.test(m.id) && typeof m.kind === 'string' && SIDES.includes(m.from)
     && typeof m.body === 'string' && isTime(m.at) && MESSAGE_STATES.includes(m.state)
+    && (m.kind === 'note' ? validNote(m) : !Object.hasOwn(m, 'note'))
     && (!Object.hasOwn(m, 'files') || validFiles(m.files));
 }
 
@@ -260,6 +287,24 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     return copy(t);
   }
 
+  const newMessageId = (t) => mintMailId('m', (id) => t.messages.some((m) => m.id === id), randomBytes);
+
+  // Puts `m` last in `t`, which then keeps its newest MAX_MESSAGES entries, and returns a copy of it.
+  // The one place a thread grows, for messages and notes alike.
+  function append(t, m) {
+    t.messages.push(m);
+    let trimmed = [];
+    if (t.messages.length > MAX_MESSAGES) {
+      const extra = t.messages.length - MAX_MESSAGES;
+      trimmed = t.messages.splice(0, extra);
+      t.dropped += extra;
+    }
+    t.activeAt = m.at;
+    schedule(t.id);
+    filesGone(liveFileIds(trimmed));
+    return copy(m);
+  }
+
   function addMessage(threadId, { from, body, files = [] } = {}) {
     const t = getLive(threadId);
     if (!t) throw new Error('addMessage: unknown thread');
@@ -269,23 +314,20 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     if (!Array.isArray(files) || files.length > FILES_PER_MESSAGE || !files.every(validFileEntry)) {
       throw new Error(`addMessage: files must be a list of at most ${FILES_PER_MESSAGE} file entries (id, name, size, type, sha256)`);
     }
-    const at = now();
-    const taken = (id) => t.messages.some((m) => m.id === id);
-    const m = { id: mintMailId('m', taken, randomBytes), kind: t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply', from, body, at, state: 'queued' };
+    const m = { id: newMessageId(t), kind: t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply', from, body, at: now(), state: 'queued' };
     if (files.length > 0) {
       m.files = files.map((f) => ({ id: f.id, name: f.name, size: f.size, type: f.type, sha256: f.sha256, fetches: [], fetchCount: 0 }));
     }
-    t.messages.push(m);
-    let trimmed = [];
-    if (t.messages.length > MAX_MESSAGES) {
-      const extra = t.messages.length - MAX_MESSAGES;
-      trimmed = t.messages.splice(0, extra);
-      t.dropped += extra;
-    }
-    t.activeAt = at;
-    schedule(t.id);
-    filesGone(liveFileIds(trimmed));
-    return copy(m);
+    return append(t, m);
+  }
+
+  // A note: a status line Tmuxifier adds for the thread's starter (see the header). `kind` is one of NOTE_KINDS.
+  function addNote(threadId, kind) {
+    const t = getLive(threadId);
+    if (!t) throw new Error('addNote: unknown thread');
+    if (t.state !== 'open') throw new Error('addNote: thread is closed');
+    if (!NOTE_KINDS.includes(kind)) throw new Error(`addNote: note must be one of ${NOTE_KINDS.join(', ')}`);
+    return append(t, { id: newMessageId(t), kind: 'note', note: kind, from: 'peer', body: '', at: now(), state: 'queued' });
   }
 
   function setMessageState(threadId, messageId, state, patch = {}) {
@@ -307,7 +349,12 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     if (t.state === 'closed') return true; // idempotent: the first reason stands
     t.state = 'closed';
     t.reason = reason;
-    for (const m of t.messages) if (m.state === 'queued' || m.state === 'handed') m.state = 'dropped';
+    // A worker that ended leaves its starter's note deliverable (see the header); everything else undelivered goes.
+    const keepNotes = reason === WORKER_ENDED_REASON;
+    for (const m of t.messages) {
+      if (keepNotes && m.kind === 'note') continue;
+      if (m.state === 'queued' || m.state === 'handed') m.state = 'dropped';
+    }
     t.activeAt = now();
     schedule(t.id);
     return true;
@@ -468,7 +515,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
   }
 
   return {
-    load, threads, thread, count, createThread, addMessage, setMessageState, closeThread, addRefusal, refusals, prune, hasRoom, whenIdle,
+    load, threads, thread, count, createThread, addMessage, addNote, setMessageState, closeThread, addRefusal, refusals, prune, hasRoom, whenIdle,
     fileRows, findFile, noteFetch, attachedBytes, makeFileRoom, reconcileFiles,
   };
 }
