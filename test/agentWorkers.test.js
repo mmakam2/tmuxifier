@@ -2,6 +2,7 @@ import { test, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createWorkerBench } from './helpers/workerBench.js';
 import { createAgentWorkerStore } from '../src/server/agentWorkerStore.js';
 import { createAgentWorkers, START_SETTLE_MS } from '../src/server/agentWorkers.js';
@@ -345,4 +346,214 @@ test('starts on different boxes do not wait for each other', async () => {
   release();
   expect(await first).toMatchObject({ ok: true, session: 'worker-api-1' });
   expect(order).toEqual(['b2', 'b1']);
+});
+
+// The origin mark and the close (design 8.2 and 8.4).
+
+const originOf = (name) => bench.tmux('show-options', '-t', `=${name}:`, '-qv', '@tmuxifier-worker').trim();
+const handMade = (name, origin) => {
+  bench.tmux('new-session', '-d', '-s', name, 'sleep 600');
+  if (origin) bench.tmux('set-option', '-t', `=${name}:`, '@tmuxifier-worker', origin);
+};
+
+async function waitUntil(fn, what) {
+  const end = Date.now() + 5000;
+  for (;;) {
+    let v;
+    try { v = fn(); } catch { v = false; }
+    if (v) return;
+    if (Date.now() > end) throw new Error(`timeout waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+// A real client on the bench's private server: control mode, stdin held open by the test.
+async function attachClient(name) {
+  const wrapper = path.join(bench.env.PATH.split(':')[0], 'tmux');
+  const child = spawn(wrapper, ['-C', 'attach', '-t', `=${name}`], { env: bench.env, stdio: ['pipe', 'ignore', 'ignore'] });
+  try {
+    await waitUntil(() => bench.tmux('display-message', '-p', '-t', `=${name}:`, '#{session_attached}').trim() === '1', `a client on ${name}`);
+  } catch (e) { child.kill('SIGKILL'); throw e; }
+  return child;
+}
+
+test('marks a started worker with its origin', async () => {
+  await saveDefault();
+  const workers = starter();
+  expect(await workers.start(BOX, { origin: 'mail' })).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(originOf('worker-api-1')).toBe('mail');
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-2' });
+  expect(originOf('worker-api-2')).toBe('operator');
+  expect(await workers.start(BOX, { origin: 'operator' })).toMatchObject({ ok: true, session: 'worker-api-3' });
+  expect(originOf('worker-api-3')).toBe('operator');
+});
+
+test('an origin outside the closed list is start-failed and nothing is executed', async () => {
+  await saveDefault();
+  for (const origin of ['lead', 'toString', null]) {
+    expect(await starter().start(BOX, { origin })).toEqual({ ok: false, code: 'start-failed' });
+  }
+  expect(calls).toHaveLength(0);
+});
+
+test('close answers gone, not-mail, attached, closed', async () => {
+  const workers = starter();
+  expect(await workers.close(BOX, 'worker-api-1')).toEqual({ ok: false, code: 'gone' });
+
+  handMade('worker-api-2', 'operator');
+  expect(await workers.close(BOX, 'worker-api-2')).toEqual({ ok: false, code: 'not-mail' });
+  expect(hasSession('worker-api-2')).toBe(true);
+
+  handMade('worker-api-9'); // no option at all, as a worker started before this version
+  expect(await workers.close(BOX, 'worker-api-9')).toEqual({ ok: false, code: 'not-mail' });
+  expect(hasSession('worker-api-9')).toBe(true);
+
+  handMade('worker-api-1', 'mail');
+  const client = await attachClient('worker-api-1');
+  try {
+    expect(await workers.close(BOX, 'worker-api-1')).toEqual({ ok: false, code: 'attached' });
+  } finally { client.kill('SIGKILL'); }
+  expect(hasSession('worker-api-1')).toBe(true);
+  await waitUntil(() => bench.tmux('display-message', '-p', '-t', '=worker-api-1:', '#{session_attached}').trim() === '0', 'the client to go');
+
+  expect(await workers.close(BOX, 'worker-api-1')).toEqual({ ok: true });
+  expect(hasSession('worker-api-1')).toBe(false);
+  expect(calls).toHaveLength(5);
+  expect(calls.every((c) => c.box === 'b1' && c.opts.timeoutMs === 12000)).toBe(true);
+});
+
+test('a worker the starter started by mail is closed by the same starter', async () => {
+  await saveDefault();
+  const workers = starter();
+  expect(await workers.start(BOX, { origin: 'mail' })).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(await workers.close(BOX, 'worker-api-1')).toEqual({ ok: true });
+  expect(hasSession('worker-api-1')).toBe(false);
+});
+
+test('closing worker-api-1 leaves worker-api-10 alone', async () => {
+  handMade('worker-api-10', 'mail');
+  const workers = starter();
+  expect(await workers.close(BOX, 'worker-api-1')).toEqual({ ok: false, code: 'gone' });
+  expect(hasSession('worker-api-10')).toBe(true);
+  handMade('worker-api-1', 'mail');
+  expect(await workers.close(BOX, 'worker-api-1')).toEqual({ ok: true });
+  expect(hasSession('worker-api-1')).toBe(false);
+  expect(hasSession('worker-api-10')).toBe(true);
+});
+
+test('close refuses while setup runs and never reaches the box', async () => {
+  handMade('worker-api-1', 'mail');
+  const seen = [];
+  const r = await starter({ setupRunning: (id) => { seen.push(id); return true; } }).close(BOX, 'worker-api-1');
+  expect(r).toEqual({ ok: false, code: 'setup-running' });
+  expect(seen).toEqual(['b1']);
+  expect(calls).toHaveLength(0);
+  expect(hasSession('worker-api-1')).toBe(true);
+});
+
+test('close refuses a name that is not a worker session, before anything else', async () => {
+  const seen = [];
+  const workers = starter({ setupRunning: (id) => { seen.push(id); return true; } });
+  for (const s of ['web', 'worker-api-1; rm -rf ~', "worker-api-1'", 'worker-api-0', '=worker-api-1', '', null, undefined, ['worker-api-1']]) {
+    expect(await workers.close(BOX, s)).toEqual({ ok: false, code: 'bad-session' });
+  }
+  expect(seen).toEqual([]);
+  expect(calls).toHaveLength(0);
+});
+
+test('a non-zero exit, an unparseable result, a failed transport or a timeout are close-failed', async () => {
+  const exec = (res) => starter({ execCommand: async () => res }).close(BOX, 'worker-api-1');
+  expect(await exec({ code: 1, stdout: '', stderr: '' })).toEqual({ ok: false, code: 'close-failed' });
+  // A `closed` line on a failed exit is still a failure; so is a timed-out run (no exit code).
+  expect(await exec({ code: 255, stdout: 'WORKER-CLOSE: closed\n', stderr: '' })).toEqual({ ok: false, code: 'close-failed' });
+  expect(await exec({ code: null, stdout: 'WORKER-CLOSE: closed\n', stderr: '' })).toEqual({ ok: false, code: 'close-failed' });
+  expect(await exec({ code: 0, stdout: 'WORKER-CLOSE: rm\n', stderr: '' })).toEqual({ ok: false, code: 'close-failed' });
+  expect(await exec({ code: 0, stdout: 'WORKER: started\n', stderr: '' })).toEqual({ ok: false, code: 'close-failed' });
+  expect(await exec(null)).toEqual({ ok: false, code: 'close-failed' });
+  expect(await starter({ execCommand: async () => { throw new Error('ssh died'); } }).close(BOX, 'worker-api-1'))
+    .toEqual({ ok: false, code: 'close-failed' });
+  expect(await starter({ setupRunning: () => { throw new Error('store'); } }).close(BOX, 'worker-api-1'))
+    .toEqual({ ok: false, code: 'close-failed' });
+  expect(await starter().close(null, 'worker-api-1')).toEqual({ ok: false, code: 'close-failed' });
+});
+
+test('a close and a start of one box run one after the other, on one chain', async () => {
+  await saveDefault();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const order = [];
+  const workers = starter({
+    execCommand: async (box, remote, opts) => {
+      const kind = remote.includes('WORKER-CLOSE:') ? 'close' : 'start';
+      order.push(`${kind}:begin`);
+      if (kind === 'start') await gate;
+      const r = await benchExec(box, remote, opts);
+      order.push(`${kind}:end`);
+      return r;
+    },
+  });
+  handMade('worker-api-7', 'mail');
+  const started = workers.start(BOX);
+  const closed = workers.close(BOX, 'worker-api-7');
+  await new Promise((r) => setTimeout(r, 100));
+  expect(order).toEqual(['start:begin']);
+  release();
+  expect(await started).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(await closed).toEqual({ ok: true });
+  expect(order).toEqual(['start:begin', 'start:end', 'close:begin', 'close:end']);
+});
+
+test('a failed close does not hold the box: the next start runs', async () => {
+  await saveDefault();
+  const workers = starter({
+    execCommand: async (box, remote, opts) => {
+      if (remote.includes('WORKER-CLOSE:')) throw new Error('ssh died');
+      return benchExec(box, remote, opts);
+    },
+  });
+  const [a, b] = await Promise.all([workers.close(BOX, 'worker-api-1'), workers.start(BOX)]);
+  expect(a).toEqual({ ok: false, code: 'close-failed' });
+  expect(b).toMatchObject({ ok: true, session: 'worker-api-1' });
+});
+
+// mailNames: a worker name an open mail thread still names is not handed out again.
+test('a name an open mail thread still names is taken: the first start is worker-api-2', async () => {
+  await saveDefault();
+  const seen = [];
+  const workers = starter({ mailNames: (id) => { seen.push(id); return ['worker-api-1']; } });
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-2' });
+  expect(seen).toEqual(['b1']);
+  expect(hasSession('worker-api-1')).toBe(false);
+  expect(calls).toHaveLength(1);
+});
+
+test('a throwing or garbage mailNames starts worker-api-1', async () => {
+  await saveDefault();
+  const answers = [
+    () => { throw new Error('hub'); },
+    () => null,
+    () => 'worker-api-1',
+    () => new Set(['worker-api-1']),
+    () => ({ 0: 'worker-api-1', length: 1 }),
+    () => Promise.resolve(['worker-api-1']),
+    'worker-api-1', // not a function at all
+  ];
+  for (const mailNames of answers) {
+    expect(await starter({ mailNames }).start(BOX)).toMatchObject({ ok: true, session: 'worker-api-1' });
+    bench.tmux('kill-session', '-t', '=worker-api-1');
+  }
+});
+
+test('mailNames entries are only lookups: one that is not a worker session name is ignored', async () => {
+  await saveDefault();
+  const workers = starter({ mailNames: () => [['worker-api-1'], 'worker-api-1 ', 'web', 7, null, 'worker-api-2'] });
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-3' });
+});
+
+test('a mail-held name does not count toward max', async () => {
+  await saveDefault({ max: 1 });
+  const workers = starter({ mailNames: () => ['worker-api-1', 'worker-api-2', 'worker-web-1'] });
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-3' });
+  expect(await workers.start(BOX)).toEqual({ ok: false, code: 'worker-cap' });
 });

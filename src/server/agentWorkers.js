@@ -1,5 +1,7 @@
 // Agent workers: the remote script that starts an interactive agent on a box in its own
-// detached tmux session, and the parser for its one result line (design section 5.2).
+// detached tmux session, the one script that closes such a session, and the parsers for their
+// result lines (design section 5.2; the origin mark and the close, sections 8.2 and 8.4 of
+// docs/superpowers/specs/2026-12-05-worker-status-notes-and-idle-close-design.md).
 //
 // The script runs over ssh under the box's LOGIN shell (sh, bash or zsh, bare PATH) and ends
 // every run with one `WORKER: <code>` line and exit 0, in this order:
@@ -9,10 +11,42 @@
 //   the agent is installed (on PATH or ~/.local/bin)      else  WORKER: no-agent-binary
 //   only with `trust: true`, the folder-trust write       then  WORKER-TRUST: <code>
 //   no session named exactly '=<session>'                 else  WORKER: exists
-//   new-session ... (the launch line below)               then  WORKER: started
+//   new-session ... (the launch line below)
+//   set-option ... @tmuxifier-worker <origin> || true     then  WORKER: started
 //
 // `set -eu`: a tmux failure on the launch exits non-zero with no `WORKER:` line, so the caller
 // never reads a failed launch as `started`.
+//
+// The origin mark (design 8.2): right after new-session the script sets the session's user
+// option `@tmuxifier-worker` to `mail` (a message started it) or `operator` (the browser's
+// Start), a word looked up in the closed WORKER_ORIGINS table immediately before it is quoted.
+// A failed mark never fails the start: such a worker, like one started before this version
+// (no option at all), is simply never closed automatically.
+//
+// Exact targets on tmux 3.6 (measured on the private bench server, test/helpers/workerBench.js):
+// has-session and kill-session take a target-session, so `-t '=<session>'` is exact. set-option,
+// show-options and display-message take a target-pane, where `=<session>` alone is not read as
+// the session: set-option refuses it ("no such session"), and show-options -q and
+// display-message print nothing for it and exit 0. `-t '=<session>:'` (the session's current
+// window) is the exact form for those three, the same form localShellActions.js uses. A bare
+// name is never a target: it prefix-matches (`worker-api-1` would hit `worker-api-10`).
+//
+// The close script (design 8.4) ends every run with one `WORKER-CLOSE: <code>` line and exit 0,
+// in this order:
+//
+//   tmux resolved (as above)                                        else  WORKER-CLOSE: no-tmux
+//   has-session -t '=<session>'                                     else  WORKER-CLOSE: gone
+//   show-options -t '=<session>:' -qv @tmuxifier-worker is `mail`   else  WORKER-CLOSE: not-mail
+//   display-message -p -t '=<session>:' '#{session_attached}' is 0  else  WORKER-CLOSE: attached
+//   kill-session -t '=<session>'                                    then  WORKER-CLOSE: closed
+//
+// It fails closed: an option it cannot read (an error, an empty value, a session option tmux
+// does not have) is `not-mail`, and an attached count it cannot read is `attached`, so nothing
+// is killed that is not provably a mail worker with nobody looking at it. show-options without
+// -A reads the session's own value only, never one inherited from a global `set -g`. Only the
+// kill can end the script early: under `set -e` a failed kill exits non-zero with no line. The
+// session name is re-checked with isWorkerSession (SESSION_NAME_RE and the worker shape)
+// immediately before it is quoted, whatever the caller checked.
 //
 // The launch line (spike of 2026-11-19, design section 4; Claude Code 2.1.328, tmux 3.6):
 //
@@ -64,11 +98,17 @@
 
 import { SESSION_NAME_RE, shSingleQuote } from './sshCommand.js';
 import {
-  WORKER_AGENTS, WORKER_MODES, isWorkerDir, runningWorkers, workerSessionName,
+  WORKER_AGENTS, WORKER_MODES, WORKER_ORIGINS, isWorkerDir, isWorkerSession, runningWorkers, workerSessionName,
 } from './agentWorkerRules.js';
 
 export const WORKER_CODES = Object.freeze(['started', 'exists', 'no-tmux', 'no-dir', 'no-agent-binary']);
 export const WORKER_TRUST_CODES = Object.freeze(['written', 'already', 'failed', 'no-json-tool']);
+export const CLOSE_CODES = Object.freeze(['no-tmux', 'gone', 'not-mail', 'attached', 'closed']);
+
+// The session's user option that records its origin (a constant: it reaches the scripts
+// unquoted), and the one origin the close script accepts, looked up in the closed table.
+const ORIGIN_OPTION = '@tmuxifier-worker';
+const MAIL_ORIGIN = WORKER_ORIGINS[WORKER_ORIGINS.indexOf('mail')];
 
 // The launch word is a table constant, re-checked anyway: it reaches the script unquoted
 // inside `command -v`, the ~/.local/bin test and the launch line.
@@ -76,6 +116,7 @@ const LAUNCH_WORD_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 const RESULT_LINE_RE = /^WORKER: ([a-z-]+)$/;
 const TRUST_LINE_RE = /^WORKER-TRUST: ([a-z-]+)$/;
+const CLOSE_LINE_RE = /^WORKER-CLOSE: ([a-z-]+)$/;
 
 // The trust programs. Each takes a mode (`check` or `set`), the directory and a file path as
 // arguments. `check` exits 0 only when the file is one JSON object whose
@@ -169,15 +210,19 @@ function trustBlock(qdir) {
   ];
 }
 
-export function buildWorkerStartRemote({ session, dir, agent = 'claude', trust = false } = {}) {
+export function buildWorkerStartRemote({ session, dir, agent = 'claude', trust = false, origin = 'operator' } = {}) {
   if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) throw new Error('bad worker session name');
   if (!isWorkerDir(dir)) throw new Error('bad worker directory');
   if (typeof agent !== 'string' || !Object.hasOwn(WORKER_AGENTS, agent)) throw new Error('unknown worker agent');
   const word = WORKER_AGENTS[agent].launch;
   if (typeof word !== 'string' || !LAUNCH_WORD_RE.test(word)) throw new Error('bad worker launch word');
+  // The origin word written is the table's own entry, never the caller's value.
+  const at = typeof origin === 'string' ? WORKER_ORIGINS.indexOf(origin) : -1;
+  if (at < 0) throw new Error('unknown worker origin');
 
   const sess = shSingleQuote(session);
   const exact = shSingleQuote(`=${session}`);
+  const exactPane = shSingleQuote(`=${session}:`);
   const qdir = shSingleQuote(dir);
   const launch = shSingleQuote(`exec "$SHELL" -ic 'exec ${word}'`);
   return [
@@ -196,7 +241,34 @@ export function buildWorkerStartRemote({ session, dir, agent = 'claude', trust =
     // Exact target: a bare name prefix-matches (`worker-api-1` would hit `worker-api-10`).
     `if "$TMUX_BIN" has-session -t ${exact} 2>/dev/null; then echo 'WORKER: exists'; exit 0; fi`,
     `"$TMUX_BIN" new-session -d -s ${sess} -c ${qdir} ${launch}`,
+    // The origin mark (see the header): a failure never fails the start.
+    `"$TMUX_BIN" set-option -t ${exactPane} ${ORIGIN_OPTION} ${shSingleQuote(WORKER_ORIGINS[at])} 2>/dev/null || true`,
     "echo 'WORKER: started'",
+  ].join('\n');
+}
+
+// The close script (see the header). Every check sits in a condition and every read falls back
+// to an empty value, so `set -e` can end the script only at the kill itself: a kill that fails
+// exits non-zero with no `WORKER-CLOSE:` line, and the caller never reads it as `closed`.
+export function buildWorkerCloseRemote(session) {
+  // Re-checked here, immediately before the name is quoted, whatever the caller checked.
+  if (!isWorkerSession(session)) throw new Error('bad worker session name');
+  const exact = shSingleQuote(`=${session}`);
+  const exactPane = shSingleQuote(`=${session}:`);
+  return [
+    'set -eu',
+    'TMUX_BIN="$(command -v tmux || true)"',
+    'if [ -z "$TMUX_BIN" ]; then',
+    '  for p in /usr/bin/tmux /usr/local/bin/tmux /bin/tmux; do if [ -x "$p" ]; then TMUX_BIN="$p"; break; fi; done',
+    'fi',
+    "if [ -z \"$TMUX_BIN\" ]; then echo 'WORKER-CLOSE: no-tmux'; exit 0; fi",
+    `if ! "$TMUX_BIN" has-session -t ${exact} 2>/dev/null; then echo 'WORKER-CLOSE: gone'; exit 0; fi`,
+    `ORIGIN="$("$TMUX_BIN" show-options -t ${exactPane} -qv ${ORIGIN_OPTION} 2>/dev/null || true)"`,
+    `if [ "$ORIGIN" != ${shSingleQuote(MAIL_ORIGIN)} ]; then echo 'WORKER-CLOSE: not-mail'; exit 0; fi`,
+    `ATTACHED="$("$TMUX_BIN" display-message -p -t ${exactPane} '#{session_attached}' 2>/dev/null || true)"`,
+    "if [ \"$ATTACHED\" != '0' ]; then echo 'WORKER-CLOSE: attached'; exit 0; fi",
+    `"$TMUX_BIN" kill-session -t ${exact}`,
+    "echo 'WORKER-CLOSE: closed'",
   ].join('\n');
 }
 
@@ -222,11 +294,21 @@ export function parseWorkerTrust(stdout) {
   return lastCode(stdout, TRUST_LINE_RE, WORKER_TRUST_CODES);
 }
 
-// The starter (design section 5.2): the one `start` the mail hub and the operator's route call.
+// The same rule for the close script's line: one of CLOSE_CODES, or null.
+export function parseWorkerCloseResult(stdout) {
+  return lastCode(stdout, CLOSE_LINE_RE, CLOSE_CODES);
+}
+
+// The starter (design section 5.2): the one `start` the mail hub and the operator's route call,
+// and the one `close` (design 8.4).
 //
-//   start(box, { project, mode = 'interactive' })
+//   start(box, { project, mode = 'interactive', origin = 'operator' })
 //     -> { ok: true, session, project, trust }   trust: parseWorkerTrust's code, or null
 //      | { ok: false, code }                     one of START_CODES
+//
+// `origin` is the word the start script marks the session with (WORKER_ORIGINS): the hub passes
+// `mail`, the operator's route leaves the default. One outside the table makes the script
+// builder throw before anything runs, which `start` answers as `start-failed`.
 //
 // Checks, in this order, before anything reaches the box: `mode` in WORKER_MODES (bad-mode);
 // the box's setup job not running (setup-running: rc files before sessions); a listing for the
@@ -243,7 +325,24 @@ export function parseWorkerTrust(stdout) {
 // on the way is `start-failed`: `start` never throws.
 //
 // Calls for one box run one after another on a per-box chain, so two sends arriving together
-// never race for one name.
+// never race for one name, and a close never interleaves with a start of the same box.
+//
+// Names a mail thread still holds (`mailNames(boxId)`, injected: the worker session names an
+// OPEN mail thread on the box still names). A worker's name `worker-<p>-<n>` is handed out
+// again once its session is gone, and mail is addressed to a session by name: until the mail
+// hub has closed the old thread, a new session under that name would inherit the old thread's
+// mail. So those names count as taken when the next name is chosen, exactly like a listed or
+// held name, but not as running (they are not sessions, so they never use up `max`). Each is
+// used only if it passes isWorkerSession, and only as a lookup key, never in a script; an answer
+// that is not an array, or a throw, is no names and never fails a start.
+//
+//   close(box, session) -> { ok: true } | { ok: false, code }
+//
+// code: `bad-session` (the name fails isWorkerSession; nothing runs), `setup-running` (the box's
+// setup job runs; nothing reaches the box), a CLOSE_CODES entry other than `closed`, or
+// `close-failed` (a non-zero exit, a timeout, no allowlisted result line, any throw on the way).
+// On the same per-box chain as `start`; never throws. The starter's own memory of its starts is
+// left as it is: a closed name it still remembers only stays taken a little longer.
 //
 // The listing lags a start: it is the poller's last applied read, which may have been taken
 // before the session existed. So the starter remembers what it started, START_MEMORY_MS per
@@ -280,16 +379,30 @@ export const START_CODES = Object.freeze([
 export const START_TIMEOUT_MS = 12000;
 export const START_MEMORY_MS = 60000;
 export const START_SETTLE_MS = 15000;
+// One run of the close script over ssh, the same budget as one start run.
+export const CLOSE_TIMEOUT_MS = 12000;
 // Reads applied since a start after which the listing is the authority on it (see above).
 const LISTING_READS = 2;
 
 export function createAgentWorkers({
-  execCommand, workerStore, setupRunning, sessionsOf, panesOf = null, listingSeq = null, now = () => Date.now(),
+  execCommand, workerStore, setupRunning, sessionsOf, panesOf = null, listingSeq = null, mailNames = () => [],
+  now = () => Date.now(),
 }) {
   const chains = new Map(); // box id -> tail of that box's chain
   const started = new Map(); // box id -> Map(session name -> { at, seq }) of this starter's starts
 
   const fail = (code) => ({ ok: false, code });
+
+  // The worker names an open mail thread on the box still names (see the header): taken, not
+  // running. Only strict worker names are kept, and only as lookup keys. Anything that is not an
+  // array, or a throw, is no names: it never fails a start.
+  function mailHeldNames(boxId) {
+    if (typeof mailNames !== 'function') return [];
+    try {
+      const names = mailNames(boxId);
+      return Array.isArray(names) ? names.filter(isWorkerSession) : [];
+    } catch { return []; }
+  }
 
   // The box's listing clock, or null without one (or with an answer that is not a count).
   function clockOf(boxId) {
@@ -324,14 +437,14 @@ export function createAgentWorkers({
     started.get(boxId).set(session, { at: now(), seq: clockOf(boxId) });
   }
 
-  async function runScript(box, session, project) {
-    const remote = buildWorkerStartRemote({ session, dir: project.dir, agent: 'claude', trust: project.trust });
+  async function runScript(box, session, project, origin) {
+    const remote = buildWorkerStartRemote({ session, dir: project.dir, agent: 'claude', trust: project.trust, origin });
     const res = await execCommand(box, remote, { timeoutMs: START_TIMEOUT_MS });
     if (!res || res.code !== 0) return { code: null, stdout: '' };
     return { code: parseWorkerResult(res.stdout), stdout: res.stdout };
   }
 
-  async function startNow(box, { project, mode = 'interactive' } = {}) {
+  async function startNow(box, { project, mode = 'interactive', origin = 'operator' } = {}) {
     if (!WORKER_MODES.includes(mode)) return fail('bad-mode');
     if (setupRunning(box.id)) return fail('setup-running');
     // The clock dates this listing: read in the same synchronous step, before any await.
@@ -351,10 +464,11 @@ export function createAgentWorkers({
     const running = runningWorkers(rows.filter((p) => !(p && held.has(p.session)))) + held.size;
     if (running >= record.max) return fail('worker-cap');
 
-    const taken = [...listed.map((s) => s.name), ...held];
+    // Names a mail thread still holds are taken here, and only here: they are not in `running`.
+    const taken = [...listed.map((s) => s.name), ...held, ...mailHeldNames(box.id)];
     for (let attempt = 0; attempt < 2; attempt++) {
       const session = workerSessionName(proj.name, taken);
-      const { code, stdout } = await runScript(box, session, proj);
+      const { code, stdout } = await runScript(box, session, proj, origin);
       if (code === 'started') {
         remember(box.id, session);
         return { ok: true, session, project: proj.name, trust: parseWorkerTrust(stdout) };
@@ -365,14 +479,32 @@ export function createAgentWorkers({
     return fail('start-failed');
   }
 
-  function start(box, opts) {
+  async function closeNow(box, session) {
+    if (!isWorkerSession(session)) return fail('bad-session');
+    if (setupRunning(box.id)) return fail('setup-running');
+    const res = await execCommand(box, buildWorkerCloseRemote(session), { timeoutMs: CLOSE_TIMEOUT_MS });
+    const code = res && res.code === 0 ? parseWorkerCloseResult(res.stdout) : null;
+    if (code === null) return fail('close-failed');
+    return code === 'closed' ? { ok: true } : fail(code);
+  }
+
+  // Runs `job` after every earlier call for the box, on the one chain starts and closes share.
+  function onChain(box, job, failCode) {
     const key = box?.id;
     const prev = chains.get(key) ?? Promise.resolve();
-    const run = prev.then(() => startNow(box, opts)).catch(() => fail('start-failed'));
+    const run = prev.then(job).catch(() => fail(failCode));
     chains.set(key, run);
     run.then(() => { if (chains.get(key) === run) chains.delete(key); });
     return run;
   }
 
-  return { start };
+  function start(box, opts) {
+    return onChain(box, () => startNow(box, opts), 'start-failed');
+  }
+
+  function close(box, session) {
+    return onChain(box, () => closeNow(box, session), 'close-failed');
+  }
+
+  return { start, close };
 }

@@ -75,4 +75,14 @@ test('starts a worker on a real box over ssh, found through the rc line, with it
     await new Promise((res) => setTimeout(res, 100));
   }
   expect(log).toBe(`token=set cwd=${dir} tty=yes`);
+
+  // The close over the same ssh path (design 8.4): the operator's worker is refused, a mail
+  // worker is killed by its exact name.
+  expect(await workers.close(box, 'worker-api-1')).toEqual({ ok: false, code: 'not-mail' });
+  expect(await workers.start(box, { origin: 'mail' })).toMatchObject({ ok: true, session: 'worker-api-2' });
+  expect(await workers.close(box, 'worker-api-2')).toEqual({ ok: true });
+  const gone = await boxActions.execCommand(box, "tmux has-session -t '=worker-api-2'", { timeoutMs: 12000 });
+  expect(gone.code).not.toBe(0);
+  const kept = await boxActions.execCommand(box, "tmux has-session -t '=worker-api-1'", { timeoutMs: 12000 });
+  expect(kept.code).toBe(0);
 }, 30000);

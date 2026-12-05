@@ -1,9 +1,11 @@
 import { test, expect, afterEach } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createWorkerBench } from './helpers/workerBench.js';
 import {
-  WORKER_CODES, buildWorkerStartRemote, parseWorkerResult,
+  WORKER_CODES, CLOSE_CODES, CLOSE_TIMEOUT_MS,
+  buildWorkerStartRemote, buildWorkerCloseRemote, parseWorkerResult, parseWorkerCloseResult,
 } from '../src/server/agentWorkers.js';
 
 // The worker start script against a REAL tmux server, under every pairing of the shell the
@@ -48,6 +50,34 @@ const sessionsOf = (b) => {
   return out.split('\n').filter(Boolean);
 };
 
+// The session's `@tmuxifier-worker`, read on the bench's private server ('' when unset).
+const originOf = (b, session) => b.tmux('show-options', '-t', `=${session}:`, '-qv', '@tmuxifier-worker').trim();
+
+// A real client attached to `session` on the bench's private server: a control-mode client
+// whose stdin the test keeps open. Resolves once tmux counts it; the caller kills it.
+async function attachClient(b, session) {
+  const wrapper = path.join(b.env.PATH.split(':')[0], 'tmux');
+  const child = spawn(wrapper, ['-C', 'attach', '-t', `=${session}`], { env: b.env, stdio: ['pipe', 'ignore', 'ignore'] });
+  try {
+    await waitFor(() => b.tmux('display-message', '-p', '-t', `=${session}:`, '#{session_attached}').trim() === '1',
+      { what: `a client attached to ${session}` });
+  } catch (e) { child.kill('SIGKILL'); throw e; }
+  return child;
+}
+
+// A `tmux` first on PATH that fails `verb` and passes every other call to the bench's wrapper.
+function tmuxFailing(b, verb) {
+  const dir = path.join(b.home, `tmux-fails-${verb}`);
+  mkdirSync(dir);
+  const wrapper = path.join(b.env.PATH.split(':')[0], 'tmux');
+  writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh\nif [ "$1" = '${verb}' ]; then exit 1; fi\nexec '${wrapper}' "$@"\n`);
+  chmodSync(path.join(dir, 'tmux'), 0o755);
+  return `PATH=${dir}:$PATH; export PATH\n`;
+}
+
+const benchSession = (b, name) => b.tmux('new-session', '-d', '-s', name, 'sleep 600');
+const markSession = (b, name, origin) => b.tmux('set-option', '-t', `=${name}:`, '@tmuxifier-worker', origin);
+
 async function waitFor(fn, { ms = 5000, what = 'condition' } = {}) {
   const end = Date.now() + ms;
   for (;;) {
@@ -72,6 +102,8 @@ for (const scriptShell of SCRIPT_SHELLS) {
       const expected = `token=set cwd=${dir} tty=yes`;
       await waitFor(() => b.standInLog(SESSION) === expected, { what: `stand-in log ${expected}` });
       expect(sessionsOf(b)).toEqual([SESSION]);
+      // No origin given: the session is marked as the operator's.
+      expect(originOf(b, SESSION)).toBe('operator');
 
       const second = b.run(scriptShell, remote);
       expect(second).toEqual({ code: 0, stdout: 'WORKER: exists\n' });
@@ -153,8 +185,165 @@ test('the built script names the session only as an exact, quoted target', () =>
   const remote = buildWorkerStartRemote({ session: SESSION, dir: '/opt/billing-api' });
   expect(remote).toContain(`has-session -t '=${SESSION}'`);
   expect(remote).not.toMatch(/-t worker-api-1/);
-  const rest = remote.replaceAll(`'=${SESSION}'`, '').replaceAll(`'${SESSION}'`, '');
+  const rest = remote.replaceAll(`'=${SESSION}'`, '').replaceAll(`'=${SESSION}:'`, '').replaceAll(`'${SESSION}'`, '');
   expect(rest).not.toContain(SESSION);
+});
+
+// The origin mark (design 8.2). tmux 3.6's set-option takes a target-pane, where a bare
+// `=name` is refused ("no such session"), so the exact form is `=name:`.
+test('the start script marks the session with its origin, exact target, after new-session and never failing the start', () => {
+  for (const origin of ['mail', 'operator']) {
+    const remote = buildWorkerStartRemote({ session: SESSION, dir: '/opt/billing-api', origin });
+    const line = `"$TMUX_BIN" set-option -t '=${SESSION}:' @tmuxifier-worker '${origin}' 2>/dev/null || true`;
+    const lines = remote.split('\n');
+    const at = lines.indexOf(line);
+    expect(at).toBeGreaterThan(-1);
+    expect(lines[at - 1]).toMatch(/^"\$TMUX_BIN" new-session /);
+    expect(lines[at + 1]).toBe("echo 'WORKER: started'");
+  }
+  expect(buildWorkerStartRemote({ session: SESSION, dir: '/opt/billing-api' }))
+    .toContain(`set-option -t '=${SESSION}:' @tmuxifier-worker 'operator'`);
+});
+
+test('the start script refuses an origin outside WORKER_ORIGINS', () => {
+  const ok = { session: SESSION, dir: '/opt/billing-api' };
+  for (const origin of ['lead', 'toString', 'Mail', "mail' x", '', null, ['mail'], 1]) {
+    expect(() => buildWorkerStartRemote({ ...ok, origin })).toThrow(Error);
+  }
+});
+
+for (const scriptShell of SCRIPT_SHELLS) {
+  test(`start script under ${scriptShell}: origin mail is readable on the session`, () => {
+    const b = bench('bash');
+    const r = b.run(scriptShell, buildWorkerStartRemote({ session: SESSION, dir: projectDir(b), origin: 'mail' }));
+    expect(r).toEqual({ code: 0, stdout: 'WORKER: started\n' });
+    expect(originOf(b, SESSION)).toBe('mail');
+  });
+}
+
+test('a failed origin mark does not fail the start', () => {
+  const b = bench('bash');
+  const r = b.run('sh', tmuxFailing(b, 'set-option') + buildWorkerStartRemote({ session: SESSION, dir: projectDir(b), origin: 'mail' }));
+  expect(r).toEqual({ code: 0, stdout: 'WORKER: started\n' });
+  expect(sessionsOf(b)).toEqual([SESSION]);
+  expect(originOf(b, SESSION)).toBe('');
+});
+
+// The close script (design 8.4).
+test('the close script names the session only as an exact, quoted target', () => {
+  const remote = buildWorkerCloseRemote(SESSION);
+  expect(remote).toContain(`has-session -t '=${SESSION}'`);
+  expect(remote).toContain(`show-options -t '=${SESSION}:' -qv @tmuxifier-worker`);
+  expect(remote).toContain(`display-message -p -t '=${SESSION}:' '#{session_attached}'`);
+  expect(remote).toContain(`kill-session -t '=${SESSION}'`);
+  expect(remote).toContain("echo 'WORKER-CLOSE: no-tmux'");
+  const rest = remote.replaceAll(`'=${SESSION}'`, '').replaceAll(`'=${SESSION}:'`, '');
+  expect(rest).not.toContain(SESSION);
+  // The checks in the design's order.
+  const order = ['WORKER-CLOSE: no-tmux', 'has-session', 'WORKER-CLOSE: gone', 'show-options', 'WORKER-CLOSE: not-mail',
+    'display-message', 'WORKER-CLOSE: attached', 'kill-session', 'WORKER-CLOSE: closed'].map((s) => remote.indexOf(s));
+  expect(order.every((i, k) => i > -1 && (k === 0 || i > order[k - 1]))).toBe(true);
+});
+
+test('buildWorkerCloseRemote refuses anything that is not a worker session name', () => {
+  expect(() => buildWorkerCloseRemote('worker-api-1')).not.toThrow();
+  for (const s of ['web', 'worker-api-1; rm -rf ~', "worker-api-1'", 'worker-api-0', 'worker-api-01', 'worker-x',
+    '=worker-api-1', 'worker-api-1:', `worker-${'a'.repeat(60)}-1`, '', null, undefined, ['worker-api-1'], 7]) {
+    expect(() => buildWorkerCloseRemote(s)).toThrow(Error);
+  }
+});
+
+test('CLOSE_CODES is the closed, frozen list and CLOSE_TIMEOUT_MS is 12 s', () => {
+  expect(CLOSE_CODES).toEqual(['no-tmux', 'gone', 'not-mail', 'attached', 'closed']);
+  expect(Object.isFrozen(CLOSE_CODES)).toBe(true);
+  expect(CLOSE_TIMEOUT_MS).toBe(12000);
+});
+
+test('parseWorkerCloseResult reads only the last exact WORKER-CLOSE line with a known code', () => {
+  expect(parseWorkerCloseResult('WORKER-CLOSE: closed\n')).toBe('closed');
+  expect(parseWorkerCloseResult('noise\nWORKER-CLOSE: gone\nWORKER-CLOSE: attached\n')).toBe('attached');
+  expect(parseWorkerCloseResult('WORKER-CLOSE: closed\nWORKER-CLOSE: rm\n')).toBe('closed');
+  expect(parseWorkerCloseResult('WORKER-CLOSE: rm')).toBeNull();
+  expect(parseWorkerCloseResult('WORKER-CLOSE: closed extra')).toBeNull();
+  expect(parseWorkerCloseResult(' WORKER-CLOSE: closed')).toBeNull();
+  expect(parseWorkerCloseResult('WORKER-CLOSE: closed\r\n')).toBeNull();
+  expect(parseWorkerCloseResult('WORKER: started\n')).toBeNull();
+  expect(parseWorkerCloseResult('WORKER-CLOSE: toString')).toBeNull();
+  expect(parseWorkerCloseResult('')).toBeNull();
+  expect(parseWorkerCloseResult(undefined)).toBeNull();
+  expect(parseWorkerCloseResult(null)).toBeNull();
+});
+
+for (const scriptShell of SCRIPT_SHELLS) {
+  test(`close script under ${scriptShell}: gone, not-mail, attached, closed`, async () => {
+    const b = bench('bash');
+    const close = (s) => b.run(scriptShell, buildWorkerCloseRemote(s));
+    expect(close('worker-api-1')).toEqual({ code: 0, stdout: 'WORKER-CLOSE: gone\n' });
+
+    benchSession(b, 'worker-api-9'); // made by hand: no option at all
+    expect(close('worker-api-9')).toEqual({ code: 0, stdout: 'WORKER-CLOSE: not-mail\n' });
+    benchSession(b, 'worker-api-2');
+    markSession(b, 'worker-api-2', 'operator');
+    expect(close('worker-api-2')).toEqual({ code: 0, stdout: 'WORKER-CLOSE: not-mail\n' });
+
+    benchSession(b, 'worker-api-1');
+    markSession(b, 'worker-api-1', 'mail');
+    const client = await attachClient(b, 'worker-api-1');
+    try {
+      expect(close('worker-api-1')).toEqual({ code: 0, stdout: 'WORKER-CLOSE: attached\n' });
+    } finally { client.kill('SIGKILL'); }
+    expect(sessionsOf(b)).toContain('worker-api-1');
+    await waitFor(() => b.tmux('display-message', '-p', '-t', '=worker-api-1:', '#{session_attached}').trim() === '0',
+      { what: 'the client to detach' });
+
+    expect(close('worker-api-1')).toEqual({ code: 0, stdout: 'WORKER-CLOSE: closed\n' });
+    expect(sessionsOf(b).sort()).toEqual(['worker-api-2', 'worker-api-9']);
+  });
+}
+
+test('closing worker-api-1 leaves worker-api-10 alone, whether or not worker-api-1 exists', () => {
+  const b = bench('bash');
+  benchSession(b, 'worker-api-10');
+  markSession(b, 'worker-api-10', 'mail');
+  // A bare target would prefix-match worker-api-10 here.
+  expect(b.run('sh', buildWorkerCloseRemote('worker-api-1'))).toEqual({ code: 0, stdout: 'WORKER-CLOSE: gone\n' });
+  benchSession(b, 'worker-api-1');
+  markSession(b, 'worker-api-1', 'mail');
+  expect(b.run('sh', buildWorkerCloseRemote('worker-api-1'))).toEqual({ code: 0, stdout: 'WORKER-CLOSE: closed\n' });
+  expect(sessionsOf(b)).toEqual(['worker-api-10']);
+  expect(originOf(b, 'worker-api-10')).toBe('mail');
+});
+
+test('an option the box cannot read is not-mail, and the session is kept', () => {
+  const b = bench('bash');
+  benchSession(b, 'worker-api-1');
+  markSession(b, 'worker-api-1', 'mail');
+  const r = b.run('sh', tmuxFailing(b, 'show-options') + buildWorkerCloseRemote('worker-api-1'));
+  expect(r).toEqual({ code: 0, stdout: 'WORKER-CLOSE: not-mail\n' });
+  expect(sessionsOf(b)).toEqual(['worker-api-1']);
+});
+
+test('an attached count the box cannot read is attached, and the session is kept', () => {
+  const b = bench('bash');
+  benchSession(b, 'worker-api-1');
+  markSession(b, 'worker-api-1', 'mail');
+  const r = b.run('sh', tmuxFailing(b, 'display-message') + buildWorkerCloseRemote('worker-api-1'));
+  expect(r).toEqual({ code: 0, stdout: 'WORKER-CLOSE: attached\n' });
+  expect(sessionsOf(b)).toEqual(['worker-api-1']);
+});
+
+test('a failed kill exits non-zero with no WORKER-CLOSE line', () => {
+  const b = bench('bash');
+  benchSession(b, 'worker-api-1');
+  markSession(b, 'worker-api-1', 'mail');
+  const failingKill = tmuxFailing(b, 'kill-session');
+  for (const shell of SCRIPT_SHELLS) {
+    const r = b.run(shell, failingKill + buildWorkerCloseRemote('worker-api-1'));
+    expect(r.code).not.toBe(0);
+    expect(r.stdout).toBe('');
+    expect(parseWorkerCloseResult(r.stdout)).toBeNull();
+  }
+  expect(sessionsOf(b)).toEqual(['worker-api-1']);
 });
 
 test('the built script carries the launch line verbatim and a no-tmux branch', () => {
