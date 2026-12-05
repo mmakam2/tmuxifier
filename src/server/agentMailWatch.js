@@ -1,0 +1,152 @@
+import { agentKindOf } from './agentKind.js';
+
+// The rules by which the agent-mail hub judges that the receiver of a message "ended its turn
+// without replying" or "is no longer running an agent" (worker status notes spec, 7.2). Pure: no
+// I/O, no clock of its own (every `now` is passed in), nothing imported from the hub, which
+// imports this module. The hub owns the state (what it holds, when it looks, what it writes into
+// a thread); this module only answers questions about a thread, a box's markers and a count.
+//
+//   watchedMessage(thread, now)      the one message of an open thread the hub watches: the newest
+//                                    the lead (the thread's starter) sent, while the other agent
+//                                    has not posted after it and it is under NOTE_WATCH_MS old. A
+//                                    note is Tmuxifier's own entry, never the other agent's word,
+//                                    so it does not end the watch.
+//   noteAllowed(thread, note)        once per silence: false while a note of that kind that is not
+//                                    dropped stands after the other agent's last post (a note not
+//                                    yet delivered is dropped when that agent posts, a delivered
+//                                    one is simply older than the post). Derived from the thread
+//                                    alone, so a restart cannot repeat a note.
+//   judgedAs(thread, m)              the kind of the newest live note after `m` that the other
+//                                    agent has not answered, else null: what the status line says
+//                                    about a message that was already judged.
+//   receiverState({ marks, panes, session, pane })
+//                                    one word for the receiving session, from the box's pane marks
+//                                    and pane rows (below).
+//   waitingOnOther(threads, me, now) whether `me` (`{ boxId, session }`) is itself the lead of an
+//                                    open thread still waiting on its other agent: a middle agent
+//                                    that handed part of the work on and ended its turn, as the
+//                                    skill tells it to, will answer when its own report arrives,
+//                                    so it is not judged to have gone quiet.
+//   createHeld()                     the "held" count (below).
+//
+// receiverState reads agent state per PANE the way the hub does (agentMailHub.js header): `marks`
+// is `{ '%N': { session, state, cause, ts } }` with own keys only, `{}` for a reachable box with
+// no marker, null when the box is unreachable; a pane mark "names" a session when its `session`
+// is that one. A session with several agent panes sums up as blocked, then working, then ready,
+// so it counts as ended only when none of them is busy, but a message handed to one pane (`pane`)
+// is judged by that pane while its mark still names the session (an idle pane takes mail while a
+// sibling works, and a closed pane falls back to the summary).
+//   unknown    the box's markers are not known, or no mark names the session and the pane listing
+//              (`panes`: the box's `{ session, pane, cmd, ... }` rows, or null) is not known; and
+//              a mark that names the session with a state this module does not know
+//   absent     no mark names the session and no pane of it runs an agent (`agentKindOf`): gone
+//   unmarked   no mark names it, but a pane of it runs an agent: a Claude Code at a start-up
+//              prompt or between two launches is not gone, only not marked yet
+//   working / blocked / ready   as above
+//
+// "Held". Both judgements need a state to have held for a stated time and across a newer read of
+// the box: `check(key, on, ms, now, seq)` says true only when `on` has been true since the first
+// look that saw it, `ms` have passed, and `seq` (the status poller's `listingSeq(boxId)`, which
+// rises with every applied read of the box) is higher than at that first look. Time alone is not
+// enough because the hub's `boxChanged` is called more often than once per applied read (after
+// every sweep, also for a box whose read was declined, and as little as a second after a marker
+// change), so counting looks would judge too early: sixty looks can be sixty views of one read.
+// When either `seq` is null the box has no listing clock, and time alone judges. Anything but
+// `on === true` forgets the key and answers false, so a state that stops being true starts the
+// count over. The first look that is on only records and answers false.
+
+export const NOTE_ENDED_MS = 60_000;
+export const NOTE_GONE_MS = 120_000;
+export const NOTE_WATCH_MS = 86_400_000;
+
+// How a session's panes sum up to its one state: the lowest rank wins (the hub's own rule).
+const STATE_RANK = Object.assign(Object.create(null), { blocked: 0, working: 1, ready: 2 });
+
+const messagesOf = (thread) => (Array.isArray(thread?.messages) ? thread.messages : []);
+// A word of the other agent: anything it posted but Tmuxifier's own notes.
+const isAgentReply = (m) => m.from === 'peer' && m.kind !== 'note';
+
+export function watchedMessage(thread, now) {
+  if (thread?.state !== 'open') return null;
+  const messages = messagesOf(thread);
+  // From the end: whatever is seen before the newest starter message comes after it.
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (isAgentReply(m)) return null;
+    if (m.from === 'starter') return now - m.at < NOTE_WATCH_MS ? m : null;
+  }
+  return null;
+}
+
+export function noteAllowed(thread, note) {
+  const messages = messagesOf(thread);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (isAgentReply(m)) return true;
+    if (m.kind === 'note' && m.note === note && m.state !== 'dropped') return false;
+  }
+  return true;
+}
+
+export function judgedAs(thread, m) {
+  const messages = messagesOf(thread);
+  const at = messages.findIndex((x) => x === m || (typeof m?.id === 'string' && x.id === m.id));
+  if (at < 0) return null;
+  for (let i = messages.length - 1; i > at; i--) {
+    const x = messages[i];
+    if (isAgentReply(x)) return null;
+    if (x.kind === 'note' && x.state !== 'dropped') return x.note;
+  }
+  return null;
+}
+
+export function receiverState({ marks, panes, session, pane }) {
+  if (marks === null || typeof marks !== 'object' || typeof session !== 'string') return 'unknown';
+  const named = Object.keys(marks).filter((p) => marks[p] && marks[p].session === session);
+  if (named.length === 0) {
+    if (!Array.isArray(panes)) return 'unknown';
+    const runsAgent = panes.some((row) => row && row.session === session && agentKindOf(row.cmd) !== null);
+    return runsAgent ? 'unmarked' : 'absent';
+  }
+  if (typeof pane === 'string' && Object.hasOwn(marks, pane)) {
+    const own = marks[pane];
+    if (own && own.session === session && STATE_RANK[own.state] !== undefined) return own.state;
+  }
+  let best = null;
+  for (const p of named) {
+    const state = marks[p].state;
+    if (STATE_RANK[state] !== undefined && (best === null || STATE_RANK[state] < STATE_RANK[best])) best = state;
+  }
+  return best ?? 'unknown';
+}
+
+export function waitingOnOther(threads, me, now) {
+  for (const t of threads) {
+    if (t.starter.boxId === me.boxId && t.starter.session === me.session && watchedMessage(t, now) !== null) return true;
+  }
+  return false;
+}
+
+export function createHeld() {
+  // key -> { since, seq }: the first look that was on, and the box's listing clock then.
+  const held = new Map();
+  return {
+    check(key, on, ms, now, seq) {
+      if (on !== true) {
+        held.delete(key);
+        return false;
+      }
+      const first = held.get(key);
+      if (!first) {
+        held.set(key, { since: now, seq });
+        return false;
+      }
+      if (now - first.since < ms) return false;
+      if (seq === null || first.seq === null) return true;
+      return typeof seq === 'number' && typeof first.seq === 'number' && seq > first.seq;
+    },
+    clear(key) {
+      held.delete(key);
+    },
+  };
+}
