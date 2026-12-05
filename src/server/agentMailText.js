@@ -16,6 +16,15 @@
 // file name is another machine's text, but it has already passed the name allowlist (letters,
 // digits, space, . _ -), so it is printed as it is. `renderThread` shows both sides of a thread,
 // so its blocks list the files and carry no such sentence.
+//
+// Notes. A note is a status line Tmuxifier itself sends to the agent that STARTED a thread, about the
+// other agent: it ended its turn without replying (`turn-ended`), or is no longer running
+// (`agent-gone`, worded differently for a worker, whose thread is closed with it). It is never
+// something an agent wrote, and its text says so, so that it reads as neither a report nor an
+// instruction. `noteText`/`noteWake`/`noteLine` take no `role` on purpose: a note has one reader,
+// the starter, and nothing may word one for a peer. The set of kinds is closed here (the store keeps
+// its own list, `NOTE_KINDS`; this module imports nothing), and any other kind throws. `who` and the
+// thread id are printed as given: the hub has already cleaned the names.
 
 export const MAX_BODY_BYTES = 65536;
 export const WAKE_INLINE_CHARS = 4000;
@@ -155,6 +164,9 @@ export function wakeText({ messageId, threadId, from, body, kind, role, files = 
 // kind -> (ctx) => string. ctx: { who: '<box label>/<session>', seconds: number }.
 // `queued-starting` and `queued-startup-prompt` are about a session Tmuxifier started for a send
 // (agent workers); `closed-worker-failed` is the close when that start never became an agent.
+// The `delivered-*` kinds say what the receiving agent is doing since the message arrived;
+// `closed-worker-idle` and `closed-worker-ended` are the closes of a worker thread when Tmuxifier
+// closed the idle worker, or the worker ended by itself (an agent reads those with advice, below).
 const STATUS = Object.assign(Object.create(null), {
   'queued-working': ({ who }) => `queued: ${who} is working`,
   'queued-blocked': ({ who }) => `queued: ${who} is waiting on its operator`,
@@ -164,6 +176,11 @@ const STATUS = Object.assign(Object.create(null), {
   'queued-startup-prompt': ({ who }) => `queued: ${who} is waiting for its operator at a start-up prompt`,
   'queued': () => 'queued',
   'delivered-no-reply': ({ seconds }) => `delivered ${seconds} s ago, no reply yet`,
+  'delivered-working': ({ who, seconds }) => `delivered ${seconds} s ago, no reply yet: ${who} is working`,
+  'delivered-blocked': ({ who, seconds }) => `delivered ${seconds} s ago, no reply yet: ${who} is waiting on its operator`,
+  'delivered-waiting-other': ({ who, seconds }) => `delivered ${seconds} s ago, no reply yet: ${who} is waiting for another agent`,
+  'delivered-turn-ended': ({ who, seconds }) => `delivered ${seconds} s ago: ${who} ended its turn without replying`,
+  'delivered-gone': ({ who, seconds }) => `delivered ${seconds} s ago: ${who} is no longer running an agent`,
   // For a participant whose own newest message has been answered and who has that answer.
   'nothing-new': () => 'nothing new since the last reply',
   'closed-operator': () => 'closed by the operator',
@@ -171,6 +188,8 @@ const STATUS = Object.assign(Object.create(null), {
   'closed-box-removed': () => 'closed: box removed',
   'closed-storage-limit': () => 'closed: storage limit',
   'closed-worker-failed': () => 'closed: the new agent did not start; tell your operator',
+  'closed-worker-idle': () => 'closed: the worker was closed after sitting idle',
+  'closed-worker-ended': () => 'closed: the worker has ended',
   'closed': () => 'closed', // a close whose reason this build does not know
 });
 export const STATUS_KINDS = Object.freeze(Object.keys(STATUS));
@@ -186,11 +205,80 @@ export function statusPhrase(kind, ctx = {}) {
 // operator stopped can simply start another one for the same matter.
 const CLOSED_ADVICE = 'Do not start a new thread for the same matter; tell your operator instead.';
 
+// What an agent is told about a worker thread that has closed, by the reader's side of the thread.
+// The starter gave the work: the operator did not stop it, and more of it goes to a fresh agent in a
+// new thread (`<box>` and "the task" are the agent's to fill in). The peer is the worker: whoever
+// gave it work has ended and expects nothing more.
+export const WORKER_FRESH_ADVICE = 'Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".';
+export const WORKER_PEER_ADVICE = 'The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.';
+const WORKER_CLOSE_ADVICE = Object.assign(Object.create(null), { starter: WORKER_FRESH_ADVICE, peer: WORKER_PEER_ADVICE });
+const WORKER_CLOSE_KINDS = Object.freeze(['closed-worker-idle', 'closed-worker-ended']);
+
 // A status phrase as an AGENT reads it (`tmx wait`'s lines): the operator's close also says what
-// to do next. Every other kind reads as statusPhrase gives it.
+// to do next, and a worker close says it by the reader's side (`ctx.role`, required for those two
+// kinds, as `wordingOf` requires it). Every other kind reads as statusPhrase gives it.
 export function agentStatusPhrase(kind, ctx = {}) {
   const phrase = statusPhrase(kind, ctx);
-  return kind === 'closed-operator' ? `${phrase}. ${CLOSED_ADVICE}` : phrase;
+  if (kind === 'closed-operator') return `${phrase}. ${CLOSED_ADVICE}`;
+  if (WORKER_CLOSE_KINDS.includes(kind)) {
+    const advice = WORKER_CLOSE_ADVICE[ctx.role];
+    if (advice === undefined) throw new Error(`unknown mail role: ${String(ctx.role)}`);
+    return `${phrase}. ${advice}`;
+  }
+  return phrase;
+}
+
+// The note kinds (see the header): note -> { line: (who) => the one line the thread view shows,
+// lines: (ctx) => the lines an agent reads }. ctx: { who, threadId, delivered, worker }: `who` is
+// '<box label>/<session>' of the other agent, `delivered` whether the starter's last message was
+// delivered, `worker` whether that session is a worker Tmuxifier started (its thread closes with it).
+// The second line of every note says whose words it is, so an agent cannot take it for the other
+// agent's, or for an instruction.
+const NOTE_NOT_AN_AGENT = 'This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.';
+const NOTE = Object.assign(Object.create(null), {
+  'turn-ended': {
+    line: (who) => `${who} ended its turn without replying`,
+    lines: ({ who, threadId: t }) => [
+      `Note from Tmuxifier, thread ${t}: the agent in ${who} ended its turn without replying to your last message.`,
+      NOTE_NOT_AN_AGENT,
+      `If you still need its answer, ask once more: tmx reply ${t} "your question". If you do not, do nothing. If the work cannot go on without it, tell your operator.`,
+    ],
+  },
+  'agent-gone': {
+    line: (who) => `${who} is no longer running an agent`,
+    lines: ({ who, threadId: t, delivered, worker }) => (worker ? [
+      `Note from Tmuxifier, thread ${t}: the worker in ${who} has ended and this thread is closed. Your last message ${delivered ? 'was delivered before it ended' : 'was not delivered'}.`,
+      NOTE_NOT_AN_AGENT,
+      WORKER_FRESH_ADVICE,
+    ] : [
+      `Note from Tmuxifier, thread ${t}: the agent in ${who} is no longer running. Your last message ${delivered ? 'was delivered before it stopped' : 'has not been delivered and waits for an agent in that session'}.`,
+      NOTE_NOT_AN_AGENT,
+      'A message in this thread waits until an agent runs in that session again. If the work is still needed, tell your operator, or send it to a fresh agent where "tmx who" lists one.',
+    ]),
+  },
+});
+
+function noteOf(note) {
+  const n = NOTE[note];
+  if (!n) throw new Error(`unknown note kind: ${String(note)}`);
+  return n;
+}
+
+// A note as the starter's agent reads it, without a tag: what `tmx wait` and `tmx inbox` print.
+// For the thread's starter only, so it takes no role.
+export function noteText({ note, who, threadId, delivered, worker }) {
+  return noteOf(note).lines({ who, threadId, delivered, worker }).join('\n');
+}
+
+// The note as a wake: the same tag every wake leads with (the box-side hooks find delivery by it),
+// then the note.
+export function noteWake({ messageId, note, who, threadId, delivered, worker }) {
+  return `[tmuxifier-mail ${messageId}] ${noteText({ note, who, threadId, delivered, worker })}`;
+}
+
+// The one line `renderThread` prints under a note's heading.
+export function noteLine(note, who) {
+  return noteOf(note).line(who);
 }
 
 // code -> (ctx) => string. ctx: { target?: string, who?: string, project?: string } (target = what
@@ -258,6 +346,11 @@ export function renderThread(thread, names) {
   lines.push(thread.state === 'closed' ? `closed${thread.reason ? `: ${thread.reason}` : ''}` : 'open');
   if (thread.dropped > 0) lines.push(`${thread.dropped} older messages were dropped`);
   for (const m of thread.messages) {
+    if (m.kind === 'note') {
+      // A note has no body and no files: Tmuxifier wrote it about the peer, not the peer.
+      lines.push('', `--- ${m.id} note from Tmuxifier, ${iso(m.at)}, ${m.state}`, noteLine(m.note, who.peer));
+      continue;
+    }
     lines.push('', `--- ${m.id} from ${who[m.from]}, ${iso(m.at)}, ${m.state}`, m.body);
     const files = fileLines(m.files);
     if (files.length > 0) lines.push('', ...files);

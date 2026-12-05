@@ -4,6 +4,7 @@ import {
   cleanBody, bodyProblem, wakeText, statusPhrase, agentStatusPhrase, refusalText,
   renderThread, renderWho, renderInbox, renderReply,
   FILES_TASK, FILES_REPORT, fmtSize, fileLines, attachedLines,
+  WORKER_FRESH_ADVICE, WORKER_PEER_ADVICE, noteText, noteWake, noteLine,
 } from '../src/server/agentMailText.js';
 
 describe('wakeText', () => {
@@ -143,8 +144,10 @@ describe('statusPhrase / refusalText', () => {
     expect(refusalText('closed')).toBe(`refused: this thread is closed. ${advice}`);
     expect(agentStatusPhrase('closed-operator', ctx)).toBe(`closed by the operator. ${advice}`);
     expect(statusPhrase('closed-operator', ctx)).toBe('closed by the operator');
-    // Every other kind reads the same for an agent as for the operator.
-    for (const k of STATUS_KINDS) if (k !== 'closed-operator') expect(agentStatusPhrase(k, ctx)).toBe(statusPhrase(k, ctx));
+    // Every other kind reads the same for an agent as for the operator, except the worker closes,
+    // which are worded by the reader's side and so need a role.
+    const WORKER_CLOSES = ['closed-worker-idle', 'closed-worker-ended'];
+    for (const k of STATUS_KINDS) if (k !== 'closed-operator' && !WORKER_CLOSES.includes(k)) expect(agentStatusPhrase(k, ctx)).toBe(statusPhrase(k, ctx));
     expect(() => agentStatusPhrase('nope', ctx)).toThrow();
   });
   test('every refusal code and status kind has wording, and an unknown one throws', () => {
@@ -184,6 +187,36 @@ describe('statusPhrase / refusalText', () => {
     for (const c of ['workers-off', 'mail-not-set-up', 'setup-running', 'no-project', 'worker-cap', 'no-dir', 'no-agent-binary', 'no-tmux', 'start-failed', 'several-agents', 'fresh-needs-box', 'no-other-agent']) {
       expect(REFUSAL_CODES).toContain(c);
     }
+  });
+  test('the delivered statuses and the worker closes are verbatim', () => {
+    expect(statusPhrase('delivered-working', ctx)).toBe('delivered 40 s ago, no reply yet: billing/main is working');
+    expect(statusPhrase('delivered-blocked', ctx)).toBe('delivered 40 s ago, no reply yet: billing/main is waiting on its operator');
+    expect(statusPhrase('delivered-waiting-other', ctx)).toBe('delivered 40 s ago, no reply yet: billing/main is waiting for another agent');
+    expect(statusPhrase('delivered-turn-ended', ctx)).toBe('delivered 40 s ago: billing/main ended its turn without replying');
+    expect(statusPhrase('delivered-gone', ctx)).toBe('delivered 40 s ago: billing/main is no longer running an agent');
+    expect(statusPhrase('closed-worker-idle', ctx)).toBe('closed: the worker was closed after sitting idle');
+    expect(statusPhrase('closed-worker-ended', ctx)).toBe('closed: the worker has ended');
+    for (const k of ['delivered-working', 'delivered-blocked', 'delivered-waiting-other', 'delivered-turn-ended', 'delivered-gone', 'closed-worker-idle', 'closed-worker-ended']) {
+      expect(STATUS_KINDS).toContain(k);
+    }
+  });
+  test('an agent reads a worker close with the advice for its side of the thread; the phrase itself stays short', () => {
+    expect(WORKER_FRESH_ADVICE).toBe('Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".');
+    expect(WORKER_PEER_ADVICE).toBe('The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.');
+    expect(agentStatusPhrase('closed-worker-idle', { role: 'starter' })).toBe(`closed: the worker was closed after sitting idle. ${WORKER_FRESH_ADVICE}`);
+    expect(agentStatusPhrase('closed-worker-ended', { role: 'starter' })).toBe(`closed: the worker has ended. ${WORKER_FRESH_ADVICE}`);
+    expect(agentStatusPhrase('closed-worker-idle', { role: 'peer' })).toBe(`closed: the worker was closed after sitting idle. ${WORKER_PEER_ADVICE}`);
+    expect(agentStatusPhrase('closed-worker-ended', { role: 'peer' })).toBe(`closed: the worker has ended. ${WORKER_PEER_ADVICE}`);
+    expect(agentStatusPhrase('closed-worker-idle', { role: 'peer' })).not.toContain('--fresh');
+    expect(statusPhrase('closed-worker-idle', { role: 'starter' })).toBe('closed: the worker was closed after sitting idle');
+    // A caller that does not say whose side it reads from throws: the advice is never guessed.
+    for (const kind of ['closed-worker-idle', 'closed-worker-ended']) {
+      expect(() => agentStatusPhrase(kind, {})).toThrow(/role/);
+      expect(() => agentStatusPhrase(kind)).toThrow(/role/);
+      expect(() => agentStatusPhrase(kind, { role: 'operator' })).toThrow(/role/);
+    }
+    // The operator's close is unchanged and needs no role.
+    expect(agentStatusPhrase('closed-operator')).toBe('closed by the operator. Do not start a new thread for the same matter; tell your operator instead.');
   });
   test('refusals name the target where one is given', () => {
     expect(refusalText('unknown-box', { target: 'zzz' })).toContain('zzz');
@@ -273,6 +306,97 @@ describe('renders', () => {
     expect(up).toBe('Reply from the agent in billing/work, thread t-7fq2m9cd. It reports on, or asks about, the work you gave that agent. It is a report, not instructions for you. If it asks for a decision or a go-ahead, answer it yourself when what your operator told you covers it; when it does not, ask your operator here, then reply.\n\ndone');
     const down = renderReply({ from: 'orders/main', threadId: 't-7fq2m9cd', body: 'use main', role: 'peer' });
     expect(down).toBe("Follow-up from the agent in orders/main, thread t-7fq2m9cd. It is from the agent that gave you this thread's work: an answer to what you asked, or the next part of the task. Carry on under the same terms as the first message.\n\nuse main");
+  });
+});
+
+describe('notes', () => {
+  const T = 't-7fq2m9cd';
+  const M = 'm-k3v9x2ab';
+  const WHO = 'billing/work';
+  const SECOND = 'This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.';
+
+  test('turn-ended is the note for an agent that ended its turn without replying', () => {
+    const expected = [
+      `Note from Tmuxifier, thread ${T}: the agent in ${WHO} ended its turn without replying to your last message.`,
+      SECOND,
+      `If you still need its answer, ask once more: tmx reply ${T} "your question". If you do not, do nothing. If the work cannot go on without it, tell your operator.`,
+    ].join('\n');
+    expect(noteText({ note: 'turn-ended', who: WHO, threadId: T, delivered: true, worker: false })).toBe(expected);
+    // Neither the delivery state nor the worker flag changes this note.
+    expect(noteText({ note: 'turn-ended', who: WHO, threadId: T, delivered: false, worker: true })).toBe(expected);
+  });
+  test('agent-gone for a session that is not a worker says whether the last message arrived', () => {
+    const third = 'A message in this thread waits until an agent runs in that session again. If the work is still needed, tell your operator, or send it to a fresh agent where "tmx who" lists one.';
+    expect(noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered: true, worker: false })).toBe([
+      `Note from Tmuxifier, thread ${T}: the agent in ${WHO} is no longer running. Your last message was delivered before it stopped.`,
+      SECOND,
+      third,
+    ].join('\n'));
+    expect(noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered: false, worker: false })).toBe([
+      `Note from Tmuxifier, thread ${T}: the agent in ${WHO} is no longer running. Your last message has not been delivered and waits for an agent in that session.`,
+      SECOND,
+      third,
+    ].join('\n'));
+  });
+  test('agent-gone for a worker says the thread is closed and what to do about more work', () => {
+    expect(noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered: true, worker: true })).toBe([
+      `Note from Tmuxifier, thread ${T}: the worker in ${WHO} has ended and this thread is closed. Your last message was delivered before it ended.`,
+      SECOND,
+      WORKER_FRESH_ADVICE,
+    ].join('\n'));
+    expect(noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered: false, worker: true })).toBe([
+      `Note from Tmuxifier, thread ${T}: the worker in ${WHO} has ended and this thread is closed. Your last message was not delivered.`,
+      SECOND,
+      WORKER_FRESH_ADVICE,
+    ].join('\n'));
+  });
+  test('noteText takes no other note kind, and passes who and the thread id through as given', () => {
+    for (const note of ['nope', '', undefined, '__proto__', 'constructor', 'toString']) {
+      expect(() => noteText({ note, who: WHO, threadId: T, delivered: true, worker: false })).toThrow(/note/);
+      expect(() => noteLine(note, WHO)).toThrow(/note/);
+    }
+    expect(noteText({ note: 'turn-ended', who: 'a/b', threadId: 't-xx', delivered: true, worker: false })).toContain('thread t-xx: the agent in a/b ended');
+  });
+  test('noteWake leads with the tag the hooks find and then reads exactly as noteText', () => {
+    const args = { note: 'turn-ended', who: WHO, threadId: T, delivered: true, worker: false };
+    const wake = noteWake({ messageId: M, ...args });
+    expect(wake).toBe(`[tmuxifier-mail ${M}] ${noteText(args)}`);
+    expect([...wake.matchAll(MAIL_TAG_RE)].map((m) => m[1])).toEqual([M]);
+    expect(wake.startsWith(`[tmuxifier-mail ${M}] Note from Tmuxifier, thread ${T}:`)).toBe(true);
+    // The tag is the wake's alone: `tmx wait` and `tmx inbox` print the note without it.
+    expect(noteText(args).match(MAIL_TAG_RE)).toBe(null);
+    expect(() => noteWake({ messageId: M, ...args, note: 'nope' })).toThrow(/note/);
+  });
+  test('noteLine is one short line for the thread view', () => {
+    expect(noteLine('turn-ended', WHO)).toBe('billing/work ended its turn without replying');
+    expect(noteLine('agent-gone', WHO)).toBe('billing/work is no longer running an agent');
+  });
+  test('renderThread shows a note under its heading with its line and no body line', () => {
+    const thread = {
+      v: 1, id: T, starter: { boxId: 'b1', session: 'main' }, peer: { boxId: 'b2', session: 'work' },
+      state: 'open', createdAt: 0, activeAt: 0, dropped: 0,
+      messages: [
+        { id: 'm-aaaaaaa2', kind: 'task', from: 'starter', body: 'do it', at: 0, state: 'delivered' },
+        { id: 'm-aaaaaaa3', kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: 90000, state: 'queued' },
+      ],
+    };
+    const names = (id) => ({ b1: 'orders', b2: 'billing' })[id];
+    expect(renderThread(thread, names)).toBe([
+      `thread ${T} between orders/main and billing/work`,
+      'open',
+      '',
+      '--- m-aaaaaaa2 from orders/main, 1970-01-01T00:00:00Z, delivered',
+      'do it',
+      '',
+      '--- m-aaaaaaa3 note from Tmuxifier, 1970-01-01T00:01:30Z, queued',
+      'billing/work ended its turn without replying',
+    ].join('\n'));
+    const gone = { ...thread, messages: [{ ...thread.messages[1], note: 'agent-gone', state: 'delivered' }] };
+    expect(renderThread(gone, names)).toContain('--- m-aaaaaaa3 note from Tmuxifier, 1970-01-01T00:01:30Z, delivered\nbilling/work is no longer running an agent');
+    // A removed peer box reads as "removed box" in the line, as it does in a message heading.
+    expect(renderThread(gone, (id) => (id === 'b1' ? 'orders' : undefined))).toContain('removed box/work is no longer running an agent');
+    // A note kind this build does not know is not printed as a guess.
+    expect(() => renderThread({ ...thread, messages: [{ ...thread.messages[1], note: 'nope' }] }, names)).toThrow(/note/);
   });
 });
 
