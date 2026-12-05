@@ -1472,6 +1472,75 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(k.closes).toEqual(['worker-api-1']);
   });
 
+  // worker-api-1 hands part of its work to worker-web-1 (on the same box), which the test drives.
+  const P = { boxId: 'b', session: 'worker-web-1' };
+  async function delegate() {
+    await w.setPolicy('b', { send: true, receive: true, receiveFrom: ['o'] });
+    w.sessions.b = [...listed(), pane('worker-web-1', 'claude')];
+    w.marks.b['worker-web-1'] = mark('working');
+    const sub = await w.hub.send(W, './worker-web-1', 'write the tests');
+    expect(sub.ok, sub.text).toBe(true);
+    return sub.threadId;
+  }
+  // worker-web-1 ends; it is judged gone two reads later.
+  async function delegateEnds() {
+    w.sessions.b = listed();
+    delete w.marks.b['worker-web-1'];
+    await look();
+    w.clock += 2 * MIN;
+    await look();
+  }
+
+  test('an idle worker with a note kept for it on a closed thread is not closed until it has taken the note', async () => {
+    const t = await startWorker();
+    const sub = await delegate();
+    const from = await answered(t);
+    await delegateEnds();
+    expect(thread(sub)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    const kept = () => thread(sub).messages.find((m) => m.kind === 'note');
+    expect(kept()).toMatchObject({ note: 'agent-gone', state: 'queued' });
+    w.clock = from + 5 * MIN;
+    for (let i = 0; i < 30; i++) {
+      w.clock += MIN;
+      await look();
+    }
+    notClosed(t);
+    expect(kept().state).toBe('queued');
+    await w.hub.inbox(W);
+    expect(kept().state).toBe('delivered');
+    const tookAt = w.clock;
+    w.clock = tookAt + 5 * MIN - 1000;
+    await look();
+    expect(c.closes).toEqual([]);
+    w.clock = tookAt + 5 * MIN;
+    await look();
+    expect(c.closes).toEqual(['worker-api-1']);
+    expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
+  });
+
+  test('a worker idle-closed while a closed thread keeps an entry for it: the entry is dropped', async () => {
+    const k = gated();
+    const t = await startWorker();
+    const sub = await delegate();
+    await w.hub.read(P, sub);
+    expect((await w.hub.reply(P, sub, 'the tests are written')).ok).toBe(true);
+    await w.hub.read(W, sub);
+    const from = await answered(t);
+    await closeUnderWay(k, from);
+    // worker-web-1 adds a line while the close waits, then ends
+    expect((await w.hub.reply(P, sub, 'one more thing')).ok).toBe(true);
+    const late = () => thread(sub).messages.at(-1);
+    expect(late()).toMatchObject({ from: 'peer', state: 'queued' });
+    await delegateEnds();
+    expect(thread(sub)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    expect(late().state).toBe('queued');
+    k.release();
+    await settle();
+    expect(k.answers).toEqual([{ ok: true }]);
+    expect(late().state).toBe('dropped');
+    expect(w.hub.openWorkerNames('b')).toEqual([]);
+  });
+
   test('the box removed during the close: the answer writes nothing back', async () => {
     const k = gated();
     const t = await startWorker();
@@ -1531,6 +1600,58 @@ describe('agentMailHub: openWorkerNames', () => {
       expect(await h.hub.closeThread(s.threadId)).toBe(true);
       expect(h.hub.openWorkerNames('b')).toEqual([]);
     } finally { await h.cleanup(); }
+  });
+
+  // A closed `worker ended` thread that still holds a note for its starter, itself a worker, is live
+  // for that starter: its name stays taken until the starter took the note or is judged gone.
+  test('a note kept for a worker on a closed thread holds its name: the next worker of that project is numbered past it and is handed nothing of it; once the old one is judged gone the note is dropped and the name is free', async () => {
+    const ac = new AbortController();
+    const h = await createMailHarness({ holdMs: 600_000 }, {
+      workers: { b: { projects: [{ name: 'api' }, { name: 'web' }], mailStart: true, max: 3, closeIdleMin: null } },
+      installed: ['b'],
+      sessions: { b: [pane('main', 'zsh')] },
+      policies: { o: { send: true, sendTo: ['b'] }, b: { send: true, sendTo: [], receive: true, receiveFrom: ['o'] } },
+    });
+    try {
+      const W2 = { boxId: 'b', session: 'worker-api-2' };
+      h.sessions.b = [pane('main', 'zsh'), pane('worker-api-1', 'claude'), pane('worker-web-1', 'claude')];
+      h.marks.b = { 'worker-api-1': mark('working'), 'worker-web-1': mark('working') };
+      // worker-api-1 hands part of its work to worker-web-1, which ends before taking it
+      const s = await h.hub.send(W1, './worker-web-1', 'write the tests');
+      expect(s.ok, s.text).toBe(true);
+      h.sessions.b = [pane('main', 'zsh'), pane('worker-api-1', 'claude')];
+      delete h.marks.b['worker-web-1'];
+      h.look('b');
+      h.clock += 120_000;
+      h.look('b');
+      expect(h.store.thread(s.threadId)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+      const kept = () => h.store.thread(s.threadId).messages.find((m) => m.kind === 'note');
+      expect(kept()).toMatchObject({ note: 'agent-gone', state: 'queued' });
+      expect(h.hub.openWorkerNames('b')).toEqual(['worker-api-1']);
+      // worker-api-1 is killed before it took the note; a fresh send for project api comes inside the hold
+      h.sessions.b = [pane('main', 'zsh')];
+      h.marks.b = {};
+      h.look('b');
+      h.clock += 20_000;
+      const r = await h.hub.send(O, 'billing', 'build the api', { fresh: 'api' });
+      expect(r.ok, r.text).toBe(true);
+      expect(h.store.thread(r.threadId).peer).toEqual(W2);
+      // it comes up and listens: its own task only
+      h.sessions.b = [pane('main', 'zsh'), pane('worker-api-2', 'claude')];
+      h.marks.b = { 'worker-api-2': mark('ready', 'start') };
+      const got = await h.hub.waitMail(W2, '%7', ac.signal);
+      expect(got.messageId).toBe(h.store.thread(r.threadId).messages[0].id);
+      expect(kept().state).toBe('queued');
+      // the old worker-api-1 is judged gone: what was kept for it is dropped, and its name is free
+      h.look('b');
+      h.clock += 120_000;
+      h.look('b');
+      expect(kept().state).toBe('dropped');
+      expect(h.hub.openWorkerNames('b')).toEqual(['worker-api-2']);
+    } finally {
+      ac.abort();
+      await h.cleanup();
+    }
   });
 });
 

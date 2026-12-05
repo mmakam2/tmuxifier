@@ -44,7 +44,8 @@ export const paneRow = (session, pane, cmd, extra = {}) => ({ session, windowId:
 // `world.workers` ({ <box id>: raw worker record }) turns on agent workers: a real worker store
 // in the same temp dir holding those records (`h.workerStore`) and a real starter (`h.workers`)
 // whose `execCommand` runs the start script on a worker bench (`h.bench`, test/helpers/
-// workerBench.js: a private tmux server and fixture home) under `sh`. A project with no `dir`
+// workerBench.js: a private tmux server and fixture home) under `sh`, and whose `mailNames` asks
+// `h.hub.openWorkerNames`, as index.js wires the two. A project with no `dir`
 // gets `<bench home>/<project name>`, created here. The starter reads the same listings as
 // the hub, so a test that starts a worker must give the box a listing (possibly `[]`).
 // `world.installed` (box ids, mutable as the Set `h.installed`) is what `mailInstalled` reports.
@@ -171,6 +172,9 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
       setupRunning: () => false,
       sessionsOf: h.sessionsOf,
       panesOf: h.panesOf,
+      // The names a mail thread still holds, from the hub as index.js wires it (ruling R10): read
+      // at call time, so a test that replaces `h.hub` is asked through the new one.
+      mailNames: (id) => h.hub?.openWorkerNames(id) ?? [],
       now: () => h.clock,
     });
   }

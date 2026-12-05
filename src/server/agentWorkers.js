@@ -328,11 +328,12 @@ export function parseWorkerCloseResult(stdout) {
 // Calls for one box run one after another on a per-box chain, so two sends arriving together
 // never race for one name, and a close never interleaves with a start of the same box.
 //
-// Names a mail thread still holds (`mailNames(boxId)`, injected: the worker session names an
-// OPEN mail thread on the box still names). A worker's name `worker-<p>-<n>` is handed out
-// again once its session is gone, and mail is addressed to a session by name: until the mail
-// hub has closed the old thread, a new session under that name would inherit the old thread's
-// mail. So those names count as taken when the next name is chosen, exactly like a listed or
+// Names a mail thread still holds (`mailNames(boxId)`, injected: the worker session names a
+// mail thread on the box still names while it is live for them, open or closed holding something
+// kept for that name; agentMailHub.js `openWorkerNames`). A worker's name `worker-<p>-<n>` is
+// handed out again once its session is gone, and mail is addressed to a session by name: until
+// the mail hub has closed the old thread and dropped what it kept, a new session under that name
+// would inherit the old thread's mail. So those names count as taken when the next name is chosen, exactly like a listed or
 // held name, but not as running (they are not sessions, so they never use up `max`). Each is
 // used only if it passes isWorkerSession, and only as a lookup key, never in a script; an answer
 // that is not an array, or a throw, is no names and never fails a start.
@@ -403,7 +404,7 @@ export function createAgentWorkers({
 
   const fail = (code) => ({ ok: false, code });
 
-  // The worker names an open mail thread on the box still names (see the header): taken, not
+  // The worker names a live mail thread on the box still names (see the header): taken, not
   // running. Only strict worker names are kept, and only as lookup keys. Anything that is not an
   // array, or a throw, is no names: it never fails a start.
   function mailHeldNames(boxId) {

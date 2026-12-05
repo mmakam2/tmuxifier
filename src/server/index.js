@@ -316,7 +316,7 @@ try {
     // How many of the box's status reads have been applied: it tells the starter whether the
     // listing was read after a start it remembers. Late-bound like sessionsOf.
     listingSeq: (id) => statusPoller.listingSeq(id),
-    // Worker names an open mail thread still names: a new worker must not inherit that thread's
+    // Worker names a live mail thread still names: a new worker must not inherit that thread's
     // mail. Late-bound: the hub is built below, and only when messaging is on.
     mailNames: (id) => (agentMail ? agentMail.hub.openWorkerNames(id) : []),
   });

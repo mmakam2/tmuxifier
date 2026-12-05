@@ -44,8 +44,9 @@ import {
 //                                  are checked, gone workers and silences judged (Status notes, A
 //                                  worker that is gone, below), idle workers looked at (Idle
 //                                  workers, below), mail offered
-//   openWorkerNames(boxId)         the worker names of the box an open thread still names, which a
-//                                  new worker must not take (Idle workers, below)
+//   openWorkerNames(boxId)         the worker names of the box a live thread still names (open, or
+//                                  closed and holding something kept for that name as starter), which
+//                                  a new worker must not take (Idle workers, below)
 //   policyChanged()                closes every open thread whose permission is gone; drops what a
 //                                  closed thread kept for a starter whose box is no longer listed
 //   boxRemoved(boxId)              closes the box's threads, drops what closed threads kept for its
@@ -284,8 +285,9 @@ import {
 // lead still has to learn that its worker ended. So `judgeWorkers` looks, at every `boxChanged`, at
 // each worker-shaped session of the box that `naming` lists: gone once it reads `absent` (as for
 // `agent-gone` above: a `claude` pane with no marker is `unmarked`, still at a start-up prompt), the
-// hub holds no `starts` entry for it, and a thread naming it is live (open, or closed holding
-// something kept for it as starter); held NOTE_GONE_MS under its own key, `gone:<box>:<session>`,
+// hub holds no `starts` entry for it, and a thread naming it is live (`liveFor`: open, or closed holding
+// something kept for it as starter, the one test of "live" every place below asks); held NOTE_GONE_MS
+// under its own key, `gone:<box>:<session>`,
 // which any look that does not match clears (`boxRemoved` clears the box's). Then every live thread
 // naming it ends in one synchronous step each (`workerGone`), whichever side the worker is on:
 //   - every note of the thread still `queued` or `handed` becomes `dropped`: an older note is out of
@@ -340,7 +342,9 @@ import {
 //     its turn to wait for a background command; and a restart starts the clock again, which only
 //     ever delays a close;
 //   - its MAIL is idle: no open thread naming it (either side) holds a `queued` or `handed` entry,
-//     whichever way it goes and notes included (a report must reach its lead first); across every
+//     whichever way it goes and notes included (a report must reach its lead first), and no closed
+//     thread is still live for it (`liveFor`: a `worker ended` close kept an entry for it as
+//     starter, which the close would drop); across every
 //     thread naming it, open or closed, the newest activity (`activeAt`: the newest entry, a note
 //     included, or the close; and every entry's `deliveredAt`) is at least N minutes old, a session
 //     no thread names being idle; and it is not waiting for another agent (`waitingOnOther`, the
@@ -367,8 +371,10 @@ import {
 //               ends as a gone worker's does (`workerGone`): the `agent-gone` note, which then reads
 //               "was not delivered", and the `worker ended` close. Every other one closes `worker
 //               closed` through `endThread`, which drops what is undelivered; no note is added and
-//               nothing is logged under Refused (the thread was idle). Its gone hold and quiet time
-//               go; `onWorkerClosed(boxId)` re-probes the box
+//               nothing is logged under Refused (the thread was idle). A closed thread still live
+//               for the session (it kept an entry for it as starter: its peer ended during the
+//               close) drops what it kept (`dropLeft`), so nothing reaches the next holder of the
+//               name. Its gone hold and quiet time go; `onWorkerClosed(boxId)` re-probes the box
 //   not-mail    remembered (`notMail`) until a complete listing no longer shows the session: an
 //               operator's worker, an older one with no mark, a hand-made `worker-x-1`, never asked
 //               again on every look
@@ -383,11 +389,12 @@ import {
 // lead a question and waits longer than N minutes for the answer is closed (a question and a final
 // report are both its newest message), and so is one waiting longer than N minutes for a background
 // command; the operator's setting has to be longer than either.
-// `openWorkerNames(boxId)` lists the worker-shaped sessions of the box that at least one OPEN thread
-// names, on either side, from `naming`; the starter treats them as taken (agentWorkers.js
-// `mailNames`). A worker's name is handed out again once its session is gone, and mail is addressed by
-// name: until the old thread closes (worker ended, worker closed, the operator), a new session under
-// that name would inherit its mail.
+// `openWorkerNames(boxId)` lists the worker-shaped sessions of the box that at least one thread live
+// for them (`liveFor`) names, on either side, from `naming`; the starter treats them as taken
+// (agentWorkers.js `mailNames`). A worker's name is handed out again once its session is gone, and
+// mail is addressed by name: until the old thread closes (worker ended, worker closed, the operator)
+// and nothing it kept for that name is left (taken, or dropped once the name's session is judged gone
+// or idle-closed), a new session under that name would inherit its mail.
 //
 // Files (attachments design 5.3, 5.4). A message may carry up to MAX_FILES_PER_MESSAGE files that
 // rest on the host: `files` (agentMailFiles.js) holds the bytes and what is staged, and the store's
@@ -956,6 +963,13 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (thread.reason !== WORKER_ENDED_REASON || side !== 'starter') return [];
     return undeliveredFor(thread, side);
   }
+
+  // Does `thread` still matter for the session `me` ({ boxId, session }) names? It is open, or it is
+  // closed and still holds something for `me` as its starter (`deliverable`). The one test of it:
+  // judging a gone worker, holding a worker's name (`openWorkerNames`), the idle close's mail test
+  // (`idleSession`) and what that close drops (`workerClosed`) all ask this (header: A worker that
+  // is gone, Idle workers).
+  const liveFor = (thread, me) => thread.state === 'open' || deliverable(thread, sideOf(thread, me)).length > 0;
 
   // Drops what a closed thread still holds for its starter, which can no longer take it.
   function dropLeft(thread) {
@@ -1644,7 +1658,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const { boxId, session } = me;
     const absent = receiverState({ marks, panes, session }) === 'absent'
       && !starts.some((s) => s.boxId === boxId && s.session === session);
-    const live = absent ? threadsNaming(me).filter((t) => t.state === 'open' || deliverable(t, sideOf(t, me)).length > 0) : [];
+    const live = absent ? threadsNaming(me).filter((t) => liveFor(t, me)) : [];
     const key = goneKey(boxId, session);
     if (!held.check(key, live.length > 0, NOTE_GONE_MS, at, seq)) return;
     held.clear(key);
@@ -1741,8 +1755,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (asked !== undefined && at - asked < ATTACHED_RETRY_MS) return false;
     const me = { boxId, session };
     const threads = threadsNaming(me);
-    // Either direction: nothing for it, nor anything of its own (its report, a note) for the other side.
-    if (threads.some((t) => t.state === 'open' && t.messages.some((m) => UNDELIVERED.includes(m.state)))) return false;
+    // Either direction on an open thread: nothing for it, nor anything of its own (its report, a note)
+    // for the other side. A closed thread still live for it holds an entry kept for it as starter: that
+    // is undelivered mail too, and the close would drop it.
+    if (threads.some((t) => (t.state === 'open' ? t.messages.some((m) => UNDELIVERED.includes(m.state)) : liveFor(t, me)))) return false;
     if (threads.some((t) => !(at - lastActivity(t) >= idleMs))) return false;
     return !waitingOnOther(threads, me, at);
   }
@@ -1815,13 +1831,20 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // that holds an undelivered message from its starter (it arrived during the close) ends as a gone
   // worker's does (`workerGone`: the `agent-gone` note, then `worker ended`), so its lead learns the
   // message was not delivered. Every other one closes WORKER_CLOSED_REASON, which drops what was
-  // undelivered: no note, nothing logged. Then the box is re-probed.
+  // undelivered: no note, nothing logged. A closed thread still live for the session (`liveFor`: it
+  // kept something for it as starter) drops what it kept (`dropLeft`), as a gone worker's would. Then
+  // the box is re-probed.
   function workerClosed(boxId, session) {
     const me = { boxId, session };
     const at = now();
     for (const t of threadsNaming(me)) {
-      if (t.state !== 'open') continue;
       try {
+        // A closed thread still live for it kept something for it as starter (one that ended during
+        // the close): nothing may reach the next holder of its name.
+        if (t.state !== 'open') {
+          if (liveFor(t, me)) dropLeft(t);
+          continue;
+        }
         if (sideOf(t, me) === 'peer' && t.messages.some((m) => m.from === 'starter' && UNDELIVERED.includes(m.state))) {
           workerGone(t, me, at);
           continue;
@@ -1844,14 +1867,14 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // The worker-shaped sessions of `boxId` that an open thread still names, either side: a new worker
-  // must not take such a name (header: Idle workers). Never throws.
+  // The worker-shaped sessions of `boxId` that a thread live for them (`liveFor`) still names, either
+  // side: a new worker must not take such a name (header: Idle workers). Never throws.
   function openWorkerNames(boxId) {
     try {
       const sessions = naming.box(boxId);
       if (!sessions) return [];
       return [...sessions.keys()].filter((session) => isWorkerSession(session)
-        && threadsNaming({ boxId, session }).some((t) => t.state === 'open'));
+        && threadsNaming({ boxId, session }).some((t) => liveFor(t, { boxId, session })));
     } catch (e) {
       console.error(`[tmuxifier] agent mail: listing the worker names threads hold failed: ${e.message}`);
       return [];
