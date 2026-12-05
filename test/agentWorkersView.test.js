@@ -1,9 +1,10 @@
-import { test, expect } from 'vitest';
+import { test, expect, afterEach } from 'vitest';
 import * as webView from '../src/web/agentWorkersView.ts';
 import * as serverRules from '../src/server/agentWorkerRules.js';
+import { workersApi } from '../src/web/agentWorkers.ts';
 
 const {
-  projectProblem, maxProblem, workersChanged, workersProblem, startLabel, startTargetsOf,
+  projectProblem, maxProblem, closeIdleProblem, workersChanged, workersProblem, startLabel, startTargetsOf,
 } = webView;
 
 const NAME_MSG = 'Name: lowercase letters, digits and dashes, up to 24';
@@ -11,7 +12,8 @@ const DIR_MSG = 'Directory: an absolute path with no spaces';
 const DUP_MSG = 'That name is already used';
 
 const row = (name, dir = '/opt/billing-api', trust = false) => ({ name, dir, trust });
-const rec = (over = {}) => ({ projects: [row('api'), row('web', '/srv/web', true)], mailStart: false, max: 3, ...over });
+const rec = (over = {}) => ({ projects: [row('api'), row('web', '/srv/web', true)], mailStart: false, max: 3, closeIdleMin: null, ...over });
+const IDLE_MSG = 'Idle time must be 5 to 1440 minutes';
 
 test('the web rules are the server rules', () => {
   expect(webView.PROJECT_NAME_RE.source).toBe(serverRules.PROJECT_NAME_RE.source);
@@ -20,6 +22,10 @@ test('the web rules are the server rules', () => {
   expect(webView.WORKER_DIR_RE.flags).toBe(serverRules.WORKER_DIR_RE.flags);
   expect(webView.MAX_PROJECTS).toBe(serverRules.MAX_PROJECTS);
   expect(webView.WORKERS_MAX_LIMIT).toBe(serverRules.WORKERS_MAX_LIMIT);
+  expect(webView.CLOSE_IDLE_MIN).toBe(serverRules.CLOSE_IDLE_MIN);
+  expect(webView.CLOSE_IDLE_MAX).toBe(serverRules.CLOSE_IDLE_MAX);
+  expect(webView.CLOSE_IDLE_DEFAULT).toBe(serverRules.CLOSE_IDLE_DEFAULT);
+  expect([webView.CLOSE_IDLE_MIN, webView.CLOSE_IDLE_MAX, webView.CLOSE_IDLE_DEFAULT]).toEqual([5, 1440, 30]);
 });
 
 test('a valid row has no problem', () => {
@@ -72,6 +78,22 @@ test('maxProblem takes a whole number from 1 to the limit', () => {
   for (const n of [0, 9, -1, 2.5, Number.NaN, Infinity]) expect(maxProblem(n), String(n)).toBe('Worker sessions: a whole number from 1 to 8');
 });
 
+test('closeIdleProblem: off (null) or a whole number of minutes from 5 to 1440', () => {
+  for (const n of [null, 5, 30, 1440]) expect(closeIdleProblem(n), String(n)).toBe(null);
+  for (const n of [4, 1441, 0, -5, 2.5, 30.5, Number.NaN, Infinity]) expect(closeIdleProblem(n), String(n)).toBe(IDLE_MSG);
+});
+
+// Every value the dashboard lets through is one the server stores, and every one it refuses
+// the server refuses too (a row passing here must not come back as a 400).
+test('the idle-time verdicts agree with the server', () => {
+  const base = { projects: [], mailStart: false, max: 3 };
+  for (const n of [null, 5, 6, 30, 1439, 1440, 4, 1441, 0, -1, 2.5, Number.NaN, Infinity]) {
+    let serverOk = true;
+    try { serverRules.normalizeWorkers({ ...base, closeIdleMin: n }); } catch { serverOk = false; }
+    expect(closeIdleProblem(n) === null, String(n)).toBe(serverOk);
+  }
+});
+
 test('workersChanged sees every field and the order', () => {
   expect(workersChanged(rec(), rec())).toBe(false);
   const a = rec();
@@ -82,6 +104,11 @@ test('workersChanged sees every field and the order', () => {
   expect(workersChanged(a, rec({ projects: [row('api')] }))).toBe(true);
   expect(workersChanged(a, rec({ mailStart: true }))).toBe(true);
   expect(workersChanged(a, rec({ max: 4 }))).toBe(true);
+  // The idle close: on, off, and another number.
+  expect(workersChanged(a, rec({ closeIdleMin: 30 }))).toBe(true);
+  expect(workersChanged(rec({ closeIdleMin: 30 }), rec())).toBe(true);
+  expect(workersChanged(rec({ closeIdleMin: 30 }), rec({ closeIdleMin: 45 }))).toBe(true);
+  expect(workersChanged(rec({ closeIdleMin: 30 }), rec({ closeIdleMin: 30 }))).toBe(false);
 });
 
 test('workersProblem reports the first problem, rows before max', () => {
@@ -91,6 +118,34 @@ test('workersProblem reports the first problem, rows before max', () => {
   expect(workersProblem(rec({ max: 9 }))).toBe('Worker sessions: a whole number from 1 to 8');
   const nine = Array.from({ length: 9 }, (_, i) => row(`p${i}`));
   expect(workersProblem(rec({ projects: nine }))).toBe('At most 8 projects');
+});
+
+test('workersProblem checks the idle time last, after the rows and max', () => {
+  expect(workersProblem(rec({ closeIdleMin: 30 }))).toBe(null);
+  expect(workersProblem(rec({ closeIdleMin: 4 }))).toBe(IDLE_MSG);
+  expect(workersProblem(rec({ closeIdleMin: Number.NaN }))).toBe(IDLE_MSG);
+  expect(workersProblem(rec({ max: 0, closeIdleMin: 4 }))).toBe('Worker sessions: a whole number from 1 to 8');
+  expect(workersProblem(rec({ projects: [row('API')], closeIdleMin: 4 }))).toBe(NAME_MSG);
+});
+
+// The PUT replaces the record and the server stores an omitted closeIdleMin as off, so the
+// save always carries the key: null when unticked, the number when ticked.
+const realFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = realFetch; });
+
+test('workersApi.save always sends closeIdleMin, null when off', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    calls.push({ url, opts });
+    return { ok: true, status: 200, statusText: 'OK', json: async () => ({ workers: JSON.parse(opts.body) }) };
+  };
+  await workersApi.save('b1', rec());
+  await workersApi.save('b1', rec({ closeIdleMin: 45 }));
+  expect(calls.map((c) => [c.url, c.opts.method])).toEqual([['/api/boxes/b1/workers', 'PUT'], ['/api/boxes/b1/workers', 'PUT']]);
+  const [off, on] = calls.map((c) => JSON.parse(c.opts.body));
+  expect(Object.hasOwn(off, 'closeIdleMin')).toBe(true);
+  expect(off).toEqual({ projects: rec().projects, mailStart: false, max: 3, closeIdleMin: null });
+  expect(on.closeIdleMin).toBe(45);
 });
 
 test('startLabel names the project', () => {

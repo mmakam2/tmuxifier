@@ -37,7 +37,9 @@ const host = process.env.E2E_BOX_HOST!;
 const home = process.env.E2E_BOX_HOME!;
 const projectDir = path.join(home, 'opt', 'billing-api');
 const RC_FILES = ['.profile', '.bashrc', '.zshrc'];
-const EMPTY = { projects: [], mailStart: false, max: 3 };
+const EMPTY = { projects: [], mailStart: false, max: 3, closeIdleMin: null };
+const IDLE_LABEL = 'Close a worker that a message started after';
+const IDLE_FIELD = 'Minutes idle before a worker is closed';
 const CAP_MESSAGE = 'this box already runs as many started agents as its limit allows';
 
 let rcBefore: Record<string, string | null> = {};
@@ -233,13 +235,13 @@ test('the Edit Box section adds a project with its trust tick and cap, saves the
     await section.getByLabel('Project 1 name').fill('api');
     await section.getByLabel('Project 1 directory').fill(projectDir);
     await section.getByLabel("Skip Claude's folder-trust question").check();
-    await section.getByRole('spinbutton').fill('2');
+    await section.locator('.wk-max').fill('2');
     if (mailOn) await section.getByLabel('Let agent messages start an agent here').check();
     await expect(section.locator('.wk-note.bad')).toHaveCount(0);
     await saveModal(page);
 
     expect((await getWorkers(page, box.id)).workers).toEqual({
-      projects: [{ name: 'api', dir: projectDir, trust: true }], mailStart: mailOn, max: 2,
+      projects: [{ name: 'api', dir: projectDir, trust: true }], mailStart: mailOn, max: 2, closeIdleMin: null,
     });
     await waitSetupIdle(page, box.id);
 
@@ -248,14 +250,14 @@ test('the Edit Box section adds a project with its trust tick and cap, saves the
     await expect(section.getByLabel('Project 1 name')).toHaveValue('api', { timeout: 10000 });
     await expect(section.getByLabel('Project 1 directory')).toHaveValue(projectDir);
     await expect(section.getByLabel("Skip Claude's folder-trust question")).toBeChecked();
-    await expect(section.getByRole('spinbutton')).toHaveValue('2');
+    await expect(section.locator('.wk-max')).toHaveValue('2');
     if (mailOn) await expect(section.getByLabel('Let agent messages start an agent here')).toBeChecked();
 
     await section.getByRole('button', { name: 'Remove project 1' }).click();
     await expect(section.getByLabel('Project 1 name')).toHaveCount(0);
     await expect(section.getByText('No projects: no agent can be started on this box')).toBeVisible();
     await saveModal(page);
-    expect((await getWorkers(page, box.id)).workers).toEqual({ projects: [], mailStart: mailOn, max: 2 });
+    expect((await getWorkers(page, box.id)).workers).toEqual({ projects: [], mailStart: mailOn, max: 2, closeIdleMin: null });
   } finally {
     try {
       await waitSetupIdle(page, box.id);
@@ -308,6 +310,148 @@ test('a bad name or directory shows the row\'s problem, and a save keeps the box
   }
 });
 
+// The idle close (design: worker status notes and idle close): a tick and a minutes field under the
+// messaging tick. The e2e server runs agent messaging, so the control is shown here.
+test('the idle close: ticked it offers 30, saves the number, survives a reopen, and unticked saves off', async ({ page }) => {
+  test.setTimeout(300000);
+  await login(page);
+  const box = await boxOf(page, 'localhost');
+  expect((await (await page.request.get('/api/ui-config')).json()).agentMail).toBe(true);
+  try {
+    await putWorkers(page, box.id, EMPTY);
+    let modal = await openEditModal(page);
+    let section = modal.locator('.wk-section');
+    const tick = () => section.getByLabel(IDLE_LABEL);
+    const field = () => section.getByLabel(IDLE_FIELD);
+    await expect(tick()).not.toBeChecked({ timeout: 10000 });
+    // Under the messaging tick, and above the cap.
+    const order = await section.evaluate((n) => [...n.querySelectorAll('input')].map((i) => i.getAttribute('aria-label') ?? i.closest('label')?.textContent ?? i.className));
+    const at = (want: string) => order.findIndex((x) => x.includes(want));
+    expect(at('Let agent messages start an agent here')).toBeGreaterThanOrEqual(0);
+    expect(at(IDLE_LABEL)).toBe(at('Let agent messages start an agent here') + 1);
+    expect(at(IDLE_FIELD)).toBe(at(IDLE_LABEL) + 1);
+    expect(at('worker sessions')).toBeGreaterThan(at(IDLE_FIELD));
+    // Off: the field is disabled and empty (its placeholder says what ticking offers).
+    await expect(field()).toBeDisabled();
+    await expect(field()).toHaveValue('');
+    await expect(field()).toHaveAttribute('placeholder', '30');
+
+    await tick().check();
+    await expect(field()).toBeEnabled();
+    await expect(field()).toHaveValue('30');
+    await field().fill('45');
+    await expect(section.locator('.wk-note.bad')).toHaveCount(0);
+    await saveModal(page);
+    expect((await getWorkers(page, box.id)).workers).toEqual({ ...EMPTY, closeIdleMin: 45 });
+    await waitSetupIdle(page, box.id);
+
+    modal = await openEditModal(page);
+    section = modal.locator('.wk-section');
+    await expect(tick()).toBeChecked({ timeout: 10000 });
+    await expect(field()).toBeEnabled();
+    await expect(field()).toHaveValue('45');
+
+    await tick().uncheck();
+    await expect(field()).toBeDisabled();
+    await saveModal(page);
+    expect((await getWorkers(page, box.id)).workers).toEqual(EMPTY);
+    await waitSetupIdle(page, box.id);
+
+    modal = await openEditModal(page);
+    section = modal.locator('.wk-section');
+    await expect(tick()).not.toBeChecked({ timeout: 10000 });
+    await expect(field()).toBeDisabled();
+    await cancelModal(page);
+  } finally {
+    try {
+      await waitSetupIdle(page, box.id);
+      await restoreBox(page, box);
+    } finally {
+      await putWorkers(page, box.id, EMPTY);
+    }
+  }
+});
+
+test('an idle time of 4 shows the problem line, and Save keeps the stored setting', async ({ page }) => {
+  await login(page);
+  const box = await boxOf(page, 'localhost');
+  try {
+    await putWorkers(page, box.id, { ...EMPTY, closeIdleMin: 60 });
+    const modal = await openEditModal(page);
+    const section = modal.locator('.wk-section');
+    const field = section.getByLabel(IDLE_FIELD);
+    // A stored value is shown as stored.
+    await expect(section.getByLabel(IDLE_LABEL)).toBeChecked({ timeout: 10000 });
+    await expect(field).toHaveValue('60');
+    const patches: string[] = [];
+    page.on('request', (r) => { if (r.method() === 'PATCH' || r.method() === 'PUT') patches.push(`${r.method()} ${new URL(r.url()).pathname}`); });
+
+    await field.fill('4');
+    const note = section.locator('.wk-note.bad');
+    await expect(note).toHaveText('Idle time must be 5 to 1440 minutes');
+    // The field's own range (min 5, as the cap field's min 1) stops the form: nothing is sent,
+    // not even the box, and the modal stays open on the problem.
+    await page.getByRole('button', { name: 'Save' }).click();
+    expect(await field.evaluate((n: HTMLInputElement) => n.validity.rangeUnderflow)).toBe(true);
+    await expect(page.getByRole('heading', { name: 'Edit box' })).toBeVisible();
+    await expect(note).toHaveText('Idle time must be 5 to 1440 minutes');
+    expect(patches).toEqual([]);
+    expect((await getWorkers(page, box.id)).workers).toEqual({ ...EMPTY, closeIdleMin: 60 });
+
+    // An emptied field passes the browser's check, so the section's own refuses it: the box is
+    // saved, the setting is not, and the footer says why.
+    await field.fill('');
+    await expect(note).toHaveText('Idle time must be 5 to 1440 minutes');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(modal.locator('p.err')).toHaveText('Box saved, but the agent worker settings were not: Idle time must be 5 to 1440 minutes', { timeout: 10000 });
+    await expect(page.getByRole('heading', { name: 'Edit box' })).toBeVisible();
+    expect(patches.filter((p) => p.endsWith('/workers'))).toEqual([]);
+    expect((await getWorkers(page, box.id)).workers).toEqual({ ...EMPTY, closeIdleMin: 60 });
+
+    // Back in range, the line clears.
+    await field.fill('5');
+    await expect(note).toHaveCount(0);
+    await cancelModal(page);
+  } finally {
+    await restoreBox(page, box);
+    await putWorkers(page, box.id, EMPTY);
+  }
+});
+
+test('with messaging off the idle close is not shown, and a save keeps the stored value', async ({ page }) => {
+  test.setTimeout(240000);
+  await login(page);
+  const box = await boxOf(page, 'localhost');
+  try {
+    await putWorkers(page, box.id, { ...EMPTY, closeIdleMin: 45 });
+    // The server's own answer, with messaging reported off: what a server running without it says.
+    await page.route(`**/api/boxes/${box.id}/workers`, async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const res = await route.fetch();
+      return route.fulfill({ response: res, json: { ...(await res.json()), mail: false } });
+    });
+    const modal = await openEditModal(page);
+    const section = modal.locator('.wk-section');
+    await expect(section.locator('.wk-max')).toHaveValue('3', { timeout: 10000 });
+    await expect(section.getByLabel('Let agent messages start an agent here')).toHaveCount(0);
+    await expect(section.getByLabel(IDLE_LABEL)).toHaveCount(0);
+    await expect(section.getByLabel(IDLE_FIELD)).toHaveCount(0);
+    await expect(section.getByText('minutes idle')).toHaveCount(0);
+    // Another field changes; the PUT replaces the record, so the hidden setting must go with it.
+    await section.locator('.wk-max').fill('2');
+    await saveModal(page);
+    expect((await getWorkers(page, box.id)).workers).toEqual({ ...EMPTY, max: 2, closeIdleMin: 45 });
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    try {
+      await waitSetupIdle(page, box.id);
+      await restoreBox(page, box);
+    } finally {
+      await putWorkers(page, box.id, EMPTY);
+    }
+  }
+});
+
 test('at a phone-width viewport the section\'s rows stay inside the modal', async ({ page }) => {
   await login(page);
   const box = await boxOf(page, 'localhost');
@@ -317,7 +461,7 @@ test('at a phone-width viewport the section\'s rows stay inside the modal', asyn
     const section = modal.locator('.wk-section');
     await expect(section.getByLabel('Project 1 name')).toHaveValue('billing-api-long-name-24', { timeout: 10000 });
     // A problem line too, so the longest note is laid out.
-    await section.getByRole('spinbutton').fill('9');
+    await section.locator('.wk-max').fill('9');
     await expect(section.locator('.wk-note.bad')).toHaveText('Worker sessions: a whole number from 1 to 8');
     await page.setViewportSize({ width: 344, height: 760 });
     // Laid out at that width, not left at the desktop one.

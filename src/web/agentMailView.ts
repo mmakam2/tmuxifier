@@ -7,6 +7,8 @@
 // removed since reads "removed box". Server phrases (a thread's status, a
 // refusal's reason) are already worded for people and pass through unchanged,
 // except that a status says `waiting` where agents read `queued` (operatorStatus).
+// A note (an entry Tmuxifier added about the peer, stored as a kind with no body)
+// is worded here by `noteLine`, a copy of the server's, pinned equal by the test.
 import { mailFileHref } from './agentMail';
 import type {
   MailFile, MailFileEntry, MailMessage, MailPair, MailPairResult, MailParticipant, MailPolicy, MailRefusal, MailStatus,
@@ -94,6 +96,7 @@ export function relAge(at: number, now: number): string {
 const CLOSED: Record<string, string> = {
   'operator': 'closed by you', 'permission withdrawn': 'closed: permission withdrawn', 'box removed': 'closed: box removed',
   'storage limit': 'closed: storage limit', 'worker did not start': 'closed: the new agent did not start',
+  'worker closed': 'closed: the worker was closed after sitting idle', 'worker ended': 'closed: the worker has ended',
 };
 
 function threadState(state: string, reason: string | null | undefined): string {
@@ -152,15 +155,31 @@ function clock(at: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// The one line a note shows, by kind: the server's `noteLine` (agentMailText.js), copied because the
+// bundle does not import server code. `who` is the peer, `<box label>/<session>`.
+const NOTE_LINE: Record<string, (who: string) => string> = {
+  'turn-ended': (who) => `${who} ended its turn without replying`,
+  'agent-gone': (who) => `${who} is no longer running an agent`,
+};
+
+/** A note's line about `who`; a kind this bundle does not know (a newer server) gets a neutral one. */
+export function noteLine(note: string, who: string): string {
+  return Object.hasOwn(NOTE_LINE, note) ? NOTE_LINE[note](who) : `a status note about ${who}`;
+}
+
+/** The sender a note row names: Tmuxifier wrote it, not the peer it is about. */
+export const NOTE_WHO = 'Tmuxifier';
+
 export interface MailMessageRow { who: string; when: string; state: string; body: string }
 
 export function messageRow(m: MailMessage, thread: Pick<MailThread, 'starter' | 'peer'>, boxes: readonly MailBoxRef[]): MailMessageRow {
   const side = m.from === 'peer' ? thread.peer : thread.starter;
+  const note = m.kind === 'note';
   return {
-    who: participant(side, boxes),
+    who: note ? NOTE_WHO : participant(side, boxes),
     when: clock(m.at),
     state: Object.hasOwn(MESSAGE_STATE, m.state) ? MESSAGE_STATE[m.state] : String(m.state),
-    body: m.body,
+    body: note ? noteLine(String(m.note), participant(thread.peer, boxes)) : m.body,
   };
 }
 

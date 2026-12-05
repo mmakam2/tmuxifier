@@ -3,10 +3,11 @@ import {
   nameOf, participant, pairLine, statusLine, threadRow, messageRow, refusalRow, policyChanged, relAge, mailEnabledFrom,
   NO_MIRROR, mirrorOnAdd, mirrorOnRemove, mirrorToSend, addableBoxes,
   threadHead, operatorStatus, MAIL_NO_THREADS, MAIL_NO_REFUSALS, messagesLoadError, stopFailedLine,
-  fmtSize, usageLine, fileStatus, fileRow, messageFiles, fileHref, MAIL_NO_FILES,
+  fmtSize, usageLine, fileStatus, fileRow, messageFiles, fileHref, MAIL_NO_FILES, noteLine,
 } from '../src/web/agentMailView.ts';
 import { mailFileHref } from '../src/web/agentMail.ts';
-import { STATUS_KINDS, statusPhrase, fmtSize as serverFmtSize } from '../src/server/agentMailText.js';
+import { STATUS_KINDS, statusPhrase, fmtSize as serverFmtSize, noteLine as serverNoteLine } from '../src/server/agentMailText.js';
+import { NOTE_KINDS } from '../src/server/agentMailStore.js';
 
 const boxes = [
   { id: 'o', label: 'orders' },
@@ -97,7 +98,14 @@ test('threadRow: title "orders/main → billing/main", message count, relative t
     .toMatchObject({ state: 'closed: storage limit', status: 'closed: storage limit' });
   expect(threadRow(thread({ state: 'closed', reason: 'worker did not start', status: 'closed: the new agent did not start; tell your operator' }), boxes, now))
     .toMatchObject({ state: 'closed: the new agent did not start', status: 'closed: the new agent did not start; tell your operator' });
+  // A worker thread Tmuxifier closed: the worker was closed for idleness, or ended by itself.
+  expect(threadRow(thread({ state: 'closed', reason: 'worker closed', status: 'closed: the worker was closed after sitting idle' }), boxes, now))
+    .toMatchObject({ state: 'closed: the worker was closed after sitting idle', status: 'closed: the worker was closed after sitting idle' });
+  expect(threadRow(thread({ state: 'closed', reason: 'worker ended', status: 'closed: the worker has ended' }), boxes, now))
+    .toMatchObject({ state: 'closed: the worker has ended', status: 'closed: the worker has ended' });
   expect(threadRow(thread({ state: 'closed', reason: null }), boxes, now).state).toBe('closed');
+  // A reason this bundle does not know (a newer server) still reads as closed.
+  expect(threadRow(thread({ state: 'closed', reason: 'something new' }), boxes, now).state).toBe('closed');
 });
 
 test('relAge buckets: just now, minutes, hours, days; a clock ahead of now reads just now', () => {
@@ -131,6 +139,35 @@ test('messageRow: sender, delivery state in words ("waiting", "handed over", "de
   expect(messageRow({ id: 'm-f', kind: 'reply', from: 'peer', body: 'ok', at, state: 'queued' }, { ...t, peer: { boxId: 'gone', session: 'w2' } }, boxes).who).toBe('removed box/w2');
 });
 
+// A note is Tmuxifier's own status line about the peer, stored as a kind with no body: the drawer
+// names Tmuxifier as its sender and words it about the peer, as `tmx read` does (renderThread).
+test('messageRow: a note reads as from Tmuxifier, worded about the peer', () => {
+  const t = { ...thread(), v: 1, messages: [], peer: { boxId: 'b', session: 'worker-api-1' } };
+  const at = new Date(2026, 11, 5, 10, 30).getTime();
+  const note = (n, state = 'queued') => ({ id: 'm-abc23456', kind: 'note', note: n, from: 'peer', body: '', at, state });
+  expect(messageRow(note('turn-ended'), t, boxes)).toEqual({
+    who: 'Tmuxifier', when: '2026-12-05 10:30', state: 'waiting', body: 'billing/worker-api-1 ended its turn without replying',
+  });
+  expect(messageRow(note('agent-gone', 'delivered'), t, boxes)).toEqual({
+    who: 'Tmuxifier', when: '2026-12-05 10:30', state: 'delivered', body: 'billing/worker-api-1 is no longer running an agent',
+  });
+  // The peer's box removed since: still worded about it.
+  expect(messageRow(note('agent-gone'), { ...t, peer: { boxId: 'gone', session: 'w2' } }, boxes).body).toBe('removed box/w2 is no longer running an agent');
+  // A note kind this bundle does not know (a newer server) still names Tmuxifier, with a neutral line.
+  expect(messageRow(note('something-new'), t, boxes)).toMatchObject({ who: 'Tmuxifier', body: 'a status note about billing/worker-api-1' });
+});
+
+// The drawer keeps its own copy of the note lines (the bundle does not import server code); this
+// pins the copy to the server's, for every kind the store accepts.
+test('noteLine is the server\'s noteLine for every note kind', () => {
+  expect(NOTE_KINDS.length).toBeGreaterThan(0);
+  for (const kind of NOTE_KINDS) {
+    for (const who of ['billing/main', 'removed box/worker-api-1']) {
+      expect(noteLine(kind, who), `${kind} ${who}`).toBe(serverNoteLine(kind, who));
+    }
+  }
+});
+
 test('refusalRow shows the server reason as it is', () => {
   const r = { at: 0, from: { boxId: 'o', session: 'main' }, target: 'billing/main', reason: 'refused: billing/main is not accepting mail from agents' };
   expect(refusalRow(r, boxes, 3 * 3600_000)).toEqual({
@@ -159,6 +196,8 @@ test('a thread with dropped older messages says how many are no longer kept', ()
   // The full thread carries `reason` only once closed; the state reads as in the list.
   expect(threadHead(t({ state: 'closed', reason: 'operator' }), boxes).state).toBe('closed by you');
   expect(threadHead(t({ state: 'closed', reason: undefined }), boxes).state).toBe('closed');
+  expect(threadHead(t({ state: 'closed', reason: 'worker closed' }), boxes).state).toBe('closed: the worker was closed after sitting idle');
+  expect(threadHead(t({ state: 'closed', reason: 'worker ended' }), boxes).state).toBe('closed: the worker has ended');
 });
 
 test('the drawer: empty states and the one-line failures', () => {
@@ -260,6 +299,14 @@ test('operatorStatus: every server status phrase reads "waiting" where agents re
   expect(operatorStatus('queuedx: odd')).toBe('queuedx: odd');
   // The thread row shows the operator form.
   expect(threadRow(thread(), boxes, 1_000_000).status).toBe('waiting: billing/main is working');
+  // What the receiving agent does since a message arrived, and the two worker closes: as they are.
+  expect(operatorStatus(statusPhrase('delivered-working', ctx))).toBe('delivered 12 s ago, no reply yet: billing/main is working');
+  expect(operatorStatus(statusPhrase('delivered-blocked', ctx))).toBe('delivered 12 s ago, no reply yet: billing/main is waiting on its operator');
+  expect(operatorStatus(statusPhrase('delivered-waiting-other', ctx))).toBe('delivered 12 s ago, no reply yet: billing/main is waiting for another agent');
+  expect(operatorStatus(statusPhrase('delivered-turn-ended', ctx))).toBe('delivered 12 s ago: billing/main ended its turn without replying');
+  expect(operatorStatus(statusPhrase('delivered-gone', ctx))).toBe('delivered 12 s ago: billing/main is no longer running an agent');
+  expect(operatorStatus(statusPhrase('closed-worker-idle', ctx))).toBe('closed: the worker was closed after sitting idle');
+  expect(operatorStatus(statusPhrase('closed-worker-ended', ctx))).toBe('closed: the worker has ended');
 });
 
 test('addableBoxes: the add-box dropdown lists the other boxes alphabetically, without the box itself or boxes already listed', () => {

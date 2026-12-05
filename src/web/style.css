@@ -2448,6 +2448,10 @@ button.empty-kbd:hover { color: var(--text); }
 .wk-section .wk-add:disabled { opacity: 0.45; cursor: default; transform: none; }
 .wk-section .wk-max-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); }
 .wk-section .wk-max { width: 4.5em; font-variant-numeric: tabular-nums; }
+/* The idle close: tick and sentence, then the minutes field (up to four digits),
+   which is unpainted (dim legend) while the tick is clear. */
+.wk-section .wk-idle { flex: none; width: 5.5em; font-variant-numeric: tabular-nums; }
+.wk-section .wk-input:disabled { color: var(--dim); cursor: default; }
 @media (max-width: 720px) {
   .modal.pve-hub { width: 92vw; }
   .modal.settings-modal { width: 92vw; }

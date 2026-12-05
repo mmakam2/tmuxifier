@@ -63,7 +63,10 @@ export interface MailBoxView {
 }
 
 export interface MailParticipant { boxId: string; session: string }
-export type MailCloseReason = 'operator' | 'permission withdrawn' | 'box removed' | 'storage limit' | 'worker did not start';
+/** `worker closed`: Tmuxifier closed the idle worker the thread was addressed to; `worker ended`: that
+ *  worker ended some other way. */
+export type MailCloseReason = 'operator' | 'permission withdrawn' | 'box removed' | 'storage limit' | 'worker did not start'
+  | 'worker closed' | 'worker ended';
 export type MailThreadState = 'open' | 'closed';
 export type MailMessageState = 'queued' | 'handed' | 'delivered' | 'dropped';
 
@@ -77,7 +80,7 @@ export interface MailThreadSummary {
   reason: MailCloseReason | null;
   createdAt: number;
   activeAt: number;
-  /** Messages held. */
+  /** Messages held (notes are not counted). */
   count: number;
   /** Older messages trimmed from the thread. */
   dropped: number;
@@ -103,9 +106,17 @@ export interface MailFile {
   fetchCount: number;
 }
 
+/** The kinds of a note: the other agent ended its turn without replying, or is no longer running. */
+export type MailNoteKind = 'turn-ended' | 'agent-gone';
+
+/** A thread entry. `kind: 'note'` is a status line Tmuxifier itself added about the peer, never an
+ *  agent's words: it has `note`, `from: 'peer'` and an empty body (the wording is the drawer's). The
+ *  thread list's `count` leaves notes out. */
 export interface MailMessage {
   id: string;
-  kind: 'task' | 'reply';
+  kind: 'task' | 'reply' | 'note';
+  /** Present only on a note. */
+  note?: MailNoteKind;
   from: 'starter' | 'peer';
   body: string;
   at: number;

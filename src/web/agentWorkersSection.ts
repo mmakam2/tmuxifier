@@ -1,6 +1,7 @@
 // The Edit Box modal's "Agent workers" section (design 5.4): the box's projects
 // (name, directory, the folder-trust tick), whether an agent message may start an
-// agent here (shown only while messaging is on), and the cap on worker sessions.
+// agent here and after how many idle minutes such a worker is closed (both shown
+// only while messaging is on), and the cap on worker sessions.
 // Same contract as agentMailSection.ts: `element` goes into the modal body,
 // `commit(boxId)` is awaited by the save handler after the box itself is saved.
 //
@@ -11,13 +12,24 @@
 // behind the same "Box saved, but…" prefix a failed PUT gets.
 // Rows are built once per add/remove and edited in place, so typing never loses
 // focus; every message comes from agentWorkersView.ts.
+//
+// The idle close is a tick and a minutes field. Unticked, the record's `closeIdleMin`
+// is null and the field is disabled (it keeps what it showed, so ticking again brings
+// that back); ticked, it is the field's number, and a field first ticked empty shows
+// CLOSE_IDLE_DEFAULT. While messaging is off the control is not shown and the stored
+// value is carried through a save unchanged (the PUT replaces the record).
 import type { Box } from './api';
 import { workersApi, type WorkerProject, type WorkerSettings } from './agentWorkers';
-import { MAX_PROJECTS, WORKERS_MAX_LIMIT, maxProblem, projectProblem, workersChanged, workersProblem } from './agentWorkersView';
+import {
+  CLOSE_IDLE_DEFAULT, CLOSE_IDLE_MAX, CLOSE_IDLE_MIN, MAX_PROJECTS, WORKERS_MAX_LIMIT,
+  closeIdleProblem, maxProblem, projectProblem, workersChanged, workersProblem,
+} from './agentWorkersView';
 import { el } from './dom';
 
 const copy = (w: WorkerSettings): WorkerSettings => ({
   projects: w.projects.map((p) => ({ name: p.name, dir: p.dir, trust: p.trust })), mailStart: w.mailStart, max: w.max,
+  // An older server's answer has no such key: off.
+  closeIdleMin: w.closeIdleMin ?? null,
 });
 
 export function createAgentWorkersSection(box: Box) {
@@ -94,12 +106,41 @@ export function createAgentWorkersSection(box: Box) {
     // An empty or partial field reads as NaN, which maxProblem refuses.
     max.addEventListener('input', () => { draft!.max = max.value === '' ? Number.NaN : Number(max.value); setNote(maxNote, maxProblem(draft!.max)); });
 
+    const idleTick = el('input', { type: 'checkbox' }) as HTMLInputElement;
+    const idle = el('input', {
+      type: 'number', class: 'wk-input wk-idle', min: String(CLOSE_IDLE_MIN), max: String(CLOSE_IDLE_MAX), step: '1',
+      placeholder: String(CLOSE_IDLE_DEFAULT), 'aria-label': 'Minutes idle before a worker is closed',
+    }) as HTMLInputElement;
+    const idleNote = el('div', { class: 'wk-note' });
+    const readIdle = () => (idle.value === '' ? Number.NaN : Number(idle.value));
+    const paintIdle = () => {
+      idle.disabled = !idleTick.checked;
+      draft!.closeIdleMin = idleTick.checked ? readIdle() : null;
+      setNote(idleNote, closeIdleProblem(draft!.closeIdleMin));
+    };
+    idleTick.checked = draft.closeIdleMin !== null;
+    idle.value = draft.closeIdleMin === null ? '' : String(draft.closeIdleMin);
+    idle.disabled = !idleTick.checked;
+    idleTick.addEventListener('change', () => {
+      if (idleTick.checked && idle.value === '') idle.value = String(CLOSE_IDLE_DEFAULT);
+      paintIdle();
+    });
+    idle.addEventListener('input', paintIdle);
+
     section.replaceChildren(
       eyebrow(),
       el('div', { class: 'wk-lead' }, ['Projects']),
       list,
       el('div', {}, [addBtn]),
-      ...(view.mail ? [el('label', { class: 'check-field' }, [mailStart, el('span', {}, ['Let agent messages start an agent here'])])] : []),
+      ...(view.mail ? [
+        el('label', { class: 'check-field' }, [mailStart, el('span', {}, ['Let agent messages start an agent here'])]),
+        el('div', { class: 'wk-max-row' }, [
+          el('label', { class: 'check-field' }, [idleTick, el('span', {}, ['Close a worker that a message started after'])]),
+          idle,
+          el('span', {}, ['minutes idle']),
+        ]),
+        idleNote,
+      ] : []),
       el('label', { class: 'wk-max-row' }, [el('span', {}, ['At most']), max, el('span', {}, ['worker sessions'])]),
       maxNote,
     );

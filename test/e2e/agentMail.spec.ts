@@ -699,6 +699,71 @@ test('a file\'s metadata and a fetch\'s session are shown as text, never as mark
   expect(dialogs).toEqual([]);
 });
 
+// A note is Tmuxifier's own entry about the peer (kind `note`, no body), and a thread to a worker
+// can close two new ways. A real note needs one to two minutes of an agent's quiet, so the server's
+// answers are served by page.route as the file tests above do, shaped exactly as the store keeps
+// them (agentMailStore.js `validMessage`, its close reasons) and as the list counts them (notes left
+// out of `count`).
+test('a note reads as from Tmuxifier in its thread and is not counted, and a worker close reads in operator words', async ({ page }) => {
+  await login(page);
+  const ids = await boxIds(page);
+  const at = Date.now() - 60000;
+  const lead = { boxId: ids.localhost, session: boxSession };
+  const worker = { boxId: ids.localhost, session: 'worker-api-1' };
+  const noted = 't-bcdefghj';
+  const idled = 't-cdefghjk';
+  const summary = (id: string, over: object) => ({
+    id, starter: lead, peer: worker, state: 'open', reason: null, createdAt: at, activeAt: at, dropped: 0, status: 'nothing new since the last reply', ...over,
+  });
+  await page.route('**/api/mail/threads', (route) => route.fulfill({ json: { threads: [
+    summary(noted, { count: 1, status: 'delivered 60 s ago: localhost/worker-api-1 ended its turn without replying' }),
+    summary(idled, { state: 'closed', reason: 'worker closed', count: 2, status: 'closed: the worker was closed after sitting idle' }),
+  ] } }));
+  await page.route(`**/api/mail/threads/${noted}`, (route) => route.fulfill({ json: { thread: {
+    v: 1, id: noted, starter: lead, peer: worker, state: 'open', createdAt: at, activeAt: at, dropped: 0,
+    messages: [
+      { id: 'm-bcdefghj', kind: 'task', from: 'starter', body: 'run the tests', at, state: 'delivered', deliveredAt: at },
+      { id: 'm-cdefghjk', kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: at + 60000, state: 'queued' },
+    ],
+  } } }));
+  await page.route(`**/api/mail/threads/${idled}`, (route) => route.fulfill({ json: { thread: {
+    v: 1, id: idled, starter: lead, peer: worker, state: 'closed', reason: 'worker closed', createdAt: at, activeAt: at, dropped: 0,
+    messages: [
+      { id: 'm-defghjkm', kind: 'task', from: 'starter', body: 'build it', at, state: 'delivered', deliveredAt: at },
+      { id: 'm-efghjkmn', kind: 'reply', from: 'peer', body: 'built', at, state: 'delivered', deliveredAt: at },
+    ],
+  } } }));
+
+  await page.locator('#messages').click();
+  const panel = page.locator('#messages-panel');
+  await expect(panel).toHaveClass(/\bopen\b/);
+  const row = panel.locator(`button.mail-thread-row[data-id="${noted}"]`);
+  await expect(row).toBeVisible({ timeout: 10000 });
+  // Two entries in the thread, one of them the note: the row counts the server's one message.
+  await expect(row.locator('.mail-thread-meta')).toHaveText(/^1 message · /);
+  await expect(row.locator('.mail-thread-status')).toHaveText('delivered 60 s ago: localhost/worker-api-1 ended its turn without replying');
+  const closedRow = panel.locator(`button.mail-thread-row[data-id="${idled}"]`);
+  await expect(closedRow.locator('.mail-thread-state')).toHaveText('closed: the worker was closed after sitting idle');
+  await expect(closedRow.locator('.mail-thread-meta')).toHaveText(/^2 messages · /);
+
+  await row.click();
+  const view = panel.locator(`.mail-thread[data-id="${noted}"]`);
+  await expect(view.locator('li.mail-msg')).toHaveCount(2, { timeout: 10000 });
+  const note = view.locator('li.mail-msg').nth(1);
+  // Tmuxifier is the sender, not the worker the note is about; the line is the server's wording.
+  const textOnly = async (loc: Locator) => loc.evaluate((n) => ({ text: n.textContent, kids: n.children.length }));
+  expect(await textOnly(note.locator('.mail-msg-who'))).toEqual({ text: 'Tmuxifier', kids: 0 });
+  expect(await textOnly(note.locator('pre.mail-msg-body'))).toEqual({ text: 'localhost/worker-api-1 ended its turn without replying', kids: 0 });
+  await expect(note.locator('.mail-msg-state')).toHaveText('waiting');
+  await expect(view.locator('li.mail-msg').nth(0).locator('.mail-msg-who')).toHaveText(`localhost/${boxSession}`);
+
+  await view.locator('button.mail-back').click();
+  await closedRow.click();
+  const closedView = panel.locator(`.mail-thread[data-id="${idled}"]`);
+  await expect(closedView.locator('.mail-thread-head .mail-thread-state')).toHaveText('closed: the worker was closed after sitting idle', { timeout: 10000 });
+  await expect(closedView.locator('button.mail-stop')).toBeHidden();
+});
+
 // A phone (390 px): a Files row is the open-thread button and, beside it, the download key, drawn
 // 26 px with a 40 px hit area. The hit area must stay out of the button: a tap on the button's own
 // right edge opens the thread, never downloads. The list and the thread are served by page.route,
