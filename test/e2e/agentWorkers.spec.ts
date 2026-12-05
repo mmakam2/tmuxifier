@@ -372,7 +372,7 @@ test('the idle close: ticked it offers 30, saves the number, survives a reopen, 
   }
 });
 
-test('an idle time of 4 shows the problem line, and Save keeps the stored setting', async ({ page }) => {
+test('an idle time of 4 shows the problem line, and Save keeps the stored setting through the section\'s own refusal', async ({ page }) => {
   await login(page);
   const box = await boxOf(page, 'localhost');
   try {
@@ -389,20 +389,24 @@ test('an idle time of 4 shows the problem line, and Save keeps the stored settin
     await field.fill('4');
     const note = section.locator('.wk-note.bad');
     await expect(note).toHaveText('Idle time must be 5 to 1440 minutes');
-    // The field's own range (min 5, as the cap field's min 1) stops the form: nothing is sent,
-    // not even the box, and the modal stays open on the problem.
+    // The field has no native range (ruling R13), so the browser never stops the form: the
+    // section's own refusal does. The box is saved, the setting is not, and the footer says why.
+    expect(await field.evaluate((n: HTMLInputElement) => [n.min, n.max, n.step, n.validity.valid])).toEqual(['', '', 'any', true]);
     await page.getByRole('button', { name: 'Save' }).click();
-    expect(await field.evaluate((n: HTMLInputElement) => n.validity.rangeUnderflow)).toBe(true);
+    await expect(modal.locator('p.err')).toHaveText('Box saved, but the agent worker settings were not: Idle time must be 5 to 1440 minutes', { timeout: 10000 });
     await expect(page.getByRole('heading', { name: 'Edit box' })).toBeVisible();
     await expect(note).toHaveText('Idle time must be 5 to 1440 minutes');
-    expect(patches).toEqual([]);
+    expect(patches.filter((p) => p.endsWith('/workers'))).toEqual([]);
     expect((await getWorkers(page, box.id)).workers).toEqual({ ...EMPTY, closeIdleMin: 60 });
 
-    // An emptied field passes the browser's check, so the section's own refuses it: the box is
-    // saved, the setting is not, and the footer says why.
+    // An emptied field takes the same path. The footer still reads as the first save left it, so
+    // this save is awaited by its own box PATCH and by Save coming back, which the refusal does.
     await field.fill('');
     await expect(note).toHaveText('Idle time must be 5 to 1440 minutes');
+    const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/boxes/${box.id}`);
     await page.getByRole('button', { name: 'Save' }).click();
+    expect((await saved).status()).toBe(200);
+    await expect(page.getByRole('button', { name: 'Save' })).toBeEnabled({ timeout: 10000 });
     await expect(modal.locator('p.err')).toHaveText('Box saved, but the agent worker settings were not: Idle time must be 5 to 1440 minutes', { timeout: 10000 });
     await expect(page.getByRole('heading', { name: 'Edit box' })).toBeVisible();
     expect(patches.filter((p) => p.endsWith('/workers'))).toEqual([]);
@@ -411,6 +415,33 @@ test('an idle time of 4 shows the problem line, and Save keeps the stored settin
     // Back in range, the line clears.
     await field.fill('5');
     await expect(note).toHaveCount(0);
+    await cancelModal(page);
+  } finally {
+    await restoreBox(page, box);
+    await putWorkers(page, box.id, EMPTY);
+  }
+});
+
+test('a bad idle time with another tab shown: Save shows the footer and brings the Agents tab back', async ({ page }) => {
+  await login(page);
+  const box = await boxOf(page, 'localhost');
+  try {
+    await putWorkers(page, box.id, { ...EMPTY, closeIdleMin: 60 });
+    const modal = await openEditModal(page);
+    const section = modal.locator('.wk-section');
+    const field = section.getByLabel(IDLE_FIELD);
+    await expect(field).toHaveValue('60', { timeout: 10000 });
+    await field.fill('4');
+    const note = section.locator('.wk-note.bad');
+    await expect(note).toHaveText('Idle time must be 5 to 1440 minutes');
+    await page.getByRole('tab', { name: /^Box/ }).click();
+    await expect(page.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'false');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(modal.locator('p.err')).toHaveText('Box saved, but the agent worker settings were not: Idle time must be 5 to 1440 minutes', { timeout: 10000 });
+    await expect(page.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(note).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Edit box' })).toBeVisible();
+    expect((await getWorkers(page, box.id)).workers).toEqual({ ...EMPTY, closeIdleMin: 60 });
     await cancelModal(page);
   } finally {
     await restoreBox(page, box);

@@ -18,10 +18,14 @@
 // that back); ticked, it is the field's number, and a field first ticked empty shows
 // CLOSE_IDLE_DEFAULT. While messaging is off the control is not shown and the stored
 // value is carried through a save unchanged (the PUT replaces the record).
+// The minutes field carries no min, max or step of its own (step "any"): a native range
+// would stop the whole form at Save, box fields included, with only the browser's bubble
+// to say why. A bad value is refused by this section alone (closeIdleProblem): its line
+// under the field, and at Save the "Box saved, but…" footer with this tab brought back.
 import type { Box } from './api';
 import { workersApi, type WorkerProject, type WorkerSettings } from './agentWorkers';
 import {
-  CLOSE_IDLE_DEFAULT, CLOSE_IDLE_MAX, CLOSE_IDLE_MIN, MAX_PROJECTS, WORKERS_MAX_LIMIT,
+  CLOSE_IDLE_DEFAULT, MAX_PROJECTS, WORKERS_MAX_LIMIT,
   closeIdleProblem, maxProblem, projectProblem, workersChanged, workersProblem,
 } from './agentWorkersView';
 import { el } from './dom';
@@ -108,7 +112,7 @@ export function createAgentWorkersSection(box: Box) {
 
     const idleTick = el('input', { type: 'checkbox' }) as HTMLInputElement;
     const idle = el('input', {
-      type: 'number', class: 'wk-input wk-idle', min: String(CLOSE_IDLE_MIN), max: String(CLOSE_IDLE_MAX), step: '1',
+      type: 'number', class: 'wk-input wk-idle', step: 'any',
       placeholder: String(CLOSE_IDLE_DEFAULT), 'aria-label': 'Minutes idle before a worker is closed',
     }) as HTMLInputElement;
     const idleNote = el('div', { class: 'wk-note' });
