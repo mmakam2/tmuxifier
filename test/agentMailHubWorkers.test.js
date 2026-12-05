@@ -2,8 +2,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
 import { resolveTarget, WORKER_FAIL_MS, WORKER_STUCK_MS, ATTACHED_RETRY_MS } from '../src/server/agentMailHub.js';
-import { WORKER_FAILED_REASON, WORKER_CLOSED_REASON } from '../src/server/agentMailStore.js';
-import { refusalText, wakeText, renderWho, statusPhrase, WORKER_FRESH_ADVICE } from '../src/server/agentMailText.js';
+import { WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from '../src/server/agentMailStore.js';
+import { refusalText, wakeText, renderWho, statusPhrase, noteWake, WORKER_FRESH_ADVICE } from '../src/server/agentMailText.js';
 import { createMailHarness, O, B, mark, paneMark, paneRow } from './helpers/agentMailHarness.js';
 
 // Which session a send to a bare box name reaches (agent workers spec 5.3): the configured
@@ -1347,6 +1347,145 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(k.answers).toEqual(['threw', { ok: true }]);
     expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
   });
+
+  // A close under way (ruling R14): the starter's close waits for `release()` before it runs the
+  // real one on the bench, so the test can act while the hub waits for the answer.
+  const gated = () => {
+    const k = counting();
+    let open;
+    const gate = new Promise((r) => { open = r; });
+    k.release = () => open();
+    k.close = (...a) => {
+      k.closes.push(a[1]);
+      const p = gate.then(() => w.workers.close(...a));
+      p.then((res) => k.answers.push(res));
+      return p;
+    };
+    w.hub = w.makeHub({ workers: k });
+    c = k;
+    return k;
+  };
+  // A second task to the worker on its own thread, which it takes on %3, answers, and the lead reads.
+  async function secondTask() {
+    w.marks.b['worker-api-1'] = mark('ready');
+    const got = w.hub.waitMail(W, '%3', ac.signal);
+    const s = await w.hub.send(O, 'billing/worker-api-1', 'and the client library');
+    expect(s.ok, s.text).toBe(true);
+    expect(await w.hub.ack(W, (await got).messageId)).toBe(true);
+    expect((await w.hub.reply(W, s.threadId, 'the client is built')).ok).toBe(true);
+    await w.hub.read(O, s.threadId);
+    return s.threadId;
+  }
+  // The worker's idle close begins and waits at the gate; the worker's own waiter listens on %3.
+  async function closeUnderWay(k, from) {
+    const wake = watch(w.hub.waitMail(W, '%3', ac.signal));
+    w.clock = from + 5 * MIN;
+    await look();
+    expect(k.closes).toEqual(['worker-api-1']);
+    expect(k.answers).toEqual([]);
+    return wake;
+  }
+
+  test('a reply sent while the close is under way stays queued and is not handed; once closed, its thread ends worker ended with the note, the other closes worker closed', async () => {
+    const k = gated();
+    const t = await startWorker();
+    const other = await secondTask();
+    const from = await answered(t);
+    const wake = await closeUnderWay(k, from);
+    const follow = await w.hub.reply(O, t, 'one more thing: update the docs');
+    expect(follow.ok, follow.text).toBe(true);
+    const fm = thread(t).messages.at(-1);
+    w.clock += MIN;
+    await look();
+    expect(thread(t).messages.at(-1)).toMatchObject({ id: fm.id, state: 'queued' });
+    expect(wake.done).toBe(false);
+    w.marks.o.main = mark('ready');
+    const leadWake = w.hub.waitMail(O, '%1', ac.signal);
+    k.release();
+    await settle();
+    expect(k.answers).toEqual([{ ok: true }]);
+    expect(benchHas('worker-api-1')).toBe(false);
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    expect(thread(t).messages.find((m) => m.id === fm.id).state).toBe('dropped');
+    const notes = thread(t).messages.filter((m) => m.kind === 'note');
+    expect(notes.map((n) => n.note)).toEqual(['agent-gone']);
+    const got = await leadWake;
+    expect(got).toEqual({
+      messageId: notes[0].id,
+      text: noteWake({ messageId: notes[0].id, note: 'agent-gone', who: 'billing/worker-api-1', threadId: t, delivered: false, worker: true }),
+    });
+    expect(got.text).toContain('was not delivered');
+    expect(thread(other)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
+    expect(wake.done).toBe(false);
+    expect(w.closedWorkers).toEqual(['b']);
+  });
+
+  test('a bare send during the close does not pick the session being closed', async () => {
+    const k = gated();
+    const t = await startWorker();
+    const from = await answered(t);
+    const wake = await closeUnderWay(k, from);
+    const r = await w.hub.send(O, 'billing', 'a new task');
+    expect(r.ok, r.text).toBe(true);
+    expect(thread(r.threadId).peer).toEqual({ boxId: 'b', session: 'worker-api-2' });
+    expect(wake.done).toBe(false);
+    k.release();
+    await settle();
+    expect(k.answers).toEqual([{ ok: true }]);
+    expect(thread(r.threadId).state).toBe('open');
+  });
+
+  test('a close that answers attached hands the reply that queued during it', async () => {
+    const k = gated();
+    const t = await startWorker();
+    const from = await answered(t);
+    const wake = await closeUnderWay(k, from);
+    const follow = await w.hub.reply(O, t, 'one more thing: update the docs');
+    expect(follow.ok, follow.text).toBe(true);
+    const fm = thread(t).messages.at(-1);
+    expect(wake.done).toBe(false);
+    const client = await attachClient(w.bench, 'worker-api-1');
+    try {
+      k.release();
+      await settle();
+      expect(k.answers).toEqual([{ ok: false, code: 'attached' }]);
+      expect(wake.done).toBe(true);
+      expect(wake.value.messageId).toBe(fm.id);
+      expect(thread(t).messages.at(-1)).toMatchObject({ id: fm.id, state: 'handed', handedPane: '%3' });
+      expect(thread(t).state).toBe('open');
+    } finally { client.kill('SIGKILL'); }
+  });
+
+  test('a second look while a close is under way starts no second close', async () => {
+    const k = gated();
+    const t = await startWorker();
+    const from = await answered(t);
+    await closeUnderWay(k, from);
+    for (let i = 0; i < 5; i++) {
+      w.clock += MIN;
+      await look();
+    }
+    expect(k.closes).toEqual(['worker-api-1']);
+    k.release();
+    await settle();
+    expect(k.answers).toEqual([{ ok: true }]);
+    expect(k.closes).toEqual(['worker-api-1']);
+  });
+
+  test('the box removed during the close: the answer writes nothing back', async () => {
+    const k = gated();
+    const t = await startWorker();
+    const from = await answered(t);
+    await closeUnderWay(k, from);
+    w.boxes = w.boxes.filter((b) => b.id !== 'b');
+    await w.hub.boxRemoved('b');
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: 'box removed' });
+    k.release();
+    await settle();
+    expect(k.answers).toEqual([{ ok: true }]);
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: 'box removed' });
+    expect(w.closedWorkers).toEqual([]);
+  });
 });
 
 // The names a new worker must not take (spec 7.4, ruling R10): a worker-shaped session of the box
@@ -1394,6 +1533,13 @@ describe('agentMailHub: openWorkerNames', () => {
     } finally { await h.cleanup(); }
   });
 });
+
+// A promise plus whether it has settled yet.
+function watch(p) {
+  const out = { done: false, value: undefined };
+  p.then((v) => { out.done = true; out.value = v; });
+  return out;
+}
 
 // Waits (real time) until `fn()` is truthy.
 async function waitUntil(fn, what) {

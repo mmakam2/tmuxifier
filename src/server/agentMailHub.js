@@ -174,7 +174,8 @@ import {
 // It also ends, idle, any older held waiter of the same session and pane: the box runs one
 // waiter per pane, so an older one is an orphan and must not be handed anything. The check runs
 // when a message is queued (synchronously, inside send/reply), when a waiter or a reply wait
-// connects, and on `boxChanged`.
+// connects, and on `boxChanged`. Nothing is handed to a session whose idle close is under way
+// (`mayHand`, Idle workers below).
 //
 // Every held request (waiter or reply wait) settles exactly once: whichever of delivery, its
 // timer, its abort signal, or its thread's close (box removal for a waiter) comes first. Settling
@@ -349,16 +350,24 @@ import {
 // Also no `starts` entry for it (the hub is still starting it). At each `boxChanged`, after the
 // judging above, `idleStep` updates the quiet times, then, with a starter and a worker store, no
 // close of the box under way, and some session already quiet the shortest setting long (so the
-// record is not read on every look), marks the box as closing and runs `closeIdle` on its own, a
-// floating promise whose throw is logged: `boxChanged` stays synchronous and never throws for it.
-// `closeIdle` reads the record and the box list, picks again on what holds NOW (the first session
-// that passes), and calls `workers.close(box, session)`: one close per box at a time, so at most one
-// per look. A box removed meanwhile is left alone. The answer:
-//   closed      every open thread naming the session, read again after the close (one may have
-//               changed while it ran), closes `worker closed` through `endThread`, which drops what
-//               is undelivered (a message that arrived during the close included: the session is
-//               gone, and the lead's next reply reads the role-worded refusal); no note is added and
-//               nothing is logged under Refused (the thread was idle); its gone hold and quiet time
+// record is not read on every look), records the close in `closing` (per box: `{ session }`) and
+// runs `closeIdle` on its own, a floating promise whose throw is logged: `boxChanged` stays
+// synchronous and never throws for it. `closeIdle` reads the record and the box list, picks again on
+// what holds NOW (the first session that passes), names that session in the record, and calls
+// `workers.close(box, session)`: one close per box at a time, so at most one per look. The close
+// queues on the starter's per-box chain behind any start, so the answer can take 20 s or more, and
+// the session must not take mail meanwhile: from the moment the record names it until the answer,
+// nothing is handed to it (`mayHand`, asked by `canTake`, `deliverTo`, `giveLeftNote`, and by
+// `waitReplies`, `inbox` and `read`, which show what they show but take nothing), and a bare send
+// never picks it (`mailSessions`). A box removed meanwhile is left alone: `boxRemoved` drops the
+// record, and an answer whose record is no longer in `closing` writes nothing back. The answer:
+//   closed      every open thread naming the session is read again after the close (one may have
+//               changed while it ran). One whose PEER is the session and that holds an undelivered
+//               message from its starter (it arrived during the close, and nothing was handed)
+//               ends as a gone worker's does (`workerGone`): the `agent-gone` note, which then reads
+//               "was not delivered", and the `worker ended` close. Every other one closes `worker
+//               closed` through `endThread`, which drops what is undelivered; no note is added and
+//               nothing is logged under Refused (the thread was idle). Its gone hold and quiet time
 //               go; `onWorkerClosed(boxId)` re-probes the box
 //   not-mail    remembered (`notMail`) until a complete listing no longer shows the session: an
 //               operator's worker, an older one with no mark, a hand-made `worker-x-1`, never asked
@@ -367,7 +376,9 @@ import {
 //               client the snapshot did not show
 //   anything else (gone, setup-running, close-failed, no-tmux, a throw)   nothing: the next look
 //               asks again
-// `boxRemoved` drops the box's quiet times and both memories. The close script's own checks are the
+// On every answer but `closed` the record is dropped and the session's mail is offered (`pump`): what
+// queued while nothing was handed to it goes now. `boxRemoved` drops the box's quiet times, both
+// memories and its record. The close script's own checks are the
 // last word on the box (agentWorkers.js). Accepted limits (spec 8.3, 10): a worker that asked its
 // lead a question and waits longer than N minutes for the answer is closed (a question and a final
 // report are both its newest message), and so is one waiting longer than N minutes for a background
@@ -612,6 +623,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const s = marks[pane]?.session;
       if (typeof s !== 'string' || !SESSION_NAME_RE.test(s) || out.has(s)) continue;
       if (boxId === me.boxId && s === me.session) continue;
+      // A session whose idle close is under way is about to be killed (header: Idle workers).
+      if (!mayHand({ boxId, session: s })) continue;
       if (!Array.isArray(rows) || MAIL_KINDS.has(agentKindOf(cmdOf.get(pane)))) out.add(s);
     }
     return [...out];
@@ -708,6 +721,14 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const naming = bySession(); // session -> ids of the threads that name it, either side (header)
   const watching = bySession(); // receiver -> ids of open threads that may hold a watched message (header)
 
+  // box id -> { session }: the idle close under way on that box (header: Idle workers); `session` is
+  // null until the close has picked the session it asks the starter to close.
+  const closing = new Map();
+
+  // May anything be handed to `me` now? Not while an idle close of its session is under way: the
+  // session is about to be killed (header: Idle workers). Every way mail reaches a session asks this.
+  const mayHand = (me) => closing.get(me.boxId)?.session !== me.session;
+
   // Connected waiters of one session.
   const waitersOf = (boxId, session) => waiters.get(boxId, session)?.size ?? 0;
 
@@ -781,6 +802,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // Only a note: a kept message of the worker's goes through the delivery and its permission re-check
   // (one queued on the waited thread would have reached this wait already).
   function giveLeftNote(w, threadId) {
+    if (!mayHand(w.me)) return false;
     const t = store.thread(threadId);
     const side = sideOf(t, w.me);
     const n = side ? deliverable(t, side).find((m) => m.state === 'queued' && m.kind === 'note') : undefined;
@@ -1056,13 +1078,14 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   // Could anything of `me`'s take a message right now? Cheap: no store reads.
   function canTake(me) {
-    if (!pending.get(me.boxId, me.session)) return false;
+    if (!mayHand(me) || !pending.get(me.boxId, me.session)) return false;
     if (replyWaits.get(me.boxId, me.session)) return true;
     return firstWaiter(me, marksOf(me.boxId)) !== null;
   }
 
   // Hands `me`'s queued mail, oldest first, to whoever can take it. Synchronous on the store.
   function deliverTo(me, boxes, policies) {
+    if (!mayHand(me)) return;
     const queue = [];
     for (const { thread, side } of pendingThreads(me)) {
       for (const m of deliverable(thread, side)) if (m.state === 'queued') queue.push({ thread, side, m });
@@ -1323,7 +1346,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const side = sideOf(thread, me);
     if (!side) return refuse(me, threadId, refusalText('not-a-participant'));
     // A closed thread delivers only what a `worker ended` close kept for its starter (takeable).
-    for (const m of takeable(thread, side, policies)) markDelivered(thread.id, m.id);
+    // A session whose idle close is under way is shown the thread but takes nothing (mayHand): what
+    // it would take dies with it, and its lead must be told so.
+    if (mayHand(me)) for (const m of takeable(thread, side, policies)) markDelivered(thread.id, m.id);
     return { ok: true, text: renderThread(viewFor(store.thread(thread.id), side), namesFn(boxes)) };
   }
 
@@ -1333,7 +1358,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const boxes = await boxesNow();
     const policies = await readPolicies();
     const items = [];
-    for (const thread of store.threads()) {
+    // A session whose idle close is under way takes nothing (mayHand).
+    for (const thread of mayHand(me) ? store.threads() : []) {
       const side = sideOf(thread, me);
       if (!side) continue;
       if (deliverable(thread, side).length === 0) continue;
@@ -1446,9 +1472,11 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const id of ids) {
       const t = store.thread(id);
       if (t.state !== 'open') closed = true;
-      // A closed thread gives only what a `worker ended` close kept for its starter (takeable).
+      // A closed thread gives only what a `worker ended` close kept for its starter (takeable). A
+      // session whose idle close is under way takes nothing (mayHand): the wait holds, and a close
+      // that does not happen hands it what queued meanwhile.
       const side = sideOf(t, me);
-      for (const m of takeable(t, side, policies)) if (m.state === 'queued') taken.push({ t, side, m });
+      if (mayHand(me)) for (const m of takeable(t, side, policies)) if (m.state === 'queued') taken.push({ t, side, m });
     }
     if (taken.length > 0) {
       taken.sort((a, b) => a.m.at - b.m.at);
@@ -1658,7 +1686,6 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const quietSince = new Map(); // box id -> Map(session -> when it was first seen quiet)
   const notMail = new Map(); // box id -> Set of sessions the close answered `not-mail`
   const attachedAt = new Map(); // box id -> Map(session -> when the close answered `attached`)
-  const closing = new Set(); // box ids with an idle close under way
 
   // What this look shows about the box's worker sessions: each one `workerQuiet` keeps its quiet
   // time (set at its first quiet look), every other one loses it; an unreachable box or an
@@ -1741,29 +1768,40 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const at = now();
     if (!trackQuiet(boxId, at) || !workers || !workerStore || closing.has(boxId)) return;
     if (idleCandidate(boxId, CLOSE_IDLE_MIN * MINUTE_MS, at) === null) return;
-    closing.add(boxId);
-    const removed = removals.get(boxId) ?? 0;
-    closeIdle(boxId, removed)
+    const job = { session: null, closed: false };
+    closing.set(boxId, job);
+    closeIdle(boxId, job)
       .catch((e) => console.error(`[tmuxifier] agent workers: closing an idle worker of box ${JSON.stringify(boxId)} failed: ${e?.message ?? e}`))
-      .finally(() => { closing.delete(boxId); });
+      .finally(() => {
+        // Only this close's own record: boxRemoved may have dropped it, and a newer one taken its place.
+        if (closing.get(boxId) !== job) return;
+        closing.delete(boxId);
+        // Not closed: what queued for the session while nothing was handed to it goes now.
+        if (job.session !== null && !job.closed) void pump({ boxId, session: job.session });
+      });
   }
 
   // Reads the box's setting and the box, picks the session again on what holds now, and asks the
-  // starter to close it. `removed` is the box's removal count when the step began: a box removed
-  // meanwhile is left alone (boxRemoved closed its threads).
-  async function closeIdle(boxId, removed) {
+  // starter to close it. `job` is the box's record in `closing`: once it names the session nothing
+  // is handed to that session (mayHand). A record no longer in `closing` (boxRemoved dropped it)
+  // means the box was removed meanwhile: it is left alone, and the answer writes nothing back.
+  async function closeIdle(boxId, job) {
+    const live = () => closing.get(boxId) === job;
     const record = await recordOf(boxId);
     const minutes = record?.closeIdleMin;
     if (!Number.isInteger(minutes) || minutes < CLOSE_IDLE_MIN || minutes > CLOSE_IDLE_MAX) return;
     const boxes = await boxesNow();
     const box = Array.isArray(boxes) ? boxes.find((b) => b && b.id === boxId) : undefined;
-    if (!box || (removals.get(boxId) ?? 0) !== removed) return;
+    if (!box || !live()) return;
     const session = idleCandidate(boxId, minutes * MINUTE_MS, now());
     if (session === null) return;
+    job.session = session;
     const res = await workers.close(box, session);
-    if ((removals.get(boxId) ?? 0) !== removed) return;
-    if (res?.ok === true) workerClosed(boxId, session);
-    else if (res?.code === 'not-mail') {
+    if (!live()) return;
+    if (res?.ok === true) {
+      job.closed = true;
+      workerClosed(boxId, session);
+    } else if (res?.code === 'not-mail') {
       if (!notMail.has(boxId)) notMail.set(boxId, new Set());
       notMail.get(boxId).add(session);
     } else if (res?.code === 'attached') {
@@ -1772,13 +1810,22 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // The starter killed `session`: every open thread naming it, read now (one may have changed while
-  // the close ran), closes WORKER_CLOSED_REASON, which drops what was undelivered. No note, nothing
-  // logged. Then the box is re-probed.
+  // The starter killed `session`. Every open thread naming it is read now (one may have changed while
+  // the close ran, and nothing was handed to the session meanwhile). One whose PEER is the session and
+  // that holds an undelivered message from its starter (it arrived during the close) ends as a gone
+  // worker's does (`workerGone`: the `agent-gone` note, then `worker ended`), so its lead learns the
+  // message was not delivered. Every other one closes WORKER_CLOSED_REASON, which drops what was
+  // undelivered: no note, nothing logged. Then the box is re-probed.
   function workerClosed(boxId, session) {
-    for (const t of threadsNaming({ boxId, session })) {
+    const me = { boxId, session };
+    const at = now();
+    for (const t of threadsNaming(me)) {
       if (t.state !== 'open') continue;
       try {
+        if (sideOf(t, me) === 'peer' && t.messages.some((m) => m.from === 'starter' && UNDELIVERED.includes(m.state))) {
+          workerGone(t, me, at);
+          continue;
+        }
         endThread(t.id, WORKER_CLOSED_REASON);
         watching.delete(t.peer.boxId, t.peer.session, t.id);
         forget(t.id);
@@ -1868,6 +1915,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     quietSince.delete(boxId);
     notMail.delete(boxId);
     attachedAt.delete(boxId);
+    // A close under way finds its record gone and writes nothing back (closeIdle).
+    closing.delete(boxId);
   }
 
   // The operator's close. False for an unknown thread and for one already closed.
