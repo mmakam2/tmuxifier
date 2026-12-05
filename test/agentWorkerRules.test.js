@@ -1,17 +1,24 @@
 import { describe, expect, test } from 'vitest';
 import {
+  CLOSE_IDLE_DEFAULT,
+  CLOSE_IDLE_MAX,
+  CLOSE_IDLE_MIN,
   EMPTY_WORKERS,
   MAX_PROJECTS,
   PROJECT_NAME_RE,
   WORKER_AGENTS,
   WORKER_DIR_RE,
   WORKER_MODES,
+  WORKER_ORIGINS,
   WORKER_PREFIX,
+  WORKER_SESSION_RE,
   WORKERS_MAX_DEFAULT,
   WORKERS_MAX_LIMIT,
   isWorkerDir,
+  isWorkerSession,
   normalizeWorkers,
   runningWorkers,
+  workerQuiet,
   workerSessionName,
 } from '../src/server/agentWorkerRules.js';
 import { SESSION_NAME_RE } from '../src/server/sshCommand.js';
@@ -21,8 +28,10 @@ describe('constants', () => {
     expect([MAX_PROJECTS, WORKERS_MAX_LIMIT, WORKERS_MAX_DEFAULT, WORKER_PREFIX]).toEqual([8, 8, 3, 'worker-']);
     expect(WORKER_MODES).toEqual(['interactive']);
     expect(WORKER_AGENTS).toEqual({ claude: { launch: 'claude', kind: 'claude' } });
-    expect(EMPTY_WORKERS).toEqual({ projects: [], mailStart: false, max: 3 });
-    for (const o of [WORKER_MODES, WORKER_AGENTS, WORKER_AGENTS.claude, EMPTY_WORKERS, EMPTY_WORKERS.projects])
+    expect(EMPTY_WORKERS).toEqual({ projects: [], mailStart: false, max: 3, closeIdleMin: null });
+    expect([CLOSE_IDLE_MIN, CLOSE_IDLE_MAX, CLOSE_IDLE_DEFAULT]).toEqual([5, 1440, 30]);
+    expect(WORKER_ORIGINS).toEqual(['mail', 'operator']);
+    for (const o of [WORKER_MODES, WORKER_AGENTS, WORKER_AGENTS.claude, WORKER_ORIGINS, EMPTY_WORKERS, EMPTY_WORKERS.projects])
       expect(Object.isFrozen(o)).toBe(true);
     expect(PROJECT_NAME_RE.test('a0-b')).toBe(true);
     expect(WORKER_DIR_RE.test('/opt/x')).toBe(true);
@@ -51,7 +60,7 @@ describe('isWorkerDir', () => {
 describe('normalizeWorkers', () => {
   test('fills defaults and keeps order', () => {
     expect(normalizeWorkers({ projects: [{ name: 'api', dir: '/opt/billing-api' }, { name: 'web', dir: '/opt/web', trust: true }] }))
-      .toEqual({ projects: [{ name: 'api', dir: '/opt/billing-api', trust: false }, { name: 'web', dir: '/opt/web', trust: true }], mailStart: false, max: 3 });
+      .toEqual({ projects: [{ name: 'api', dir: '/opt/billing-api', trust: false }, { name: 'web', dir: '/opt/web', trust: true }], mailStart: false, max: 3, closeIdleMin: null });
   });
   test('an empty object is the empty record, as a fresh copy', () => {
     const w = normalizeWorkers({});
@@ -91,6 +100,16 @@ describe('normalizeWorkers', () => {
     expect(() => normalizeWorkers({ max: NaN })).toThrow('max must be 1 to 8');
     expect(normalizeWorkers({}).max).toBe(3);
   });
+  test('closeIdleMin is null when absent or null, and an integer 5 to 1440 is kept', () => {
+    expect(normalizeWorkers({}).closeIdleMin).toBeNull();
+    expect(normalizeWorkers({ closeIdleMin: undefined }).closeIdleMin).toBeNull();
+    expect(normalizeWorkers({ closeIdleMin: null }).closeIdleMin).toBeNull();
+    for (const n of [5, 30, 1440]) expect(normalizeWorkers({ closeIdleMin: n }).closeIdleMin).toBe(n);
+  });
+  test('closeIdleMin outside the range, or not an integer, is refused and never clamped or parsed', () => {
+    for (const bad of [4, 1441, 0, -5, 30.5, '30', true, false, NaN, Infinity, [], {}, [30]])
+      expect(() => normalizeWorkers({ closeIdleMin: bad }), JSON.stringify(bad)).toThrow('closeIdleMin must be 5 to 1440');
+  });
   test('trust and mailStart are on only for a literal true', () => {
     const w = normalizeWorkers({ projects: [{ name: 'api', dir: '/opt/x', trust: 'yes' }], mailStart: 1 });
     expect(w.projects[0].trust).toBe(false);
@@ -100,7 +119,7 @@ describe('normalizeWorkers', () => {
   });
   test('only the three project fields survive', () => {
     const w = normalizeWorkers({ projects: [{ name: 'api', dir: '/opt/x', launch: 'rm -rf /', mode: 'x' }], extra: 1 });
-    expect(w).toEqual({ projects: [{ name: 'api', dir: '/opt/x', trust: false }], mailStart: false, max: 3 });
+    expect(w).toEqual({ projects: [{ name: 'api', dir: '/opt/x', trust: false }], mailStart: false, max: 3, closeIdleMin: null });
   });
   test('the result does not share the input objects', () => {
     const input = { name: 'api', dir: '/opt/x' };
@@ -152,5 +171,104 @@ describe('runningWorkers', () => {
   });
   test('claude with a version suffix is claude, and the prefix must lead the name', () => {
     expect(runningWorkers([{ session: 'worker-a-1', cmd: 'claude-2.1' }, { session: 'my-worker-a-1', cmd: 'claude' }])).toBe(1);
+  });
+});
+
+describe('WORKER_SESSION_RE and isWorkerSession', () => {
+  test('a worker session is worker-<project>-<n>, n from 1', () => {
+    for (const ok of ['worker-api-1', 'worker-my-api-12', 'worker-a-9999', `worker-${'a'.repeat(24)}-1`, 'worker-0a-1'])
+      expect(isWorkerSession(ok), ok).toBe(true);
+  });
+  test('anything else is not one', () => {
+    for (const bad of [
+      'worker-api-0', 'worker-api', 'worker--1', 'worker-API-1', 'web', 'worker-api-01', 'worker-api-10000',
+      'worker-api-1-2x', 'worker-api-x', 'xworker-api-1', 'worker-api-1\n', 'worker-a_b-1', `worker-${'a'.repeat(25)}-1`,
+      'worker-', '', 'Worker-api-1',
+    ]) expect(isWorkerSession(bad), JSON.stringify(bad)).toBe(false);
+    for (const bad of [7, null, undefined, {}, ['worker-api-1'], true]) expect(isWorkerSession(bad)).toBe(false);
+  });
+  test('worker-api-1-2 reads as project api-1 number 2, which is a worker name', () => {
+    expect(isWorkerSession('worker-api-1-2')).toBe(true);
+  });
+  test('every name workerSessionName builds is one, and one SESSION_NAME_RE accepts', () => {
+    for (const project of ['a', 'api', 'my-api', 'a'.repeat(24)]) {
+      const name = workerSessionName(project, ['x']);
+      expect(isWorkerSession(name)).toBe(true);
+      expect(SESSION_NAME_RE.test(name)).toBe(true);
+    }
+    expect(WORKER_SESSION_RE.source).toBe('^worker-[a-z0-9][a-z0-9-]{0,23}-[1-9][0-9]{0,3}$');
+  });
+});
+
+describe('workerQuiet', () => {
+  const row = (session, pane, cmd) => ({ session, windowId: '@1', pane, index: 0, active: true, zoomed: false, cmd });
+  const mark = (session, state) => ({ session, state, cause: null, ts: 1 });
+  // A worker that is quiet in every respect; each test breaks one thing.
+  const quiet = (over = {}) => ({
+    session: 'worker-api-1',
+    panes: [row('worker-api-1', '%1', 'claude')],
+    marks: { '%1': mark('worker-api-1', 'ready') },
+    sessions: [{ name: 'worker-api-1', attached: false }],
+    ...over,
+  });
+  test('true when it runs claude, every mark of it is ready and nobody is attached', () => {
+    expect(workerQuiet(quiet())).toBe(true);
+  });
+  test('false while a viewer is attached, and false when attached is not the boolean false', () => {
+    expect(workerQuiet(quiet({ sessions: [{ name: 'worker-api-1', attached: true }] }))).toBe(false);
+    for (const attached of [undefined, null, 0, '', 'false']) {
+      const row1 = attached === undefined ? { name: 'worker-api-1' } : { name: 'worker-api-1', attached };
+      expect(workerQuiet(quiet({ sessions: [row1] })), String(attached)).toBe(false);
+    }
+  });
+  test('false without a row of that name in sessions, or when sessions is not an array', () => {
+    expect(workerQuiet(quiet({ sessions: [] }))).toBe(false);
+    expect(workerQuiet(quiet({ sessions: [{ name: 'worker-api-2', attached: false }, { name: 'main', attached: false }] }))).toBe(false);
+    for (const sessions of [null, undefined, {}, 'x', { 'worker-api-1': { attached: false } }])
+      expect(workerQuiet(quiet({ sessions })), JSON.stringify(sessions)).toBe(false);
+    expect(workerQuiet(quiet({ sessions: [null, 7, { name: 'worker-api-1', attached: false }] }))).toBe(true);
+  });
+  test('false while any mark of the session is working or blocked, however many are ready', () => {
+    for (const state of ['working', 'blocked', 'done', 'idle', 'bogus', undefined]) {
+      expect(workerQuiet(quiet({ marks: { '%1': mark('worker-api-1', state) } })), String(state)).toBe(false);
+      expect(workerQuiet(quiet({ marks: { '%1': mark('worker-api-1', 'ready'), '%2': mark('worker-api-1', state) } })), `sibling ${state}`).toBe(false);
+    }
+  });
+  test('false when no mark names the session, however the marks are given', () => {
+    expect(workerQuiet(quiet({ marks: {} }))).toBe(false);
+    expect(workerQuiet(quiet({ marks: { '%9': mark('worker-web-1', 'ready') } }))).toBe(false);
+    for (const marks of [null, undefined, 'x', 7, true]) expect(workerQuiet(quiet({ marks })), String(marks)).toBe(false);
+  });
+  test('a mark of another session never counts, for or against', () => {
+    expect(workerQuiet(quiet({ marks: { '%1': mark('worker-api-1', 'ready'), '%2': mark('main', 'working') } }))).toBe(true);
+    expect(workerQuiet(quiet({ marks: { '%1': mark('worker-api-1', 'ready'), '%2': null, '%3': 'x' } }))).toBe(true);
+  });
+  test('a mark that sits on a null-prototype object, as parsePaneMarks builds it, is read', () => {
+    const marks = Object.assign(Object.create(null), { '%1': mark('worker-api-1', 'ready') });
+    expect(workerQuiet(quiet({ marks }))).toBe(true);
+  });
+  test('false when no pane of the session runs claude, or the panes are not a list', () => {
+    expect(workerQuiet(quiet({ panes: [row('worker-api-1', '%1', 'zsh')] }))).toBe(false);
+    expect(workerQuiet(quiet({ panes: [row('worker-api-2', '%1', 'claude'), row('main', '%2', 'claude')] }))).toBe(false);
+    expect(workerQuiet(quiet({ panes: [row('worker-api-1', '%1', 'codex')] }))).toBe(false);
+    expect(workerQuiet(quiet({ panes: [] }))).toBe(false);
+    for (const panes of [null, undefined, {}, 'x']) expect(workerQuiet(quiet({ panes })), String(panes)).toBe(false);
+  });
+  test('any pane of the session running claude is enough, and a version suffix is claude', () => {
+    expect(workerQuiet(quiet({ panes: [row('worker-api-1', '%1', 'zsh'), row('worker-api-1', '%2', 'claude-2.1')] }))).toBe(true);
+    expect(workerQuiet(quiet({ panes: [null, 7, row('worker-api-1', '%2', 'claude')] }))).toBe(true);
+  });
+  test('false for a session that is not a worker session, even when everything else is quiet', () => {
+    for (const session of ['main', 'worker-api', 'worker-api-0', 'worker-API-1', 7, null, undefined]) {
+      expect(workerQuiet({
+        session,
+        panes: [row(session, '%1', 'claude')],
+        marks: { '%1': mark(session, 'ready') },
+        sessions: [{ name: session, attached: false }],
+      }), String(session)).toBe(false);
+    }
+  });
+  test('a call with nothing in it is false, never a throw', () => {
+    expect(workerQuiet({})).toBe(false);
   });
 });

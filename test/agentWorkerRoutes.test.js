@@ -140,31 +140,59 @@ test('GET answers the default record for an untouched box, and whether messaging
   const { orders } = await boot();
   const res = await route('GET', `/api/boxes/${orders.id}/workers`);
   expect(res.statusCode).toBe(200);
-  expect(res.json()).toEqual({ workers: { projects: [], mailStart: false, max: 3 }, mail: false });
+  expect(res.json()).toEqual({ workers: { projects: [], mailStart: false, max: 3, closeIdleMin: null }, mail: false });
   await app.close(); app = null;
   await fs.rm(dir, { recursive: true, force: true });
   const { orders: o2 } = await boot({ withMail: true });
-  expect((await route('GET', `/api/boxes/${o2.id}/workers`)).json()).toEqual({ workers: { projects: [], mailStart: false, max: 3 }, mail: true });
+  expect((await route('GET', `/api/boxes/${o2.id}/workers`)).json()).toEqual({ workers: { projects: [], mailStart: false, max: 3, closeIdleMin: null }, mail: true });
 });
 
-test('PUT then GET round-trips the record; only projects, mailStart and max are taken', async () => {
+test('PUT then GET round-trips the record; only projects, mailStart, max and closeIdleMin are taken', async () => {
   const { orders, billing } = await boot();
   const payload = {
     projects: [{ name: 'api', dir: '/opt/billing-api', trust: true }, { name: 'web', dir: '/opt/web' }],
-    mailStart: true, max: 2,
+    mailStart: true, max: 2, closeIdleMin: 30,
     extra: 'ignored', version: 9,
   };
   const put = await route('PUT', `/api/boxes/${orders.id}/workers`, { payload });
   expect(put.statusCode).toBe(200);
   const expected = {
     projects: [{ name: 'api', dir: '/opt/billing-api', trust: true }, { name: 'web', dir: '/opt/web', trust: false }],
-    mailStart: true, max: 2,
+    mailStart: true, max: 2, closeIdleMin: 30,
   };
   expect(put.json()).toEqual({ workers: expected });
   expect((await route('GET', `/api/boxes/${orders.id}/workers`)).json()).toEqual({ workers: expected, mail: false });
   expect(await workerStore.get(orders.id)).toEqual(expected);
   // the other box is untouched
   expect((await route('GET', `/api/boxes/${billing.id}/workers`)).json().workers.projects).toEqual([]);
+});
+
+test('PUT omitting closeIdleMin stores null, so the setting is off again; null is off too', async () => {
+  const { orders } = await boot();
+  const url = `/api/boxes/${orders.id}/workers`;
+  expect((await route('PUT', url, { payload: { projects: [], closeIdleMin: 5 } })).json().workers.closeIdleMin).toBe(5);
+  const omitted = await route('PUT', url, { payload: { projects: [] } });
+  expect(omitted.statusCode).toBe(200);
+  expect(omitted.json().workers.closeIdleMin).toBeNull();
+  expect((await route('GET', url)).json().workers.closeIdleMin).toBeNull();
+  expect((await route('PUT', url, { payload: { closeIdleMin: 1440 } })).json().workers.closeIdleMin).toBe(1440);
+  const nulled = await route('PUT', url, { payload: { closeIdleMin: null } });
+  expect([nulled.statusCode, nulled.json().workers.closeIdleMin]).toEqual([200, null]);
+  expect((await workerStore.get(orders.id)).closeIdleMin).toBeNull();
+});
+
+test('PUT with a closeIdleMin the rule refuses is 400 with the rule\'s message and stores nothing', async () => {
+  const { orders } = await boot();
+  const url = `/api/boxes/${orders.id}/workers`;
+  for (const closeIdleMin of [4, 1441, 30.5, '30', true, 0, -1]) {
+    const res = await route('PUT', url, { payload: { projects: [], closeIdleMin } });
+    expect([res.statusCode, res.json()], JSON.stringify(closeIdleMin)).toEqual([400, { error: 'closeIdleMin must be 5 to 1440' }]);
+  }
+  expect(await workerStore.all()).toEqual({});
+  // a refused value does not undo a record that was there
+  await route('PUT', url, { payload: { projects: [], closeIdleMin: 30 } });
+  expect((await route('PUT', url, { payload: { projects: [], closeIdleMin: 4 } })).statusCode).toBe(400);
+  expect((await workerStore.get(orders.id)).closeIdleMin).toBe(30);
 });
 
 test('PUT with a rule failure is 400 with the rule\'s message and stores nothing', async () => {

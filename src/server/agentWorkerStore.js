@@ -2,12 +2,15 @@ import path from 'node:path';
 import { readJson, writeJson } from './jsonFile.js';
 import { EMPTY_WORKERS, normalizeWorkers } from './agentWorkerRules.js';
 
-// data/agent-workers.json: { version: 1, boxes: { <box id>: { projects, mailStart, max } } }, 0o600.
-// The record's shape and rules are agentWorkerRules.js's; this file only keeps them.
+// data/agent-workers.json: { version: 1, boxes: { <box id>: { projects, mailStart, max, closeIdleMin } } }, 0o600.
+// The record's shape and rules are agentWorkerRules.js's; this file only keeps them. A record
+// written before `closeIdleMin` existed has no such key and loads with it `null` (off), because
+// every stored entry passes through `normalizeWorkers` on load; `clone` below names the fields
+// it copies, so a field added to the record must be added there too.
 // Loaded once, kept in memory, every mutation serialised on one promise chain. Box ids are
 // user-controlled keys, so the in-memory map has no prototype.
 
-const clone = (r) => ({ projects: r.projects.map((p) => ({ ...p })), mailStart: r.mailStart, max: r.max });
+const clone = (r) => ({ projects: r.projects.map((p) => ({ ...p })), mailStart: r.mailStart, max: r.max, closeIdleMin: r.closeIdleMin });
 
 export function createAgentWorkerStore({ dataDir }) {
   const file = path.join(dataDir, 'agent-workers.json');

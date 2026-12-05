@@ -2330,9 +2330,11 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     if (!box) return;
     const body = req.body;
     if (!isPlainBody(body)) return reply.code(400).send({ error: 'workers must be an object' });
-    // Only the record's three fields; anything else in the body is ignored. The rules run here
-    // too so a refused record is a 400 with the rule's message, and a write failure is not.
-    const raw = { projects: body.projects, mailStart: body.mailStart, max: body.max };
+    // Only the record's four fields; anything else in the body is ignored. A field the body
+    // leaves out is the rules' default (an omitted `closeIdleMin` is off), not the stored value.
+    // The rules run here too so a refused record is a 400 with the rule's message, and a write
+    // failure is not.
+    const raw = { projects: body.projects, mailStart: body.mailStart, max: body.max, closeIdleMin: body.closeIdleMin };
     try { normalizeWorkers(raw); } catch (e) { return reply.code(400).send({ error: e?.message || 'invalid workers' }); }
     return { workers: await agentWorkers.store.set(box.id, raw) };
   });

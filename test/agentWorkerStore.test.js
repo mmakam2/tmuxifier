@@ -11,6 +11,7 @@ const record = (name = 'billing', extra = {}) => ({
   projects: [{ name, dir: `/opt/${name}-api`, trust: false }],
   mailStart: false,
   max: 3,
+  closeIdleMin: null,
   ...extra,
 });
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'workers-')); s = createAgentWorkerStore({ dataDir: dir }); });
@@ -24,7 +25,7 @@ describe('agentWorkerStore', () => {
 
   test('set then get round-trips the normalized record, and a new store reads it back', async () => {
     const out = await s.set('a', { projects: [{ name: 'billing', dir: '/opt/billing-api', trust: true, extra: 'dropped' }], mailStart: true, max: 5, junk: 1 });
-    const want = { projects: [{ name: 'billing', dir: '/opt/billing-api', trust: true }], mailStart: true, max: 5 };
+    const want = { projects: [{ name: 'billing', dir: '/opt/billing-api', trust: true }], mailStart: true, max: 5, closeIdleMin: null };
     expect(out).toEqual(want);
     expect(await s.get('a')).toEqual(want);
     const s2 = createAgentWorkerStore({ dataDir: dir });
@@ -140,8 +141,61 @@ describe('agentWorkerStore', () => {
     expect(await s.get('huge')).toEqual(EMPTY_WORKERS);
     expect(await s.get('junk')).toEqual(EMPTY_WORKERS);
     expect(await s.get('nul')).toEqual(EMPTY_WORKERS);
-    expect(await s.get('good')).toEqual({ projects: [{ name: 'billing', dir: '/opt/billing-api', trust: false }], mailStart: true, max: 2 });
+    expect(await s.get('good')).toEqual({ projects: [{ name: 'billing', dir: '/opt/billing-api', trust: false }], mailStart: true, max: 2, closeIdleMin: null });
     expect(Object.keys(await s.all())).toEqual(['good']);
+  });
+
+  test('closeIdleMin is kept, from the first set to a new store, and in the file', async () => {
+    const out = await s.set('a', record('billing', { closeIdleMin: 30 }));
+    expect(out.closeIdleMin).toBe(30);
+    expect((await s.get('a')).closeIdleMin).toBe(30);
+    expect((await s.all()).a.closeIdleMin).toBe(30);
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8')).boxes.a.closeIdleMin).toBe(30);
+    expect((await createAgentWorkerStore({ dataDir: dir }).get('a')).closeIdleMin).toBe(30);
+    // Setting it again without the key is "off", not "keep what was stored".
+    expect((await s.set('a', record('billing', { closeIdleMin: undefined }))).closeIdleMin).toBeNull();
+    expect((await s.get('a')).closeIdleMin).toBeNull();
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8')).boxes.a.closeIdleMin).toBeNull();
+  });
+
+  test('a stored record written before the setting existed loads with closeIdleMin null', async () => {
+    fs.writeFileSync(file(), JSON.stringify({
+      version: 1,
+      boxes: { old: { projects: [{ name: 'billing', dir: '/opt/billing-api', trust: true }], mailStart: true, max: 2 } },
+    }));
+    const want = { projects: [{ name: 'billing', dir: '/opt/billing-api', trust: true }], mailStart: true, max: 2, closeIdleMin: null };
+    expect(await s.get('old')).toEqual(want);
+    expect((await s.all()).old).toEqual(want);
+  });
+
+  test('a stored closeIdleMin outside the rule drops the entry like any other bad field', async () => {
+    fs.writeFileSync(file(), JSON.stringify({
+      version: 1,
+      boxes: {
+        low: { projects: [], mailStart: true, max: 3, closeIdleMin: 4 },
+        text: { projects: [], mailStart: true, max: 3, closeIdleMin: '30' },
+        fine: { projects: [], mailStart: true, max: 3, closeIdleMin: 1440 },
+      },
+    }));
+    const saved = console.error;
+    const logged = [];
+    console.error = (...a) => { logged.push(a.join(' ')); };
+    try {
+      expect(Object.keys(await s.all())).toEqual(['fine']);
+    } finally {
+      console.error = saved;
+    }
+    expect(logged).toEqual([
+      '[tmuxifier] agent workers: dropped the stored settings of box "low": closeIdleMin must be 5 to 1440',
+      '[tmuxifier] agent workers: dropped the stored settings of box "text": closeIdleMin must be 5 to 1440',
+    ]);
+    expect((await s.get('fine')).closeIdleMin).toBe(1440);
+  });
+
+  test('an invalid closeIdleMin on set rejects with the rule message and writes nothing', async () => {
+    await expect(s.set('a', { closeIdleMin: 4 })).rejects.toThrow('closeIdleMin must be 5 to 1440');
+    expect(fs.existsSync(file())).toBe(false);
+    expect(await s.get('a')).toEqual(EMPTY_WORKERS);
   });
 
   test('removeBox drops the entry, from memory and from the file', async () => {
