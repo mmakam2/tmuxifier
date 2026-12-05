@@ -235,10 +235,8 @@ import {
 //
 // "Held" (agentMailWatch.js `createHeld`): the state is first seen at one look, and judged at a
 // later look once the time has passed AND the box's `listingSeq` is higher than at that first
-// look. A look whose `listingSeq` is the one the previous look of that hold already saw shows
-// nothing new and is skipped, so what judges is a read taken after the time has passed: the hub
-// is called more often than once per applied read (above). With no clock (`listingSeq` null) time
-// alone judges. Any look that does not match clears the hold: a working or blocked receiver, an
+// look, so looks at one read judge nothing however many there are: the hub is called more often
+// than once per applied read (above). With no clock (`listingSeq` null) time alone judges. Any look that does not match clears the hold: a working or blocked receiver, an
 // unreachable box (`unknown`), an unmarked agent pane, a reply, a note already standing. A note is
 // added only while `noteAllowed`: once per silence, whatever its kind, derived from the thread, so
 // a restart repeats nothing.
@@ -1343,7 +1341,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // ---- status notes (header) ----
 
   const held = createHeld();
-  const looks = new Map(); // thread id -> { key, kind, seq }: the hold under way on its watched message
+  const looks = new Map(); // thread id -> { key, kind }: the hold under way on its watched message
 
   // The box's listing clock, or null when there is none.
   function seqOf(boxId) {
@@ -1400,11 +1398,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
         const look = looks.get(id);
         if (look && (look.key !== key || look.kind !== kind)) forget(id);
         if (kind === null) continue;
-        // A look at the read the previous look of this hold already saw shows nothing new: what
-        // judges is a newer read once the time has passed (header).
-        const same = looks.get(id);
-        if (same && seq !== null && same.seq === seq) continue;
-        looks.set(id, { key, kind, seq });
+        looks.set(id, { key, kind });
         if (!held.check(key, true, kind === 'turn-ended' ? NOTE_ENDED_MS : NOTE_GONE_MS, at, seq)) continue;
         forget(id);
         store.addNote(id, kind);

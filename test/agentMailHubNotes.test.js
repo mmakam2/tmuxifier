@@ -79,7 +79,7 @@ describe('agentMailHub notes: turn ended', () => {
   test('a silent turn end wakes the lead once, after 60 s on a newer read', async () => {
     const { t } = await deliverTask();
     h.marks.b.main = mark('ready');
-    h.look('b'); h.clock += 59000; h.look('b');
+    h.look('b'); h.clock += 59000; h.hub.boxChanged('b'); // the hold's first read, looked at again
     expect(liveNotes(t)).toHaveLength(0);
     h.clock += 1000; h.hub.boxChanged('b'); // time passed, same read
     expect(liveNotes(t)).toHaveLength(0);
