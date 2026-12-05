@@ -730,6 +730,122 @@ describe('agentMailHub notes: a worker that is gone', () => {
     expect(w.done).toBe(false);
   });
 
+  // The worker reports on the delivered task while the lead works (no waiter): the report waits, queued.
+  async function workerReports(body = 'the api is built') {
+    const { t } = await deliverWorkerTask();
+    expect(await h.hub.reply(W, t, body)).toMatchObject({ ok: true });
+    const report = entries(t).findLast((x) => x.from === 'peer' && x.kind === 'reply');
+    expect(report.state).toBe('queued');
+    return { t, report };
+  }
+  const reportWake = (t, report) => wakeText({ messageId: report.id, threadId: t, from: 'billing/worker-api-1', body: report.body, kind: 'reply', role: 'starter' });
+
+  test('a report the lead had not taken survives the close: the next waiter gets its ordinary wake, ack delivers it, and no note is added', async () => {
+    const { t, report } = await workerReports();
+    workerEnds();
+    lookGone();
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(entries(t).find((x) => x.id === report.id).state).toBe('queued');
+    expect(allNotes(t)).toHaveLength(0);
+    h.marks.o.main = mark('ready');
+    const got = await h.hub.waitMail(O, '%1', ac.signal);
+    expect(got).toEqual({ messageId: report.id, text: reportWake(t, report) });
+    expect(await h.hub.ack(O, report.id)).toBe(true);
+    expect(entries(t).find((x) => x.id === report.id).state).toBe('delivered');
+    expect(allNotes(t)).toHaveLength(0);
+    expect((await h.hub.inbox(O)).text).toBe('inbox empty');
+  });
+
+  test('a report and a later unanswered lead message: the report comes first, then the note', async () => {
+    const { t, report } = await workerReports('half of it is built');
+    await deliverBy(W, '%2', () => h.hub.reply(O, t, 'and the other half?'));
+    workerEnds();
+    lookGone();
+    expect(entries(t).map((x) => [x.kind, x.from, x.state])).toEqual([
+      ['task', 'starter', 'delivered'], ['reply', 'peer', 'queued'], ['reply', 'starter', 'delivered'], ['note', 'peer', 'queued'],
+    ]);
+    const [n] = allNotes(t);
+    h.marks.o.main = mark('ready');
+    const first = await h.hub.waitMail(O, '%1', ac.signal);
+    expect(first).toEqual({ messageId: report.id, text: reportWake(t, report) });
+    expect(await h.hub.ack(O, report.id)).toBe(true);
+    const second = await h.hub.waitMail(O, '%1', ac.signal);
+    expect(second).toEqual({ messageId: n.id, text: noteWake({ messageId: n.id, ...workerNote(t, true) }) });
+  });
+
+  test('tmx inbox lists a kept report before the note, each in its own words', async () => {
+    const { t, report } = await workerReports('half of it is built');
+    await deliverBy(W, '%2', () => h.hub.reply(O, t, 'and the other half?'));
+    workerEnds();
+    lookGone();
+    expect((await h.hub.inbox(O)).text).toBe([
+      renderInbox([{ messageId: report.id, threadId: t, from: 'billing/worker-api-1', body: report.body, kind: 'reply', role: 'starter' }]),
+      noteText(workerNote(t, true)),
+    ].join('\n\n'));
+  });
+
+  test('a kept report whose permission is gone at hand-off is dropped, not handed; the note still goes', async () => {
+    const { t, report } = await workerReports('half of it is built');
+    await deliverBy(W, '%2', () => h.hub.reply(O, t, 'and the other half?'));
+    workerEnds();
+    lookGone();
+    await h.setPolicy('b', { receive: false });
+    h.marks.o.main = mark('ready');
+    const [n] = allNotes(t);
+    const got = await h.hub.waitMail(O, '%1', ac.signal);
+    expect(got.messageId).toBe(n.id);
+    expect(entries(t).find((x) => x.id === report.id).state).toBe('dropped');
+    expect(thread(t).reason).toBe('worker ended');
+  });
+
+  test('a worker that started the thread and is gone: the other side\'s undelivered message to it is dropped', async () => {
+    await h.setPolicy('b', { send: true, sendTo: [], receive: true, receiveFrom: ['o'] });
+    h.marks.b[W.session] = mark('working');
+    const s = await h.hub.send(W, './main', 'which schema version?');
+    await h.hub.read(B, s.threadId);
+    expect(await h.hub.reply(B, s.threadId, 'version 3')).toMatchObject({ ok: true });
+    const answer = entries(s.threadId).findLast((x) => x.from === 'peer');
+    expect(answer.state).toBe('queued');
+    workerEnds();
+    lookGone();
+    expect(thread(s.threadId)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+    expect(entries(s.threadId).find((x) => x.id === answer.id).state).toBe('dropped');
+    // the next worker-api-1 is handed nothing
+    h.marks.b[W.session] = mark('ready');
+    const w = watch(h.hub.waitMail(W, '%9', ac.signal));
+    h.look('b');
+    await flush();
+    expect(w.done).toBe(false);
+  });
+
+  test('a kept report survives a restart queued and is handed once', async () => {
+    const { t, report } = await workerReports();
+    workerEnds();
+    lookGone();
+    await h.store.whenIdle();
+    const reloaded = createAgentMailStore({ dataDir: h.dir, now: () => h.clock });
+    await reloaded.load();
+    h.store = reloaded;
+    h.hub = h.makeHub({ store: reloaded });
+    expect(entries(t).find((x) => x.id === report.id).state).toBe('queued');
+    h.marks.o.main = mark('ready');
+    expect(await h.hub.waitMail(O, '%1', ac.signal)).toEqual({ messageId: report.id, text: reportWake(t, report) });
+    const other = watch(h.hub.waitMail(O, '%2', ac.signal));
+    await flush();
+    expect(other.done).toBe(false);
+    expect(await h.hub.ack(O, report.id)).toBe(true);
+    await reloaded.whenIdle();
+  });
+
+  test('the starter\'s box removed: a kept report is dropped too', async () => {
+    const { t, report } = await workerReports();
+    workerEnds();
+    lookGone();
+    h.boxes = h.boxes.filter((b) => b.id !== 'o');
+    await h.hub.boxRemoved('o');
+    expect(entries(t).find((x) => x.id === report.id).state).toBe('dropped');
+  });
+
   test('a throw while closing one of a worker\'s threads does not skip its others', async () => {
     const { t: first } = await deliverWorkerTask();
     const { t: second } = await deliverWorkerTask();

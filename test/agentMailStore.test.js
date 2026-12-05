@@ -1111,41 +1111,59 @@ describe('agentMailStore: notes', () => {
     expect(Object.hasOwn(s.thread(t.id).messages[0], 'note')).toBe(false);
   });
 
-  test('a close drops an undelivered note, except a worker-ended close', () => {
+  test('a close drops everything undelivered, except what the peer\'s side sent on a worker-ended close', () => {
     const s = make();
     for (const reason of ['operator', 'permission withdrawn', 'box removed', 'storage limit', WORKER_FAILED_REASON, WORKER_CLOSED_REASON]) {
       const t = started(s);
+      s.addMessage(t.id, { from: 'peer', body: 'a report' });
       const n = s.addNote(t.id, 'turn-ended');
       expect(s.closeThread(t.id, reason), reason).toBe(true);
       expect(s.thread(t.id), reason).toMatchObject({ state: 'closed', reason });
-      expect(s.thread(t.id).messages.map((m) => m.state), reason).toEqual(['dropped', 'dropped']);
-      expect(s.thread(t.id).messages[1].id).toBe(n.id);
+      expect(s.thread(t.id).messages.map((m) => m.state), reason).toEqual(['dropped', 'dropped', 'dropped']);
+      expect(s.thread(t.id).messages[2].id).toBe(n.id);
     }
-    // A worker ended: the lead's undelivered message goes, the note for the lead stays deliverable.
+    // A worker ended: the lead's undelivered message goes; the worker's report and the note for the
+    // lead stay deliverable.
     const t = started(s);
+    const report = s.addMessage(t.id, { from: 'peer', body: 'a report' });
+    s.addMessage(t.id, { from: 'starter', body: 'and the docs?' });
     const note = s.addNote(t.id, 'agent-gone');
     expect(s.closeThread(t.id, WORKER_ENDED_REASON)).toBe(true);
     const th = s.thread(t.id);
     expect(th).toMatchObject({ state: 'closed', reason: 'worker ended' });
-    expect(th.messages.map((m) => [m.kind, m.state])).toEqual([['task', 'dropped'], ['note', 'queued']]);
-    expect(th.messages[1]).toEqual(note);
+    expect(th.messages.map((m) => [m.kind, m.from, m.state])).toEqual([
+      ['task', 'starter', 'dropped'], ['reply', 'peer', 'queued'], ['reply', 'starter', 'dropped'], ['note', 'peer', 'queued'],
+    ]);
+    expect(th.messages[1]).toEqual(report);
+    expect(th.messages[3]).toEqual(note);
   });
 
-  test('a worker-ended close leaves a handed note handed and a delivered one delivered, and still drops handed messages', () => {
+  test('a worker-ended close leaves the peer\'s handed entries handed and a delivered one delivered, and drops the starter\'s handed message', () => {
     const s = make();
     const t = started(s);
     const m = s.addMessage(t.id, { from: 'peer', body: 'reply' });
     const n1 = s.addNote(t.id, 'turn-ended');
     const n2 = s.addNote(t.id, 'agent-gone');
+    const mine = s.addMessage(t.id, { from: 'starter', body: 'more' });
     s.setMessageState(t.id, m.id, 'handed', { handedAt: 3, handedPane: '%1' });
     s.setMessageState(t.id, n1.id, 'handed', { handedAt: 4, handedPane: '%2' });
     s.setMessageState(t.id, n2.id, 'delivered', { deliveredAt: 5 });
+    s.setMessageState(t.id, mine.id, 'handed', { handedAt: 6, handedPane: '%3' });
     s.closeThread(t.id, WORKER_ENDED_REASON);
-    expect(s.thread(t.id).messages.map((x) => x.state)).toEqual(['dropped', 'dropped', 'handed', 'delivered']);
+    expect(s.thread(t.id).messages.map((x) => x.state)).toEqual(['dropped', 'handed', 'handed', 'delivered', 'dropped']);
     // Closing again keeps the first reason and changes nothing.
     expect(s.closeThread(t.id, 'operator')).toBe(true);
     expect(s.thread(t.id)).toMatchObject({ reason: 'worker ended' });
-    expect(s.thread(t.id).messages.map((x) => x.state)).toEqual(['dropped', 'dropped', 'handed', 'delivered']);
+    expect(s.thread(t.id).messages.map((x) => x.state)).toEqual(['dropped', 'handed', 'handed', 'delivered', 'dropped']);
+  });
+
+  test('a worker-closed close still drops the peer\'s handed message', () => {
+    const s = make();
+    const t = started(s);
+    const m = s.addMessage(t.id, { from: 'peer', body: 'reply' });
+    s.setMessageState(t.id, m.id, 'handed', { handedAt: 3, handedPane: '%1' });
+    s.closeThread(t.id, WORKER_CLOSED_REASON);
+    expect(s.thread(t.id).messages.map((x) => x.state)).toEqual(['dropped', 'dropped']);
   });
 
   test('a note survives a reload, a handed one comes back queued, and a closed thread keeps its note', async () => {

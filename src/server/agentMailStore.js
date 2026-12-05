@@ -62,9 +62,12 @@ import { validUploadName } from './uploads.js';
 //     refuse a note on an empty thread, but its owner only notes a message it is waiting on, so a note is
 //     never a thread's first entry and `addMessage`'s first-message rule (`task`, then `reply`) is unchanged.
 //   - A close drops what was not delivered, a note included, except for the reason WORKER_ENDED_REASON: the
-//     worker a thread was addressed to has ended, the starter's own undelivered messages are dropped, and the
-//     note that says so stays queued (or handed) on the closed thread, because it is for the starter and the
-//     close is why it exists. WORKER_CLOSED_REASON (a worker closed for idleness) has no such exception.
+//     worker a thread was addressed to has ended, the starter's own undelivered messages are dropped, and
+//     every undelivered entry from the peer's side stays queued (or handed) on the closed thread: what the
+//     worker had already sent (its report, with its files) and the note that says it ended, because they are
+//     for the starter, which must still get a finished worker's report. Whoever closes a thread whose STARTER
+//     is the worker that ended drops those itself (the hub does). WORKER_CLOSED_REASON (a worker closed for
+//     idleness) has no such exception.
 
 const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'; // no i, l, o, 0, 1
 const ID_BODY = '[a-hj-km-np-z2-9]{8}';
@@ -91,7 +94,8 @@ export const FILE_REMOVED = Object.freeze([STORAGE_REASON, 'missing']);
 // The close of a thread whose target was an agent Tmuxifier started, when that start never became one.
 export const WORKER_FAILED_REASON = 'worker did not start';
 // The close of a thread whose target was a worker Tmuxifier closed for idleness, and of one whose worker ended
-// some other way. Only the second leaves a note deliverable on the closed thread (see the header).
+// some other way. Only the second leaves the peer side's undelivered entries (its report, the note) deliverable
+// on the closed thread (see the header).
 export const WORKER_CLOSED_REASON = 'worker closed';
 export const WORKER_ENDED_REASON = 'worker ended';
 // The kinds of note: the other agent ended its turn without replying, or is no longer running.
@@ -349,10 +353,11 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     if (t.state === 'closed') return true; // idempotent: the first reason stands
     t.state = 'closed';
     t.reason = reason;
-    // A worker that ended leaves its starter's note deliverable (see the header); everything else undelivered goes.
-    const keepNotes = reason === WORKER_ENDED_REASON;
+    // A worker that ended leaves what its side had sent, the note included, deliverable to the starter (see
+    // the header); everything else undelivered goes.
+    const keepPeer = reason === WORKER_ENDED_REASON;
     for (const m of t.messages) {
-      if (keepNotes && m.kind === 'note') continue;
+      if (keepPeer && m.from === 'peer') continue;
       if (m.state === 'queued' || m.state === 'handed') m.state = 'dropped';
     }
     t.activeAt = now();

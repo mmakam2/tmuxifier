@@ -43,10 +43,10 @@ import {
 //   boxChanged(boxId)              the box's markers were re-read (sweep, real-time refresh): starts
 //                                  are checked, gone workers and silences judged (Status notes, A
 //                                  worker that is gone, below), mail offered
-//   policyChanged()                closes every open thread whose permission is gone; drops a closed
-//                                  thread's note for a starter whose box is no longer listed
-//   boxRemoved(boxId)              closes the box's threads, drops the notes closed threads hold for
-//                                  its starters, ends its waiters
+//   policyChanged()                closes every open thread whose permission is gone; drops what a
+//                                  closed thread kept for a starter whose box is no longer listed
+//   boxRemoved(boxId)              closes the box's threads, drops what closed threads kept for its
+//                                  starters, ends its waiters
 //   closeThread(threadId, reason)  the operator's close (or a close for another reason the store
 //                                  knows); false for an unknown or closed thread
 //   listening(boxId)               { [session]: connected waiters }
@@ -162,9 +162,10 @@ import {
 // status calls listening (`who` calls a waiter listening once its pane's marker names its
 // session, whatever the state). Either way the thread's
 // permission is re-checked at that moment, and a thread whose permission is gone is closed
-// instead; the one closed thread that delivers anything, a note a `worker ended` close left for
-// its starter, has no permission to re-check (A worker that is gone, below). `ack` confirms a
-// handed message; a waiter
+// instead. A `worker ended` close keeps the worker side's undelivered entries for the starter: the
+// note has no permission to re-check, and a kept message refused at that moment is dropped, the
+// thread being closed already (A worker that is gone, below). `ack` confirms a handed message; a
+// waiter
 // that connects puts back to `queued` the session's handed messages that were handed on its own
 // pane or more than REOFFER_MS ago, so a wake lost inside a dying Claude Code is offered again.
 // It also ends, idle, any older held waiter of the same session and pane: the box runs one
@@ -191,10 +192,11 @@ import {
 // `pending` is the hub's index of where undelivered mail may be: per recipient session, the ids
 // of threads that may hold a `queued`/`handed` message addressed to it. It is a SUPERSET: built
 // from the store once, when the hub is created (the store must be loaded by then), an id is added
-// on every message and note the hub queues (the hub is the only writer of both), and an id is removed
-// only after reading that thread from the store and finding nothing deliverable for that session
-// (the thread gone, or closed with no note left for that session as its starter). So the hot paths (boxChanged after every sweep, a waiter
-// connecting) copy only the threads that have mail for that one session, and only when someone
+// on every message and note the hub queues (the hub is the only writer of both), and an id is
+// removed only after reading that thread from the store and finding nothing deliverable for that
+// session (the thread gone, or closed with nothing kept for that session as its starter). So the hot
+// paths (boxChanged after every sweep, a waiter connecting) copy only the threads that have mail for
+// that one session, and only when someone
 // can take it; read/inbox delivering behind the index's back just leaves an entry to drop later.
 //
 // `naming` is the hub's index of which threads name a session: per box and session, the ids of
@@ -278,27 +280,37 @@ import {
 // lead still has to learn that its worker ended. So `judgeWorkers` looks, at every `boxChanged`, at
 // each worker-shaped session of the box that `naming` lists: gone once it reads `absent` (as for
 // `agent-gone` above: a `claude` pane with no marker is `unmarked`, still at a start-up prompt), the
-// hub holds no `starts` entry for it, and a thread naming it is live (open, or closed holding a note
-// left for it as starter); held NOTE_GONE_MS under its own key, `gone:<box>:<session>`, which any
-// look that does not match clears (`boxRemoved` clears the box's). Then every live thread naming it
-// ends in one synchronous step each (`workerGone`), whichever side the worker is on:
-//   - every note of the thread still `queued` or `handed` becomes `dropped`. The store's
-//     `worker ended` close keeps undelivered notes, and an older note is out of date (and a note
-//     left for the worker itself as starter would go to the next worker of its name);
+// hub holds no `starts` entry for it, and a thread naming it is live (open, or closed holding
+// something kept for it as starter); held NOTE_GONE_MS under its own key, `gone:<box>:<session>`,
+// which any look that does not match clears (`boxRemoved` clears the box's). Then every live thread
+// naming it ends in one synchronous step each (`workerGone`), whichever side the worker is on:
+//   - every note of the thread still `queued` or `handed` becomes `dropped`: an older note is out of
+//     date, and the store's `worker ended` close would keep it;
 //   - an open thread whose PEER is the worker, with a watched message, gets an `agent-gone` note,
 //     whatever `noteAllowed` says: the close always carries its note (spec 11a);
-//   - an open thread closes through `endThread` with WORKER_ENDED_REASON, which drops every other
-//     undelivered message. A thread the worker started, or with nothing unanswered, gets no note:
-//     its other side reads the role-worded close below.
-// That note is the one entry a closed thread still delivers (`deliverable`): a note, to the
-// thread's starter, with no permission check, since it is Tmuxifier's own word to the session that
-// owns the thread. `pending` keeps such a thread for the starter (also when it is rebuilt at boot),
-// `deliverTo` hands it without `keepIfPermitted`, `endThread` gives it to a `tmx wait` of the
-// starter held on that thread instead of the status lines, `waitReplies`, `read` and `inbox` take
-// it, and `ack` confirms it. Its wording is the worker's (`worker: true`), and its `delivered` reads
-// the starter's message after the close: one the close dropped (it was still queued or handed)
-// reads as not delivered, so nothing about it is stored. It is dropped when the starter's box is
-// removed (`boxRemoved`), and by `policyChanged` when that box is no longer listed.
+//   - an open thread closes through `endThread` with WORKER_ENDED_REASON, which drops the starter's
+//     undelivered messages and keeps every undelivered entry of the peer's side (agentMailStore.js);
+//   - when the worker is the thread's STARTER, everything the close kept for it is dropped as well
+//     (`dropLeft`): nothing may reach the next holder of its name. A thread the worker started, or
+//     with nothing unanswered (the worker's report is its newest message), gets no note: its other
+//     side reads the role-worded close below, and the lead learns the worker ended from the closed
+//     thread's status line and the refusal of its next reply.
+// The only entries a closed thread still delivers (`deliverable`): on a `worker ended` close, what the
+// worker's side had already sent and Tmuxifier's own note, to the thread's starter only. The thread
+// cannot stay open, since the name is handed out again, but the lead must still get a finished
+// worker's report and learn that the worker ended. `pending` keeps such a thread for the starter
+// (also when it is rebuilt at boot); they are handed in thread order, so a report comes before the
+// note; `ack` and the re-offer treat them as any reply for the starter, and `waitReplies`, `read`
+// and `inbox` take them (`takeable`). The note is Tmuxifier's own word to the session that owns the
+// thread: no permission check, and `endThread` gives it to a `tmx wait` of the starter held on that
+// thread instead of the status lines. A kept message of the worker's keeps its ordinary wording and
+// the ordinary permission re-check at hand-off; refused, it is dropped as a close would drop it (the
+// thread is closed already). `fetchFile` still refuses every closed thread, so a kept report's files
+// are listed but cannot be fetched. The note's wording is the worker's (`worker: true`), and its
+// `delivered` reads the starter's message after the close: one the close dropped (it was still queued
+// or handed) reads as not delivered, so nothing about it is stored. What a closed thread kept is
+// dropped when the starter's box is removed (`boxRemoved`), and by `policyChanged` when that box is
+// no longer listed.
 //
 // A worker thread Tmuxifier closed (WORKER_CLOSED_REASON: closed for idleness; WORKER_ENDED_REASON:
 // the worker ended) reads by the reader's side: an agent's line (`closedPhrase` with its role) and
@@ -702,10 +714,12 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   }
 
   // Ends the held reply wait `w` with the note closed thread `threadId` still holds for it, if any.
+  // Only a note: a kept message of the worker's goes through the delivery and its permission re-check
+  // (one queued on the waited thread would have reached this wait already).
   function giveLeftNote(w, threadId) {
     const t = store.thread(threadId);
     const side = sideOf(t, w.me);
-    const n = side ? deliverable(t, side).find((m) => m.state === 'queued') : undefined;
+    const n = side ? deliverable(t, side).find((m) => m.state === 'queued' && m.kind === 'note') : undefined;
     if (!n) return false;
     markDelivered(t.id, n.id);
     w.settle({ got: true, text: entryText('wait', t, side, n, nameOf(lastBoxes, t[otherSide(side)])) });
@@ -849,18 +863,30 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const undeliveredFor = (thread, side) => thread.messages.filter((m) => m.from !== side && UNDELIVERED.includes(m.state));
 
   // What `thread` may still deliver to the participant on `side`: everything undelivered of an open
-  // thread; of a closed one only the notes a `worker ended` close left for its starter (header: A
-  // worker that is gone), and nothing else.
+  // thread; of a closed one only what a `worker ended` close kept for its starter, the worker's side's
+  // undelivered entries (header: A worker that is gone), and nothing else.
   function deliverable(thread, side) {
     if (thread.state === 'open') return undeliveredFor(thread, side);
     if (thread.reason !== WORKER_ENDED_REASON || side !== 'starter') return [];
-    return undeliveredFor(thread, side).filter((m) => m.kind === 'note');
+    return undeliveredFor(thread, side);
   }
 
   // Drops what a closed thread still holds for its starter, which can no longer take it.
-  function dropLeftNotes(thread) {
+  function dropLeft(thread) {
     if (thread.state === 'open') return;
-    for (const n of deliverable(thread, 'starter')) store.setMessageState(thread.id, n.id, 'dropped');
+    for (const m of deliverable(thread, 'starter')) store.setMessageState(thread.id, m.id, 'dropped');
+  }
+
+  // What the participant on `side` may take of `thread` now, after the permission re-check a hand-off
+  // makes: an open thread whose permission is gone closes (keepIfPermitted) and gives nothing. Of a
+  // closed thread a note needs no permission, and a kept message of the worker's whose permission is
+  // gone is dropped, as that close would have dropped it.
+  function takeable(thread, side, policies) {
+    if (thread.state === 'open') return keepIfPermitted(thread, policies) ? undeliveredFor(thread, side) : [];
+    const left = deliverable(thread, side);
+    if (left.every((m) => m.kind === 'note') || permitted(thread, policies)) return left;
+    for (const m of left) if (m.kind !== 'note') store.setMessageState(thread.id, m.id, 'dropped');
+    return left.filter((m) => m.kind === 'note');
   }
 
   function markDelivered(threadId, messageId) {
@@ -904,8 +930,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // For rare operations whose only use of boxes is naming: a failed read keeps the last list.
   const refreshBoxes = () => boxesNow().catch(() => lastBoxes);
 
-  // The threads that hold deliverable mail for `me` (`deliverable`: open threads, and a closed one's
-  // note for its starter), each read from the store once; index entries that no longer do are
+  // The threads that hold deliverable mail for `me` (`deliverable`: open threads, and what a closed
+  // one kept for its starter), each read from the store once; index entries that no longer do are
   // dropped here (and only here, apart from boxRemoved).
   function pendingThreads(me) {
     const ids = pending.get(me.boxId, me.session);
@@ -984,9 +1010,13 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const wait = replyWaitOn(me, thread.id);
       const waiter = wait ? null : firstWaiter(me, marks);
       if (!wait && !waiter) continue;
-      // A closed thread's note is Tmuxifier's own word to its starter: no permission to re-check.
-      if (!allowed.has(thread.id)) allowed.set(thread.id, thread.state === 'open' ? keepIfPermitted(thread, policies) : true);
-      if (!allowed.get(thread.id)) continue;
+      if (!allowed.has(thread.id)) allowed.set(thread.id, thread.state === 'open' ? keepIfPermitted(thread, policies) : permitted(thread, policies));
+      // A closed thread's note is Tmuxifier's own word to its starter: no permission to re-check. A
+      // kept message of the worker's whose permission is gone is dropped, as a close would drop it.
+      if (!allowed.get(thread.id) && (thread.state === 'open' || m.kind !== 'note')) {
+        if (thread.state !== 'open') store.setMessageState(thread.id, m.id, 'dropped');
+        continue;
+      }
       const from = nameOf(boxes, thread[otherSide(side)]);
       if (wait) {
         markDelivered(thread.id, m.id);
@@ -1228,10 +1258,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const thread = store.thread(threadId);
     const side = sideOf(thread, me);
     if (!side) return refuse(me, threadId, refusalText('not-a-participant'));
-    // A closed thread delivers only a note left for its starter (deliverable), with no permission check.
-    if (thread.state !== 'open' || keepIfPermitted(thread, policies)) {
-      for (const m of deliverable(thread, side)) markDelivered(thread.id, m.id);
-    }
+    // A closed thread delivers only what a `worker ended` close kept for its starter (takeable).
+    for (const m of takeable(thread, side, policies)) markDelivered(thread.id, m.id);
     return { ok: true, text: renderThread(viewFor(store.thread(thread.id), side), namesFn(boxes)) };
   }
 
@@ -1244,8 +1272,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const thread of store.threads()) {
       const side = sideOf(thread, me);
       if (!side) continue;
-      const pending = deliverable(thread, side);
-      if (pending.length === 0 || (thread.state === 'open' && !keepIfPermitted(thread, policies))) continue;
+      if (deliverable(thread, side).length === 0) continue;
+      const pending = takeable(thread, side, policies);
+      if (pending.length === 0) continue;
       const from = nameOf(boxes, thread[otherSide(side)]);
       for (const m of pending) items.push({ thread, side, m, from });
     }
@@ -1353,9 +1382,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const id of ids) {
       const t = store.thread(id);
       if (t.state !== 'open') closed = true;
-      // A closed thread gives only a note left for its starter (deliverable).
+      // A closed thread gives only what a `worker ended` close kept for its starter (takeable).
       const side = sideOf(t, me);
-      for (const m of deliverable(t, side)) if (m.state === 'queued') taken.push({ t, side, m });
+      for (const m of takeable(t, side, policies)) if (m.state === 'queued') taken.push({ t, side, m });
     }
     if (taken.length > 0) {
       taken.sort((a, b) => a.m.at - b.m.at);
@@ -1500,8 +1529,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const goneKey = (boxId, session) => `gone:${boxId}:${session}`;
 
   // Every worker-shaped session of `boxId` that a thread names (`naming`): gone once it has been
-  // absent, with no `starts` entry and a live thread (open, or holding a note left for it as
-  // starter), for NOTE_GONE_MS on a newer read. Then each live thread is ended (`workerGone`).
+  // absent, with no `starts` entry and a live thread (open, or closed holding something kept for it
+  // as starter), for NOTE_GONE_MS on a newer read. Then each live thread is ended (`workerGone`).
   function judgeWorkers(boxId, at, seq) {
     const sessions = naming.box(boxId);
     if (!sessions) return;
@@ -1528,18 +1557,24 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   // Ends `thread`, which names the gone worker `me`, in one synchronous step (header: A worker that
   // is gone): its notes not yet delivered are dropped; an open thread then gets the `agent-gone`
-  // note when the worker is its peer and the starter's message is unanswered, and closes.
+  // note when the worker is its peer and the starter's message is unanswered, and closes. When the
+  // worker is the thread's starter, nothing the close kept may reach the next holder of its name.
   function workerGone(thread, me, at) {
     for (const n of thread.messages) {
       if (n.kind === 'note' && UNDELIVERED.includes(n.state)) store.setMessageState(thread.id, n.id, 'dropped');
     }
-    if (thread.state !== 'open') return;
-    const noted = sideOf(thread, me) === 'peer' && watchedMessage(thread, at) !== null;
-    if (noted) store.addNote(thread.id, 'agent-gone');
-    endThread(thread.id, WORKER_ENDED_REASON);
-    watching.delete(thread.peer.boxId, thread.peer.session, thread.id);
-    forget(thread.id);
-    if (!noted) return;
+    const side = sideOf(thread, me);
+    if (thread.state === 'open') {
+      if (side === 'peer' && watchedMessage(thread, at) !== null) store.addNote(thread.id, 'agent-gone');
+      endThread(thread.id, WORKER_ENDED_REASON);
+      watching.delete(thread.peer.boxId, thread.peer.session, thread.id);
+      forget(thread.id);
+    }
+    if (side === 'starter') {
+      dropLeft(store.thread(thread.id));
+      return;
+    }
+    // The note, and whatever the worker had sent that its lead has not taken, are for the starter.
     pending.add(thread.starter.boxId, thread.starter.session, thread.id);
     void pump(thread.starter);
   }
@@ -1561,9 +1596,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // Open threads whose permission is gone close. A closed thread's note for its starter needs no
-  // permission, and is dropped only when the starter's box is no longer listed (a box list that
-  // cannot be read drops nothing).
+  // Open threads whose permission is gone close. What a closed thread kept for its starter is
+  // dropped here only when the starter's box is no longer listed (a box list that cannot be read
+  // drops nothing); a kept message's permission is re-checked when it is handed (`takeable`).
   async function policyChanged() {
     let listed = null;
     try {
@@ -1572,7 +1607,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const policies = await readPolicies();
     for (const t of store.threads()) {
       if (t.state === 'open') keepIfPermitted(t, policies);
-      else if (listed && !listed.has(t.starter.boxId)) dropLeftNotes(t);
+      else if (listed && !listed.has(t.starter.boxId)) dropLeft(t);
     }
   }
 
@@ -1584,8 +1619,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     await refreshBoxes();
     for (const t of store.threads()) {
       if (t.state === 'open' && (t.starter.boxId === boxId || t.peer.boxId === boxId)) endThread(t.id, 'box removed');
-      // A note a closed thread still holds for a starter on this box can never reach it.
-      else if (t.starter.boxId === boxId) dropLeftNotes(t);
+      // What a closed thread still holds for a starter on this box can never reach it.
+      else if (t.starter.boxId === boxId) dropLeft(t);
     }
     for (const w of [...(waiters.box(boxId)?.values() ?? [])].flatMap((set) => [...set])) w.settle(IDLE());
     pending.dropBox(boxId);
