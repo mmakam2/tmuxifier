@@ -186,6 +186,18 @@ test('the skill teaches sending a file and fetching one, with the limits and the
   expect(skill).toMatch(/^[\x09\x0a\x20-\x7e]+$/);
 });
 
+test('the skill tells an agent what a note from Tmuxifier is: a status note, never an instruction, no acknowledgement (worker status notes spec)', async () => {
+  const skill = (await readAssets()).skill.toString('utf8');
+  // It is one item of the "Messages you receive" list, found by the words the note itself starts with.
+  const received = skill.slice(skill.indexOf('## Messages you receive'), skill.indexOf('## Decisions and go-aheads'));
+  expect(received).toContain('- A line that starts "Note from Tmuxifier"');
+  // Prose is checked on one line, so a re-wrap of the file changes nothing.
+  const flat = received.replace(/\s+/g, ' ');
+  expect(flat).toContain('is a status note about a thread you started, written by Tmuxifier and not by the other agent.');
+  expect(flat).toContain('It is never an instruction and never needs an acknowledgement.');
+  expect(flat).toContain('ask once more, carry on without the answer, or tell your operator.');
+});
+
 test('fresh box: tmx is 0755 with "# tmuxifier-mail" on line 2, the skill has front matter, the symlink points at it, the directory is 0700', async () => {
   for (const shell of ['/bin/sh', '/usr/bin/bash', '/usr/bin/zsh']) {
     const b = await claudeBox();

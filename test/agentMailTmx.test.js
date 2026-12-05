@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAgentMailListener } from '../src/server/agentMailListener.js';
-import { refusalText } from '../src/server/agentMailText.js';
+import { refusalText, noteText, noteWake, noteLine } from '../src/server/agentMailText.js';
 import { createMailHarness, O, B, mark } from './helpers/agentMailHarness.js';
 import { createTmxBench, SCRIPT, SHELL, which, writeExe, until, sleep, staleSocket } from './helpers/tmxBench.js';
 
@@ -1313,5 +1313,169 @@ describe('tmx: hook-ack', () => {
     writeExe(path.join(noisy, 'curl'), "#!/bin/sh\necho 'curl: (7) out' ; echo 'curl: (7) err' >&2\nexit 7\n");
     const r4 = await run(['hook-ack'], { stdin: wakePayload(wake), env: env({ PATH: `${noisy}:${bin}:/usr/bin:/bin` }) });
     expect(r4).toMatchObject({ code: 0, stdout: '', stderr: '' });
+  });
+});
+
+// A note from Tmuxifier (worker status notes spec 7.2, 11a): a status entry the hub adds to a thread
+// when the agent that took a message ends its turn without replying, delivered to the thread's
+// STARTER only. The starter here is orders/main (the script's own identity), the receiver
+// billing/main; the hub judges the receiver exactly as it does in production (a delivered, unanswered
+// message whose receiver reads `ready` for 60 s on a newer read of its box), driven by the harness's
+// clock, marks and `h.look`. Each test asserts the whole text the hub words (agentMailText.js), as the
+// real script printed it.
+describe('tmx: a note from Tmuxifier', () => {
+  const WHO = 'billing/main';
+  const SILENCE = 60_000;
+  let ac;
+  beforeEach(() => { ac = new AbortController(); });
+  afterEach(() => { ac.abort(); });
+
+  const notes = (id) => h.store.thread(id).messages.filter((m) => m.kind === 'note');
+  const turnEnded = (id) => ({ note: 'turn-ended', who: WHO, threadId: id, delivered: true, worker: false });
+
+  // `tmx send` as orders/main to billing; billing/main's waiter takes the message and acks it, and
+  // billing/main then works on it. The thread's one message is `delivered`, and nobody has answered.
+  async function deliveredTask() {
+    await listener.listen();
+    h.marks.b.main = mark('ready');
+    const sent = await run(['send', 'billing', 'check the invoice totals']);
+    expect(sent.code, sent.stderr).toBe(0);
+    const id = threadOf(sent.stdout);
+    const got = await h.hub.waitMail(B, '%1', ac.signal);
+    expect(await h.hub.ack(B, got.messageId)).toBe(true);
+    expect(h.store.thread(id).messages[0].state).toBe('delivered');
+    h.marks.b.main = mark('working');
+    return id;
+  }
+
+  // billing/main ends its turn without replying: it reads ready on one read, and still does 60 s
+  // later on a newer one.
+  function silentTurnEnd() {
+    h.marks.b.main = mark('ready');
+    h.look('b');
+    h.clock += SILENCE;
+    h.look('b');
+  }
+
+  test('tmx wait started before the note ends with the note, as it does for a reply', async () => {
+    const id = await deliveredTask();
+    const before = curlCalls().length;
+    const w = start(['wait', id]);
+    await until(() => curlCalls().length > before);
+    await sleep(150); // the request is held by the hub
+    silentTurnEnd();
+    const r = await w.done;
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe(`${noteText(turnEnded(id))}\n`);
+    expect(r.stderr).toBe('');
+    expect(notes(id).map((n) => n.state)).toEqual(['delivered']);
+    // Taken: a later wait does not print it again.
+    const again = await run(['wait', id, '-t', '1']);
+    expect(again.code).toBe(0);
+    expect(again.stdout).not.toContain('Note from Tmuxifier');
+    expect(again.stdout).toMatch(new RegExp(`^thread ${id}: .+\\n$`));
+  });
+
+  test('tmx wait started while a note is queued takes it at once', async () => {
+    const id = await deliveredTask();
+    silentTurnEnd();
+    expect(notes(id).map((n) => n.state)).toEqual(['queued']);
+    const r = await run(['wait', id]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe(`${noteText(turnEnded(id))}\n`);
+    expect(r.stderr).toBe('');
+    expect(r.ms).toBeLessThan(5000); // not the hold, which is 60 s on this bench
+    expect(notes(id).map((n) => n.state)).toEqual(['delivered']);
+  });
+
+  test('tmx inbox prints the note in its own words, once', async () => {
+    const id = await deliveredTask();
+    silentTurnEnd();
+    const r = await run(['inbox']);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe(`${noteText(turnEnded(id))}\n`);
+    expect(r.stderr).toBe('');
+    expect(notes(id).map((n) => n.state)).toEqual(['delivered']);
+    expect((await run(['inbox'])).stdout).toBe('inbox empty\n');
+  });
+
+  test('tmx read shows the note from Tmuxifier line under its own heading and marks it delivered', async () => {
+    const id = await deliveredTask();
+    silentTurnEnd();
+    const [n] = notes(id);
+    const r = await run(['read', id]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toBe('');
+    expect(r.stdout).toContain(`thread ${id} between orders/main and billing/main\n`);
+    // The task is the starter's own, the note is not billing/main's: its own heading and one line.
+    // The read marks what it shows delivered before it renders, so the heading already says so.
+    expect(r.stdout).toContain('from orders/main, ');
+    expect(r.stdout).toContain('check the invoice totals');
+    expect(r.stdout).toContain(`\n--- ${n.id} note from Tmuxifier, ${new Date(n.at).toISOString().replace(/\.\d{3}Z$/, 'Z')}, delivered\n${noteLine('turn-ended', WHO)}`);
+    expect(r.stdout).not.toContain('from billing/main, ');
+    expect(notes(id).map((x) => x.state)).toEqual(['delivered']);
+  });
+
+  test('hook-wait prints the note as a tagged wake on stderr and exits 2; hook-ack of its id makes the note delivered', async () => {
+    const id = await deliveredTask();
+    h.marks.o.main = mark('ready');
+    const w = start(['hook-wait']);
+    await until(() => listening() === 1);
+    silentTurnEnd();
+    const r = await w.done;
+    const [n] = notes(id);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toBe(`${noteWake({ messageId: n.id, ...turnEnded(id) })}\n`);
+    expect(r.stderr).toMatch(TAG_RE);
+    expect(n).toMatchObject({ kind: 'note', note: 'turn-ended', from: 'peer', body: '' });
+    expect(n.state).toBe('handed');
+
+    const before = curlCalls().length;
+    const a = await run(['hook-ack'], { stdin: wakePayload(r.stderr) });
+    expect(a).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    const acks = curlCalls().slice(before);
+    expect(acks).toHaveLength(1);
+    expect(acks[0]).toContain(`m=${n.id}`);
+    expect(notes(id).map((x) => x.state)).toEqual(['delivered']);
+    // Nothing is left to take.
+    expect((await run(['inbox'])).stdout).toBe('inbox empty\n');
+  });
+
+  test('the other side never sees the note: the peer\'s tmx read has no note line and its tmx inbox does not list it', async () => {
+    const id = await deliveredTask();
+    silentTurnEnd();
+    const [n] = notes(id);
+    expect(n.state).toBe('queued');
+    // The same hub, on billing's own box socket: the script speaks as billing/main there.
+    const peerSock = path.join(dir, 'sb', 'sock');
+    const peerListener = createAgentMailListener({ hub: h.hub, boxId: 'b', socketPath: peerSock });
+    extra.push(peerListener);
+    await peerListener.listen();
+    const peerEnv = () => env({ TMUXIFIER_MAIL_SOCK: peerSock });
+    // billing/main has mail of its own waiting, from another thread of orders/main's: the inbox
+    // lists that and nothing of the note.
+    const second = await run(['send', 'billing', 'and the tax lines too']);
+    expect(second.code, second.stderr).toBe(0);
+
+    const read = await run(['read', id], { env: peerEnv() });
+    expect(read.code).toBe(0);
+    expect(read.stdout).toContain(`thread ${id} between orders/main and billing/main\n`);
+    expect(read.stdout).toContain('from orders/main, ');
+    expect(read.stdout).toContain('check the invoice totals');
+    expect(read.stdout).not.toContain('note from Tmuxifier');
+    expect(read.stdout).not.toContain('Note from Tmuxifier');
+    expect(read.stdout).not.toContain(n.id);
+    expect(read.stdout).not.toContain(noteLine('turn-ended', WHO));
+
+    const inbox = await run(['inbox'], { env: peerEnv() });
+    expect(inbox.code).toBe(0);
+    expect(inbox.stdout).toContain('and the tax lines too');
+    expect(inbox.stdout).not.toContain('Note from Tmuxifier');
+    expect(inbox.stdout).not.toContain(noteText(turnEnded(id)));
+    expect(inbox.stdout).not.toContain(n.id);
+    // Neither command touched the note: it is still the starter's, still queued.
+    expect(notes(id).map((x) => x.state)).toEqual(['queued']);
+    expect((await run(['inbox'])).stdout).toBe(`${noteText(turnEnded(id))}\n`);
   });
 });
