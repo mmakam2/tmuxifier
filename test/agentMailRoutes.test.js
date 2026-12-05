@@ -196,10 +196,23 @@ test('the thread list describes the thread\'s newest message whoever sent it, an
   await h.hub.inbox(O); // the starter has the reply
   h.clock += 12_000;
   const status = async () => (await route('GET', '/api/mail/threads')).json().threads[0].status;
-  // An agent on orders would read "nothing new since the last reply"; the operator reads the message.
-  expect(await status()).toBe('delivered 12 s ago, no reply yet');
+  // An agent on orders would read "nothing new since the last reply"; the operator reads the
+  // message, and what its receiver (orders/main) is doing.
+  expect(await status()).toBe('delivered 12 s ago, no reply yet: orders/main is working');
   await route('POST', `/api/mail/threads/${sent.threadId}/close`);
   expect(await status()).toBe('closed by the operator');
+});
+
+test('the thread list counts messages, never Tmuxifier\'s own notes', async () => {
+  const { orders, billing } = await boot();
+  const t = h.store.createThread({ starter: { boxId: orders.id, session: 'main' }, peer: { boxId: billing.id, session: 'main' } });
+  h.store.addMessage(t.id, { from: 'starter', body: 'ping' });
+  h.store.addMessage(t.id, { from: 'peer', body: 'pong' });
+  h.store.addNote(t.id, 'turn-ended');
+  const [row] = (await route('GET', '/api/mail/threads')).json().threads;
+  expect(row.count).toBe(2);
+  // the thread itself still shows the note
+  expect((await route('GET', `/api/mail/threads/${t.id}`)).json().thread.messages).toHaveLength(3);
 });
 
 test('close is 200 once and 404 the second time; a malformed id is 404 without a lookup', async () => {

@@ -1,7 +1,8 @@
 import { SESSION_NAME_RE } from './sshCommand.js';
 import { mayStart } from './agentMailPolicy.js';
-import { STORAGE_REASON, WORKER_FAILED_REASON } from './agentMailStore.js';
+import { STORAGE_REASON, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from './agentMailStore.js';
 import { agentKindOf } from './agentKind.js';
+import { receiverState, judgedAs, waitingOnOther } from './agentMailWatch.js';
 import { START_CODES } from './agentWorkers.js';
 import { MAX_FILES_PER_MESSAGE } from './agentMailFiles.js';
 import {
@@ -37,13 +38,15 @@ import {
 //   boxChanged(boxId)              the box's markers were re-read (sweep, real-time refresh)
 //   policyChanged()                closes every open thread whose permission is gone
 //   boxRemoved(boxId)              closes the box's threads, ends its waiters
-//   closeThread(threadId, reason)  the operator's close; false for an unknown or closed thread
+//   closeThread(threadId, reason)  the operator's close (or a close for another reason the store
+//                                  knows); false for an unknown or closed thread
 //   listening(boxId)               { [session]: connected waiters }
 //   prune()                        the store's retention, through the hub's close (below)
 //   threadStatus(thread, viewer)   where a thread stands, as one status phrase. `viewer` is
 //                                  'starter' or 'peer' for that participant (an agent: the phrase
 //                                  is about ITS newest message, see the function), anything else
-//                                  for the operator (the thread's newest message, short phrases)
+//                                  for the operator (the thread's newest message, short phrases).
+//                                  Notes are skipped (The status line, below)
 //
 // Agent state is per PANE (pane-level design 8.1): `paneMarksOf(boxId)` is the box's
 // `{ '%N': { session, state, cause, ts } }` (null-prototype in production, read with own keys
@@ -51,9 +54,10 @@ import {
 // addressed to `box/session`. A session "runs an agent" when any pane mark names it
 // (`mark.session === session`): a live marker, not the dashboard's `present` flag (design 6.5).
 // Where a session needs one state word (who, the queued phrases) it is the summary of its
-// panes: blocked, then working, then ready (`who` shows ready as idle). who/send/reply need a
-// running agent; read/inbox need only a valid name, so an agent that has just exited can still
-// collect what was sent to it.
+// panes: blocked, then working, then ready (`who` shows ready as idle). That rule has one copy,
+// agentMailWatch.js's `receiverState`, which `sessionState` and the status line both call.
+// who/send/reply need a running agent; read/inbox need only a valid name, so an agent that has
+// just exited can still collect what was sent to it.
 //
 // A send to a BARE target (`.` or a box name alone; agent workers spec 5.3) picks its session
 // among those that can take mail: a session with a pane mark whose pane (`panesOf`, the
@@ -181,6 +185,40 @@ import {
 // connecting) copy only the threads that have mail for that one session, and only when someone
 // can take it; read/inbox delivering behind the index's back just leaves an entry to drop later.
 //
+// `naming` is the hub's index of which threads name a session: per box and session, the ids of
+// every thread, open or closed, with that session on either side. Also a SUPERSET: built from the
+// store once, when the hub is created (after the boot prune), an id is added wherever the hub
+// creates a thread (`send` is the only place: a worker start makes its thread there too), and an
+// id is dropped only when `threadsNaming` reads it and the store no longer has the thread (pruned
+// or deleted). Nothing ever scans the whole store to answer "which threads name this session".
+//
+// The status line (worker status notes spec 7.4): what `threadStatus`, `tmx wait`'s lines, a
+// send's answer and the operator's drawer say about a message. A queued one says why (queued
+// phrases above). A DELIVERED one, still unanswered, says what its receiver (the other side of the
+// thread from its sender) is doing, first match wins:
+//
+//   a live note after a message the starter sent (`judgedAs`)   `delivered-turn-ended` /
+//                                                              `delivered-gone`
+//   the receiver's state (`receiverState`, judged by the pane   `delivered-working` /
+//     that took the message, `handedPane`, while its mark      `delivered-blocked`
+//     names the session; else the session's summary)
+//   a starter's message, the receiver `ready` and itself the    `delivered-waiting-other`
+//     lead of an open thread still waiting (`waitingOnOther`
+//     over `threadsNaming(receiver)`)
+//   anything else (unreachable, unmarked, absent, ready)       `delivered-no-reply`
+//
+// Notes (agentMailStore.js) are Tmuxifier's own entries, never an agent's word: `threadStatus`
+// skips them when it picks the thread's newest message and the viewer's own, so a note never
+// reads as an answer (`nothing-new`), and what it says shows on the message it judged. Nothing in
+// the hub words a note as mail.
+//
+// A worker thread Tmuxifier closed (WORKER_CLOSED_REASON: closed for idleness; WORKER_ENDED_REASON:
+// the worker ended) reads by the reader's side: an agent's line (`closedPhrase` with its role) and
+// the refusal of its reply or fetch (`closedText`) are the role-worded phrase alone, which tells
+// the starter to send more work to a fresh agent and the worker that nothing more is expected;
+// the generic refusal's "do not start a new thread" would contradict it. The operator reads the
+// short phrase. Every other close keeps the refusal, then the reason.
+//
 // Files (attachments design 5.3, 5.4). A message may carry up to MAX_FILES_PER_MESSAGE files that
 // rest on the host: `files` (agentMailFiles.js) holds the bytes and what is staged, and the store's
 // messages are the catalogue. With `files` null every call about files refuses `file-not-staged`.
@@ -227,15 +265,17 @@ const TARGET_CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u
 
 // marker state -> the word `who` shows (the dashboard's words for a session with no new turn)
 const STATE_WORD = Object.assign(Object.create(null), { ready: 'idle', working: 'working', blocked: 'blocked' });
-// How a session's panes sum up to its one state: the lowest rank wins.
-const STATE_RANK = Object.assign(Object.create(null), { blocked: 0, working: 1, ready: 2 });
 const CLOSED_KIND = Object.assign(Object.create(null), {
   operator: 'closed-operator',
   'permission withdrawn': 'closed-withdrawn',
   'box removed': 'closed-box-removed',
   [STORAGE_REASON]: 'closed-storage-limit',
   [WORKER_FAILED_REASON]: 'closed-worker-failed',
+  [WORKER_CLOSED_REASON]: 'closed-worker-idle',
+  [WORKER_ENDED_REASON]: 'closed-worker-ended',
 });
+// The closes an agent reads by its side of the thread (agentStatusPhrase needs the role for them).
+const WORKER_CLOSES = [WORKER_CLOSED_REASON, WORKER_ENDED_REASON];
 const UNDELIVERED = ['queued', 'handed'];
 // What a recipient sees in place of a message that was dropped before it reached it.
 const NOT_DELIVERED = '[not delivered]';
@@ -374,14 +414,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     .map((pane) => [pane, marks[pane]]);
 
   // A session's one state word, from its panes: blocked, then working, then ready. null when no
-  // pane mark naming it has a known state.
+  // pane mark naming it has a known state. The summary rule is agentMailWatch.js's, the only copy.
   function sessionState(marks, session) {
-    let best = null;
-    for (const [, m] of marksNaming(marks, session)) {
-      const r = STATE_RANK[m.state];
-      if (r !== undefined && (best === null || r < STATE_RANK[best])) best = m.state;
-    }
-    return best;
+    const state = receiverState({ marks, panes: null, session });
+    return Object.hasOwn(STATE_WORD, state) ? state : null;
   }
 
   // { reachable, running, state }: `running` is "a pane mark names the session" (header).
@@ -501,6 +537,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const waiters = bySession(); // recipient -> held waitMail requests, oldest first
   const replyWaits = bySession(); // caller -> held waitReplies requests
   const pending = bySession(); // recipient -> thread ids that may hold mail for it (see header)
+  const naming = bySession(); // session -> ids of the threads that name it, either side (header)
 
   // Connected waiters of one session.
   const waitersOf = (boxId, session) => waiters.get(boxId, session)?.size ?? 0;
@@ -580,13 +617,17 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   }
 
   // The status phrase of a closed thread: short for the operator, and with what to do next for
-  // an agent (`forAgent`).
-  function closedPhrase(thread, forAgent = false) {
+  // an agent, worded by its side of the thread for a worker close (`role`: 'starter' | 'peer';
+  // anything else is the operator).
+  function closedPhrase(thread, role = null) {
     const kind = thread && Object.hasOwn(CLOSED_KIND, thread.reason) ? CLOSED_KIND[thread.reason] : 'closed';
-    return forAgent ? agentStatusPhrase(kind) : statusPhrase(kind);
+    return SIDES.includes(role) ? agentStatusPhrase(kind, { role }) : statusPhrase(kind);
   }
-  // The refusal of a reply to a closed thread: the refusal says what to do, then why it closed.
-  function closedText(thread) {
+  // The refusal of an agent's reply (or fetch) on a closed thread, for the participant on `side`:
+  // the refusal says what to do, then why it closed. A worker close says both itself, by the
+  // reader's side, and the generic refusal's "do not start a new thread" would contradict it.
+  function closedText(thread, side) {
+    if (thread && WORKER_CLOSES.includes(thread.reason)) return closedPhrase(thread, side);
     return thread && Object.hasOwn(CLOSED_KIND, thread.reason)
       ? `${refusalText('closed')}\n${statusPhrase(CLOSED_KIND[thread.reason])}`
       : refusalText('closed');
@@ -609,15 +650,36 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return firstWaiter(recipient, marksOf(recipient.boxId)) !== null ? statusPhrase('queued') : statusPhrase('queued-not-listening', { who });
   }
 
+  // Where a delivered message stands (header: the status line): judged by a note, else what its
+  // receiver is doing, else plain "no reply yet".
+  function deliveredStatus(thread, m, boxes) {
+    const seconds = Math.max(0, Math.floor((now() - (m.deliveredAt ?? m.at)) / 1000));
+    const receiver = thread[otherSide(m.from)];
+    const ctx = { who: nameOf(boxes, receiver), seconds };
+    // Notes judge only what the starter sent: a note is addressed to the starter, about the peer.
+    const judged = m.from === 'starter' ? judgedAs(thread, m) : null;
+    if (judged === 'turn-ended') return statusPhrase('delivered-turn-ended', ctx);
+    if (judged === 'agent-gone') return statusPhrase('delivered-gone', ctx);
+    const state = receiverState({
+      marks: marksOf(receiver.boxId),
+      panes: panesOf(receiver.boxId),
+      session: receiver.session,
+      pane: typeof m.handedPane === 'string' ? m.handedPane : undefined,
+    });
+    if (state === 'working') return statusPhrase('delivered-working', ctx);
+    if (state === 'blocked') return statusPhrase('delivered-blocked', ctx);
+    if (m.from === 'starter' && state === 'ready' && waitingOnOther(threadsNaming(receiver), receiver, now())) {
+      return statusPhrase('delivered-waiting-other', ctx);
+    }
+    return statusPhrase('delivered-no-reply', ctx);
+  }
+
   // Where one message stands: queued (with why), handed to a listening waiter and not yet
-  // confirmed (plain `queued`), delivered, or its thread's close.
+  // confirmed (plain `queued`), delivered (with what its receiver is doing), or its thread's close.
   function messageStatus(thread, m, boxes) {
     if (thread.state !== 'open') return closedPhrase(thread);
     if (m.state === 'queued') return queuedStatus(boxes, thread[otherSide(m.from)]);
-    if (m.state === 'delivered') {
-      const seconds = Math.max(0, Math.floor((now() - (m.deliveredAt ?? m.at)) / 1000));
-      return statusPhrase('delivered-no-reply', { seconds });
-    }
+    if (m.state === 'delivered') return deliveredStatus(thread, m, boxes);
     return statusPhrase('queued');
   }
 
@@ -629,14 +691,17 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   //   (`delivered`, or `handed` to its waiter), there is nothing of the viewer's left to report
   //   on: `nothing new since the last reply`, never "no reply yet" about a message that was
   //   answered. A viewer that has sent nothing reads the newest message, which is addressed to it.
+  // Notes are not messages here: "the newest message" and "the viewer's own" skip them, so a note
+  // never reads as an answer (`nothing-new`); what a note says shows on the message it judged.
   function threadStatus(thread, viewer, boxes = lastBoxes) {
     const side = SIDES.includes(viewer) ? viewer : null;
-    if (thread.state !== 'open') return closedPhrase(thread, side !== null);
-    const last = thread.messages[thread.messages.length - 1];
+    if (thread.state !== 'open') return closedPhrase(thread, side);
+    const messages = thread.messages.filter((m) => m.kind !== 'note');
+    const last = messages[messages.length - 1];
     if (!last) return statusPhrase('queued');
     if (!side || last.from === side) return messageStatus(thread, last, boxes);
     if (last.state === 'delivered' || last.state === 'handed') return statusPhrase('nothing-new');
-    const mine = thread.messages.findLast((m) => m.from === side);
+    const mine = messages.findLast((m) => m.from === side);
     return messageStatus(thread, mine ?? last, boxes);
   }
 
@@ -702,6 +767,25 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
         continue;
       }
       out.push({ thread, side });
+    }
+    return out;
+  }
+
+  // A thread the hub made, or found in the store at boot, goes into `naming` under both its sides.
+  function indexNaming(thread) {
+    for (const side of SIDES) naming.add(thread[side].boxId, thread[side].session, thread.id);
+  }
+
+  // The threads, open or closed, that name `me` ({ boxId, session }) on either side, each read
+  // from the store once. An id the store no longer has (pruned) is dropped from the index here.
+  function threadsNaming(me) {
+    const ids = naming.get(me.boxId, me.session);
+    if (!ids) return [];
+    const out = [];
+    for (const id of [...ids]) {
+      const thread = store.thread(id);
+      if (thread) out.push(thread);
+      else naming.delete(me.boxId, me.session, id);
     }
     return out;
   }
@@ -825,8 +909,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // Boot: the store as loaded is brought inside its bounds before anything is indexed.
   prune();
 
-  // The index, from the store as loaded.
+  // The indexes, from the store as loaded.
   for (const t of store.threads()) {
+    indexNaming(t);
     if (t.state !== 'open') continue;
     for (const side of SIDES) if (undeliveredFor(t, side).length > 0) pending.add(t[side].boxId, t[side].session, t.id);
   }
@@ -935,6 +1020,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const got = attach(me, ids);
     if (got.text) return { ...refuse(me, typed, got.text), taken: got.taken };
     const thread = store.createThread({ starter: me, peer });
+    indexNaming(thread);
     const m = store.addMessage(thread.id, { from: 'starter', body, files: got.entries });
     start?.threadIds.push(thread.id);
     queued(peer, thread.id, boxes, policies);
@@ -961,8 +1047,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const thread = store.thread(threadId);
     const side = sideOf(thread, me);
     if (!side) return refuse(me, threadId, refusalText('not-a-participant'));
-    if (thread.state !== 'open') return refuse(me, threadId, closedText(thread));
-    if (!keepIfPermitted(thread, policies)) return refuse(me, threadId, closedText(store.thread(thread.id)));
+    if (thread.state !== 'open') return refuse(me, threadId, closedText(thread, side));
+    if (!keepIfPermitted(thread, policies)) return refuse(me, threadId, closedText(store.thread(thread.id), side));
     const body = cleanBody(rawBody);
     const problem = bodyProblem(body);
     if (problem) return refuse(me, threadId, refusalText(problem === 'empty' ? 'empty' : 'too-large'));
@@ -1039,8 +1125,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const side = sideOf(thread, me);
     // Not a side of the thread, or a dropped message of the other side: one refusal for both.
     if (!side || (hit.state === 'dropped' && hit.from !== side)) return refuse(me, fileId, refusalText('not-a-participant'));
-    if (thread.state !== 'open') return refuse(me, fileId, closedText(thread));
-    if (!keepIfPermitted(thread, policies)) return refuse(me, fileId, closedText(store.thread(thread.id)));
+    if (thread.state !== 'open') return refuse(me, fileId, closedText(thread, side));
+    if (!keepIfPermitted(thread, policies)) return refuse(me, fileId, closedText(store.thread(thread.id), side));
     const { file } = hit;
     if (file.removed !== undefined) return refuse(me, fileId, refusalText('file-removed', { reason: file.removed }));
     let recorded = false;

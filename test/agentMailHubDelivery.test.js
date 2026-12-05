@@ -579,10 +579,11 @@ describe('agentMailHub delivery: waitReplies', () => {
       got: false,
       text: `thread ${t1}: nothing new since the last reply\nthread ${t2}: queued: billing/review is working`,
     });
-    // The browser's list still describes the thread's newest message, whoever sent it.
-    expect(hub.threadStatus(store.thread(t1), 'operator')).toBe('delivered 30 s ago, no reply yet');
+    // The browser's list still describes the thread's newest message, whoever sent it (and what
+    // its receiver, the lead, is doing).
+    expect(hub.threadStatus(store.thread(t1), 'operator')).toBe('delivered 30 s ago, no reply yet: orders/main is working');
     // The other side, whose newest message it is, reads where that message stands.
-    expect(hub.threadStatus(store.thread(t1), 'peer')).toBe('delivered 30 s ago, no reply yet');
+    expect(hub.threadStatus(store.thread(t1), 'peer')).toBe('delivered 30 s ago, no reply yet: orders/main is working');
     // Once the lead writes again, its line is about that message.
     expect(await hub.reply(O, t1, 'and one more thing')).toMatchObject({ ok: true });
     expect(hub.threadStatus(store.thread(t1), 'starter')).toBe('queued: billing/main is working');
@@ -630,9 +631,12 @@ describe('agentMailHub delivery: waitReplies', () => {
     marks.b = { main: mark('working') };
     await hub.read(B, s.threadId);
     h.clock += 40_400;
-    expect(hub.threadStatus(store.thread(s.threadId), 'starter')).toBe('delivered 40 s ago, no reply yet');
+    expect(hub.threadStatus(store.thread(s.threadId), 'starter')).toBe('delivered 40 s ago, no reply yet: billing/main is working');
     const r = await hub.waitReplies(O, [s.threadId], 1000, ac.signal);
-    expect(r).toEqual({ got: false, text: `thread ${s.threadId}: delivered 40 s ago, no reply yet` });
+    expect(r).toEqual({ got: false, text: `thread ${s.threadId}: delivered 40 s ago, no reply yet: billing/main is working` });
+    // ready again, waiting on nothing: the line says no more than that
+    marks.b.main = mark('ready');
+    expect(hub.threadStatus(store.thread(s.threadId), 'starter')).toBe('delivered 40 s ago, no reply yet');
   });
 });
 

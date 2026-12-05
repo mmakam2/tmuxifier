@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
 import { resolveTarget } from '../src/server/agentMailHub.js';
-import { refusalText, renderThread, renderWho } from '../src/server/agentMailText.js';
+import { refusalText, renderThread, renderWho, WORKER_FRESH_ADVICE, WORKER_PEER_ADVICE } from '../src/server/agentMailText.js';
+import { WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from '../src/server/agentMailStore.js';
 import { createMailHarness, O, B, mark, paneMark, paneRow } from './helpers/agentMailHarness.js';
 
 let h; let boxes; let marks; let store; let hub; let setPolicy; let names;
@@ -571,4 +572,145 @@ describe('agentMailHub: the storage bound', () => {
     expect(reloaded.count()).toBe(1000);
     await reloaded.whenIdle();
   }, 60_000);
+});
+
+// What the status line says about a delivered, unanswered message: what the receiving session is
+// doing (worker status notes spec, 7.4).
+describe('agentMailHub: the status line', () => {
+  let ac;
+  beforeEach(() => { ac = new AbortController(); });
+  afterEach(() => ac.abort());
+
+  // `post()` sends or replies, and `to`'s waiter on `pane` (its session ready for the hand-off,
+  // then back to the state it had) takes the message and acks it: delivered, taken on that pane.
+  async function deliver(to, pane, post) {
+    const before = marks[to.boxId][to.session];
+    marks[to.boxId][to.session] = mark('ready');
+    const w = hub.waitMail(to, pane, ac.signal);
+    const out = await post();
+    expect(out).toMatchObject({ ok: true });
+    const got = await w;
+    expect(await hub.ack(to, got.messageId)).toBe(true);
+    marks[to.boxId][to.session] = before;
+    return out;
+  }
+  const status = (tid, viewer) => hub.threadStatus(store.thread(tid), viewer);
+
+  test('a delivered message names what its receiver is doing: working, waiting on its operator, nothing when unreachable', async () => {
+    const { threadId: tid } = await deliver(B, '%1', () => hub.send(O, 'billing', 'ping'));
+    h.clock += 40000;
+    marks.b.main = mark('working');
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet: billing/main is working');
+    expect(status(tid, 'operator')).toBe('delivered 40 s ago, no reply yet: billing/main is working');
+    const r = await hub.waitReplies(O, [tid], 1000, ac.signal);
+    expect(r).toEqual({ got: false, text: `thread ${tid}: delivered 40 s ago, no reply yet: billing/main is working` });
+    marks.b.main = mark('blocked', 'permission');
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet: billing/main is waiting on its operator');
+    h.marks.b = null;
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet');
+    // ready, and waiting on nothing of its own: nothing to add
+    h.marks.b = { main: mark('ready') };
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet');
+  });
+
+  test('the pane that took the message speaks for the session while its mark names it', async () => {
+    const { threadId: tid } = await deliver(B, '%1', () => hub.send(O, 'billing', 'ping'));
+    h.clock += 40000;
+    h.paneMarks.b = { '%1': paneMark('main', 'working'), '%2': paneMark('main', 'ready') };
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet: billing/main is working');
+    // the pane that took it is idle while a sibling works: nobody works on the message
+    h.paneMarks.b = { '%1': paneMark('main', 'ready'), '%2': paneMark('main', 'working') };
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet');
+    // that pane has closed: the session's summary speaks
+    h.paneMarks.b = { '%2': paneMark('main', 'working') };
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet: billing/main is working');
+  });
+
+  test('a peer\'s delivered message names the starter\'s session, and a note is never judged for it', async () => {
+    const { threadId: tid } = await deliver(B, '%1', () => hub.send(O, 'billing', 'ping'));
+    await deliver(O, '%7', () => hub.reply(B, tid, 'pong'));
+    h.clock += 40000;
+    marks.o.main = mark('working');
+    expect(status(tid, 'peer')).toBe('delivered 40 s ago, no reply yet: orders/main is working');
+    store.addNote(tid, 'turn-ended');
+    expect(status(tid, 'peer')).toBe('delivered 40 s ago, no reply yet: orders/main is working');
+    expect(status(tid, 'operator')).toBe('delivered 40 s ago, no reply yet: orders/main is working');
+    // the starter has the reply: nothing new, whatever note stands after it
+    expect(status(tid, 'starter')).toBe('nothing new since the last reply');
+  });
+
+  test('a thread whose newest entry is a note: the starter reads that its message was judged, never "nothing new"', async () => {
+    const { threadId: tid } = await deliver(B, '%1', () => hub.send(O, 'billing', 'ping'));
+    h.clock += 40000;
+    marks.b.main = mark('ready');
+    const note = store.addNote(tid, 'turn-ended');
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago: billing/main ended its turn without replying');
+    // the note has reached the starter: the line is still about the starter's own message
+    store.setMessageState(tid, note.id, 'delivered', { deliveredAt: h.clock });
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago: billing/main ended its turn without replying');
+    expect(status(tid, 'operator')).toBe('delivered 40 s ago: billing/main ended its turn without replying');
+    expect(status(tid, 'peer')).toBe('nothing new since the last reply');
+    // a judgement comes before the live state: a gone note stands over a working pane
+    const second = await deliver(B, '%1', () => hub.send(O, 'billing', 'again'));
+    h.clock += 5000;
+    marks.b.main = mark('working');
+    store.addNote(second.threadId, 'agent-gone');
+    expect(status(second.threadId, 'starter')).toBe('delivered 5 s ago: billing/main is no longer running an agent');
+    // once the receiver answers, the note judges nothing
+    h.clock += 1000;
+    await hub.reply(B, tid, 'here it is');
+    expect(status(tid, 'starter')).toBe('delivered 46 s ago, no reply yet: billing/main is working');
+    expect(status(tid, 'peer')).toBe('queued: orders/main is working');
+  });
+
+  test('a receiver that is ready but waits on a thread it started reads "waiting for another agent"', async () => {
+    // billing may send on its own box: billing/main hands part of the work to billing/review
+    await setPolicy('b', { send: true, sendTo: [], receive: true, receiveFrom: ['o'] });
+    marks.b.review = mark('working');
+    const { threadId: tid } = await deliver(B, '%1', () => hub.send(O, 'billing', 'ping'));
+    const sub = await hub.send(B, './review', 'part of it');
+    expect(sub).toMatchObject({ ok: true });
+    h.clock += 40000;
+    marks.b.main = mark('ready');
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet: billing/main is waiting for another agent');
+    expect(status(tid, 'operator')).toBe('delivered 40 s ago, no reply yet: billing/main is waiting for another agent');
+    marks.b.main = mark('working');
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet: billing/main is working');
+    // billing/review answers: billing/main waits on nothing
+    marks.b.main = mark('ready');
+    await hub.reply({ boxId: 'b', session: 'review' }, sub.threadId, 'done');
+    expect(status(tid, 'starter')).toBe('delivered 40 s ago, no reply yet');
+  });
+
+  test('a hub built over a loaded store knows which of its threads name a session', async () => {
+    const { threadId: tid } = await deliver(B, '%1', () => hub.send(O, 'billing', 'ping'));
+    // a thread billing/main started, in the store before the next hub is built
+    const sub = store.createThread({ starter: B, peer: { boxId: 'b', session: 'review' } });
+    store.addMessage(sub.id, { from: 'starter', body: 'part of it' });
+    h.clock += 40000;
+    marks.b.main = mark('ready');
+    const restarted = h.makeHub();
+    // (this hub has read no box list yet, so the names come with the call)
+    expect(restarted.threadStatus(store.thread(tid), 'starter', h.boxes)).toBe('delivered 40 s ago, no reply yet: billing/main is waiting for another agent');
+  });
+
+  test('a worker thread Tmuxifier closed reads by the reader\'s side, and a reply to it is told what to do instead', async () => {
+    const idle = (await hub.send(O, 'billing', 'one')).threadId;
+    const ended = (await hub.send(O, 'billing', 'two')).threadId;
+    expect(await hub.closeThread(idle, WORKER_CLOSED_REASON)).toBe(true);
+    expect(await hub.closeThread(ended, WORKER_ENDED_REASON)).toBe(true);
+    expect(status(idle, 'operator')).toBe('closed: the worker was closed after sitting idle');
+    expect(status(ended, 'operator')).toBe('closed: the worker has ended');
+    expect(status(idle, 'starter')).toBe(`closed: the worker was closed after sitting idle. ${WORKER_FRESH_ADVICE}`);
+    expect(status(ended, 'peer')).toBe(`closed: the worker has ended. ${WORKER_PEER_ADVICE}`);
+    const r = await hub.reply(O, idle, 'more');
+    expect(r).toEqual({ ok: false, text: `closed: the worker was closed after sitting idle. ${WORKER_FRESH_ADVICE}` });
+    expect(r.text).toContain('--fresh');
+    expect(r.text).not.toContain('Do not start a new thread');
+    expect((await hub.reply(B, ended, 'late')).text).toBe(`closed: the worker has ended. ${WORKER_PEER_ADVICE}`);
+    // every other close keeps the refusal, then why
+    const other = (await hub.send(O, 'billing', 'three')).threadId;
+    await hub.closeThread(other, 'operator');
+    expect((await hub.reply(O, other, 'more')).text).toBe(`${refusalText('closed')}\nclosed by the operator`);
+  });
 });

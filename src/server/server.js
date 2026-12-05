@@ -2180,9 +2180,10 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     if (!agentMail) { reply.code(404).send({ error: 'agent messaging is off' }); return true; }
     return false;
   };
+  // `count` is the agents' messages: Tmuxifier's own status notes (agentMailStore.js) are not mail.
   const mailThreadView = (t, status) => ({
     id: t.id, starter: t.starter, peer: t.peer, state: t.state, reason: t.reason ?? null,
-    createdAt: t.createdAt, activeAt: t.activeAt, count: t.messages.length, dropped: t.dropped, status,
+    createdAt: t.createdAt, activeAt: t.activeAt, count: t.messages.filter((m) => m.kind !== 'note').length, dropped: t.dropped, status,
   });
   async function mailBoxView(boxId) {
     const policies = await agentMail.policyStore.all();
