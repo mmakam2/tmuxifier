@@ -8,11 +8,16 @@ a change to a module updates its entry here in the same commit.
 
 Claude Code and OpenCode sessions on different boxes send each other tasks and replies through
 Tmuxifier, gated by a per-box policy (operator guide `docs/agent-messaging.md`; design and build
-notes `docs/superpowers/specs/2026-11-14-agent-messaging-design.md`, `2026-11-15-…-build-notes.md`).
+notes `docs/superpowers/specs/2026-11-14-agent-messaging-design.md`, `2026-11-15-…-build-notes.md`;
+status notes and the idle close: `2026-12-05-worker-status-notes-and-idle-close-design.md` and
+`…-build-notes.md`).
 `index.js` builds it only when `config.agentMail` (`TMUXIFIER_AGENT_MAIL=off` builds none of it,
 leaves the setup phase unwired, and a construction failure runs the server with messaging off;
 the worker store and starter below are built either way, and the hub gets them, `paneMarksOf`,
-`panesOf` and `mailInstalled` only when messaging is on); calls `forward.sync` and `hub.boxChanged` from
+`panesOf`, `sessionsOf` (session rows with `attached`), `listingSeq` (the poller's per-box count
+of applied reads), `onWorkerClosed` (best-effort `probeOne` then `refreshAgents`) and
+`mailInstalled` only when messaging is on; the starter's `mailNames` is late-bound to
+`hub.openWorkerNames`, `[]` with no hub); calls `forward.sync` and `hub.boxChanged` from
 `onCycle` and `hub.boxChanged` from `onAgents`; runs `hub.prune()` daily (the hub prunes once itself when it is created, which is boot); tells
 the forward `markInstalled(box.id)` when the `agent-mail` setup phase reports `ok`; and on
 shutdown stops the forward (closing every listener) **before** flushing the mail store, so
@@ -48,8 +53,17 @@ listener.
   own: the hub calls both. Ids `t-`/`m-` + 8 chars of a look-alike-free alphabet (`THREAD_ID_RE`,
   `MSG_ID_RE`, `FILE_ID_RE` for `f-`; `mintMailId` mints all three). Close reasons: `operator`,
   `permission withdrawn`, `box removed`, `storage limit`,
-  `worker did not start` (`WORKER_FAILED_REASON`). Not a debounced store: flushed through its own
-  `whenIdle()`. **Files**: the store is the catalogue and holds no bytes. A message may carry
+  `worker did not start` (`WORKER_FAILED_REASON`), `worker closed` (`WORKER_CLOSED_REASON`, an
+  idle close) and `worker ended` (`WORKER_ENDED_REASON`, a gone worker). **Notes**: an entry
+  `{ id, kind: 'note', note, from: 'peer', body: '', at, state }`, `note` one of `NOTE_KINDS`
+  (`turn-ended`, `agent-gone`): the kind, never prose (the words are `agentMailText.js`'s);
+  validated exactly on load (a note names a known kind, is from `peer`, has an empty body; no other
+  message has a `note` key), appended only by `addNote` on an open thread (queued, trimmed and
+  `activeAt` as `addMessage`; `addMessage` cannot write one). A close drops everything undelivered,
+  notes included, except `worker ended`, which drops the starter's undelivered messages and keeps
+  every undelivered entry of the peer's side (the worker's report, the note) for the starter; the
+  hub drops those itself when the worker was the thread's starter. Not a debounced store: flushed
+  through its own `whenIdle()`. **Files**: the store is the catalogue and holds no bytes. A message may carry
   `files` (1-5 entries: `id`, `name`, `size`, `type`, `sha256`, `fetches` (newest 20),
   `fetchCount`, `removed?`), validated strictly on load (a failing thread file is quarantined)
   and on `addMessage`; `fileRows()` is the Files list, a fold over the threads. A message trimmed
@@ -84,8 +98,11 @@ listener.
   `test/agentMailFiles.test.js`.
 - `agentMailText.js` — every word an agent reads, and nothing else writes any: `wakeText` (its
   first line is the `[tmuxifier-mail m-…]` tag the hooks find; body inline up to 4000 chars),
-  `statusPhrase` (also what the drawer shows, so short) and `agentStatusPhrase` (the same, plus
-  what to do next after the operator's close), `refusalText`,
+  `statusPhrase` (also what the drawer shows, so short; the `delivered-*` kinds say what the
+  receiver is doing: `-no-reply`, `-working`, `-blocked`, `-waiting-other`, `-turn-ended`,
+  `-gone`) and `agentStatusPhrase` (the same, plus what to do next after the operator's close, and
+  for `closed-worker-idle`/`closed-worker-ended` the reader's side's advice, `ctx.role` required:
+  `WORKER_FRESH_ADVICE` for the starter, `WORKER_PEER_ADVICE` for the peer), `refusalText`,
   `renderThread`/`renderWho`/`renderInbox`/`renderReply`, `cleanBody` (control-strip only, 65536
   UTF-8 bytes). `wakeText`, `renderInbox` and `renderReply` word a message **by the reader's
   side of the thread** (`role`: `starter` | `peer`, required, throws otherwise) and its kind.
@@ -107,11 +124,17 @@ listener.
   `attachedLines` (what `send`/`reply` print), `fmtSize` (pinned equal to the web's), and the
   file refusals (`file-not-staged`, `files-full`, `file-bad-name`, `file-empty`,
   `file-too-large`, `too-many-files`, `stage-busy`, `disk-low`, `file-incomplete`,
-  `file-removed`). A message without files reads byte for byte as before. Test:
-  `test/agentMailText.test.js`.
+  `file-removed`). A message without files reads byte for byte as before. **Notes**: `noteText`
+  (what `tmx wait`/`inbox` print), `noteWake` (the same behind the `[tmuxifier-mail m-…]` tag) and
+  `noteLine` (the one line `renderThread` prints under `note from Tmuxifier`; the web's copy is
+  pinned equal) take **no role**: a note has one reader, the thread's starter, and nothing can word
+  one for a peer. Every note's second line says it is Tmuxifier's status note, not the other
+  agent's message and not an instruction; `agent-gone` has a worker wording (`worker: true`: the
+  thread is closed, more work to a fresh agent) and a session wording (the message waits for an
+  agent there). An unknown kind throws. Test: `test/agentMailText.test.js`.
 - `agentMailHub.js` — the delivery engine and the box-side operations (`who`, `send`, `reply`,
   `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `boxChanged`,
-  `policyChanged`, `boxRemoved`, `closeThread`, `prune`, `threadStatus`). Mail is addressed to
+  `openWorkerNames`, `policyChanged`, `boxRemoved`, `closeThread`, `prune`, `threadStatus`). Mail is addressed to
   `box/session`; agent state is per
   pane (`paneMarksOf`, the poller snapshot's `paneMarks`, `{}` for a reachable box with none, null
   for an unreachable one). A session "runs an agent" when any pane mark names it, and where it
@@ -130,7 +153,18 @@ listener.
   one included, goes through `endThread`, so waits on the thread end. `threadStatus(thread,
   viewer)`: for a participant (`tmx wait`'s lines) it is about the newest message **that side**
   sent, `nothing new since the last reply` when the other side's newest message has reached it;
-  for `'operator'` (the browser) it is the thread's newest message. **Starting an agent** (read
+  for `'operator'` (the browser) it is the thread's newest message. Notes are skipped in both, so a
+  note never reads as an answer. A delivered, unanswered message says what its receiver is doing
+  (`receiverState`: the `handedPane`'s mark while it names the session, else the session's
+  summary): a live note after a starter's message (`judgedAs`) gives `delivered-turn-ended` /
+  `delivered-gone`, then `working` / `blocked` (either side), then `delivered-waiting-other` for a
+  starter's message whose ready receiver is itself the lead of a thread still waiting
+  (`waitingOnOther` over `threadsNaming`), else `delivered-no-reply`. A closed worker thread reads
+  by the viewer's side (`closedPhrase(thread, role)`), and the refusal of a reply or fetch on one
+  (`closedText`) is that phrase alone, never the generic "do not start a new thread". `naming` is
+  a superset index of which threads, open or closed, name each session (built from the store at
+  creation, added to where `send` creates a thread, pruned on read), so nothing scans the whole
+  store per session. **Starting an agent** (read
   the header before changing it): a bare target (`.` or a label alone) goes to a session that can
   take mail (a marked pane that `panesOf` shows running claude, opencode or unknown, any pane of
   the session; with no pane listing every marked session counts; never
@@ -142,11 +176,43 @@ listener.
   second bare send joins the box's pending bare start; `fresh` always starts its own. The
   in-memory `starts` list is judged at every `boxChanged`: a pane mark naming the session means
   up; 30 s without a pane of the session on `claude`, on two consecutive looks, closes its threads `worker did not start`;
-  60 s on `claude` with no marker reads `queued-startup-prompt`. The two looks hold only while
-  `boxChanged` runs at most once per applied status read (index.js: after each sweep and each
-  applied refresh). Start refusals name the box by its label (the log keeps the typed target);
-  a `workerStore.get` that rejects reads as a box that starts none. `who` lists the boxes a send
-  can start an agent on. **Files** (read the header's Files block before changing them):
+  60 s on `claude` with no marker reads `queued-startup-prompt`. The two looks would mean two reads
+  only if `boxChanged` ran at most once per applied status read, and it does not (index.js calls
+  it for every box after every sweep, a declined read included, and from every real-time
+  refresh): a known weakness, left unchanged (2026-12-05 build notes). Start refusals name the box
+  by its label (the log keeps the typed target); a `workerStore.get` that rejects reads as a box
+  that starts none. `who` lists the boxes a send can start an agent on. **Status notes** (read the
+  header's "Status notes" block): `boxChanged`, after the starts, judges the WATCHED message
+  (`watchedMessage`) of every open thread whose peer is on the box, through the `watching` superset
+  index (receiver → open threads whose starter posted), one try/catch per thread; a state HELD
+  (`createHeld`: the time passed AND `listingSeq` higher than at the first look; time alone with no
+  clock) adds one note for the starter, `turn-ended` after 60 s ready on a delivered message (not
+  while the receiver `waitingOnOther`), `agent-gone` after 120 s `absent` (reachable, a pane
+  listing, no mark, no agent pane, no `starts` entry; not for a worker-shaped session), only while
+  `noteAllowed` (once per silence, any kind, derived from the thread). A note is delivered as a
+  peer message to the starter (`pending`, an open `tmx wait`, a ready waiter, `tmx inbox`/`read`),
+  worded through `entryText` → `noteWake`/`noteText`; the peer's `viewFor` leaves notes out; before
+  `reply` adds a message from either side, every undelivered note of the thread is dropped. **A
+  worker that is gone** (`judgeWorkers`, before the notes): a worker-shaped session that `naming`
+  lists, `absent` with no `starts` entry and a live thread, held 120 s under `gone:<box>:<session>`,
+  ends every live thread naming it (`workerGone`): undelivered notes dropped, an `agent-gone` note
+  (worker wording) when the worker is the peer and the starter's message is unanswered, whatever
+  `noteAllowed` says, then `endThread(…, 'worker ended')`; when the worker is the starter, what the
+  close kept is dropped (`dropLeft`). A closed thread delivers only that (`deliverable`): on a
+  `worker ended` close, the worker side's undelivered entries and the note, to the starter, in
+  thread order; a kept message keeps the permission re-check at hand-off, the note has none;
+  `fetchFile` still refuses every closed thread. **Idle workers** (read the header's "Idle workers"
+  block): `idleStep` keeps `quietSince` per worker session at every look (`workerQuiet`; an
+  unreachable box or incomplete listing clears the box's), then, with a starter, a worker store, no
+  close of the box under way (`closing`) and a session quiet for at least `CLOSE_IDLE_MIN`, runs
+  `closeIdle` as a floating promise: it reads `closeIdleMin`, picks again (`idleSession`: quiet N
+  min, no `starts` entry, not remembered `not-mail` or `attached` within 5 min, no open thread
+  naming it holding a queued or handed entry either way, notes included, every naming thread's
+  newest activity N min old, not `waitingOnOther`) and calls `workers.close`. `closed` ends every
+  open thread naming the session `worker closed` (no note, nothing logged) and calls
+  `onWorkerClosed`; `not-mail` is remembered until a complete listing no longer shows the session,
+  `attached` for `ATTACHED_RETRY_MS` (5 min), anything else does nothing. `openWorkerNames(boxId)`:
+  the worker-shaped sessions an OPEN thread names, which the starter treats as taken. **Files** (read the header's Files block before changing them):
   `stageFile` asks `agentCheck` (only a session running an agent uploads), then `files.stage`
   (refusals logged with the target `file <name>`, except the transient `stage-busy`).
   `send`/`reply` take `{ files }` (staged ids); `send` peeks them before a worker could start,
@@ -161,8 +227,25 @@ listener.
   after the listener opened it. `viewFor` withholds a dropped message's
   files from the side it never reached, as its body. `createAgentMailHub`'s signature must stay
   on one line: `test/opencodeAgentMailClient.test.js` regex-matches it in the source. Tests:
-  `test/agentMailHub.test.js`, `test/agentMailHubDelivery.test.js`, `test/agentMailHubWorkers.test.js`,
+  `test/agentMailHub.test.js` (the status line), `test/agentMailHubDelivery.test.js`,
+  `test/agentMailHubNotes.test.js` (each judgement needs its time and a higher `listingSeq`, once
+  per silence, a pending note dropped by a post, a `tmx wait` ended by a note, no repeat after a
+  reload, every case that is not noted, a gone worker's thread closing with its note and kept
+  report), `test/agentMailHubWorkers.test.js` (also the idle close: every condition blocks on its
+  own, attach restarts the clock, the role-worded closes, `openWorkerNames`),
   `test/agentMailHubFiles.test.js`.
+- `agentMailWatch.js` — pure rules for judging a silent or absent receiver; no I/O, no clock of its
+  own, imports nothing from the hub (which imports it). `watchedMessage(thread, now)` (the newest
+  message the starter sent, while the peer has not posted after it, under `NOTE_WATCH_MS` = 24 h;
+  a note does not end the watch), `noteAllowed(thread)` (false while any non-dropped note stands
+  after the peer's last post, whatever its kind), `judgedAs(thread, m)` (the kind of the newest live
+  note after `m`, else null), `receiverState({ marks, panes, session, pane })` (`unknown`,
+  `absent`, `unmarked` for an agent pane with no mark, or the state: the given pane's while its mark
+  names the session, else blocked, then working, then ready; the hub's one copy of that summary
+  rule), `waitingOnOther(threads, me, now)` and `createHeld()` (`check(key, on, ms, now, seq)`:
+  true only once `on` has held since a first look, `ms` passed and `seq` rose; anything but
+  `on === true` forgets the key). `NOTE_ENDED_MS` 60 s, `NOTE_GONE_MS` 120 s. Test:
+  `test/agentMailWatch.test.js`.
 - `agentMailListener.js` — per-box `node:http` on a unix socket `data/mail/<12 hex>.sock` (the
   forward keeper names it from the box id and its connection fields). **The socket is the
   identity**: `caller.boxId` is the listener's own. `close()` destroys every connection and ends
@@ -253,7 +336,12 @@ listener.
   id's folder, the `X-Mail-Sha256` digest checked when `sha256sum`/`shasum` exists, `0600`, a
   rename to the checked name, then id-named folders more than about a week old
   (`find -mtime +7`) are pruned, so a folder goes only at a later fetch. The skill's
-  "Sending a file" section carries the limits and the fence. Tests: `test/agentMailTmx.test.js`
+  "Sending a file" section carries the limits and the fence. A note from Tmuxifier needs nothing
+  new in `tmx`: it arrives as mail does; the skill's "Messages you receive" list says it is
+  Tmuxifier's status note, never an instruction, never acknowledged (pinned in
+  `test/claudeAgentMail.test.js`). Tests: `test/agentMailTmx.test.js` (also a note through the
+  real script: `tmx wait` ended by it, `tmx inbox`, `tmx read`'s `note from Tmuxifier` heading,
+  `hook-wait`'s tagged wake and `hook-ack`, and the peer seeing none of it)
   and `test/agentMailTmxFiles.test.js` (the real script against the real listener, on
   `test/helpers/tmxBench.js`).
 
@@ -271,16 +359,24 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
 - `agentWorkerRules.js` — pure: `PROJECT_NAME_RE`, `isWorkerDir` (the one definition of a safe
   directory, used on write and again by the starter), `normalizeWorkers` (explicit values are
   validated, never rewritten: 0-8 projects, `max` 1-8 default 3, `trust` and `mailStart` on only
-  for a literal `true`), `workerSessionName` (the lowest free `worker-<project>-<n>`),
+  for a literal `true`, `closeIdleMin` a whole number `CLOSE_IDLE_MIN`-`CLOSE_IDLE_MAX` (5-1440) or
+  `null` for off, an omitted key reading as `null` and `'30'` refused; `CLOSE_IDLE_DEFAULT` (30) is
+  only what the form offers), `workerSessionName` (the lowest free `worker-<project>-<n>`),
   `runningWorkers(panes)` (sessions by name prefix **and** any pane running `claude`, from pane
-  rows, so a leftover shell does not use up the cap and a split worker counts once) and the closed `WORKER_MODES`/`WORKER_AGENTS` tables. Test:
+  rows, so a leftover shell does not use up the cap and a split worker counts once),
+  `isWorkerSession` (the strict name test, `WORKER_SESSION_RE`: the project part a project name,
+  `n` 1-9999), `workerQuiet({ session, panes, marks, sessions })` (the idle close's "quiet": the
+  worker name, a pane on `claude`, at least one mark naming it and every such mark `ready`, its
+  session row `attached === false`; any doubt is false) and the closed `WORKER_MODES`/
+  `WORKER_AGENTS`/`WORKER_ORIGINS` (`mail`, `operator`) tables. Test:
   `test/agentWorkerRules.test.js`.
 - `agentWorkerStore.js` — `data/agent-workers.json`, kept out of `boxes.json` on purpose (the box
   export and the device-readable `GET /api/boxes` never see it). The twin of
   `agentMailPolicyStore.js`: null-prototype map, mutations serialised on one chain and adopted
   only if they persist. A stored entry that no longer passes the rules is absent on load (one
-  `console.error` line names the box and the rule), never handed to a starter. Test:
-  `test/agentWorkerStore.test.js`.
+  `console.error` line names the box and the rule), never handed to a starter. A record written
+  before `closeIdleMin` existed loads with it `null` (off). `clone` names the fields it copies: a
+  field added to the record must be added there. Test: `test/agentWorkerStore.test.js`.
 - `agentWorkers.js` — `buildWorkerStartRemote` is the one remote script (`set -eu`; tmux, `[ -d ]`,
   the agent binary, the optional trust write, an exact-target `has-session`, then `new-session -d`
   running `exec "$SHELL" -ic 'exec claude'`: a plain `claude` command fails, tmux runs it with no
@@ -288,14 +384,33 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   step that does not pass, `exists` or `started`), which `parseWorkerResult` allowlists. The
   trust write (`WORKER-TRUST:`; jq → node → python3) reads first and writes only when the key is
   not already `true`, never through a symlink, and a failed write never fails the start.
-  `createAgentWorkers(…).start(box, { project, mode })` refuses in
+  Right after `new-session` the script sets the session's user option `@tmuxifier-worker` to the
+  start's origin (`mail` from the hub, `operator` from the browser's Start; looked up in
+  `WORKER_ORIGINS` before it is quoted), `|| true`: a failed mark never fails the start, and such a
+  worker, like one started before the mark existed, is never closed automatically. The option is
+  the only record of who started a worker. `buildWorkerCloseRemote(session)` is the one close
+  script: one `WORKER-CLOSE: <code>` line (`CLOSE_CODES`: `no-tmux`, `gone`, `not-mail`,
+  `attached`, `closed`), allowlisted by `parseWorkerCloseResult`, checking in order tmux, an exact
+  `has-session -t '=<s>'`, `show-options -t '=<s>:' -qv @tmuxifier-worker` reading `mail` (the
+  session's own value, never a global one), `#{session_attached}` 0, then `kill-session -t
+  '=<s>'`; fails closed (an unreadable option is `not-mail`, an unreadable count `attached`). On the
+  bench's tmux 3.6 `set-option`/`show-options`/`display-message` need `-t '=<s>:'`: `=<s>` alone
+  is refused or prints nothing there. `createAgentWorkers(…).start(box, { project, mode, origin })`
+  refuses in
   order (mode, setup running, no listing, project, the `max` cap: running workers counted from the
   poller's pane rows, `panesOf`, the session rows standing in without a complete pane listing), runs the script once and once
   more on `exists`, serialises per box, and never throws; its result is `{ ok, session, project,
   trust }` or `{ ok: false, code }` (`START_CODES`). It remembers its own starts for up to 60 s
   because the listing it reads lags them, and trusts the box's listing for them once two newer
   status reads have been applied (`listingSeq`), so a killed worker stops counting once the list
-  shows it gone. Read its header before touching it. Tests: `test/agentWorkers.test.js`,
-  `test/agentWorkerScript.integration.test.js`, `test/agentWorkerTrust.integration.test.js`,
-  `test/agentWorkers.integration.test.js` (a real private tmux through
-  `test/helpers/workerBench.js`, never the default tmux server).
+  shows it gone. Names an open mail thread still holds (injected `mailNames(boxId)`, the hub's
+  `openWorkerNames`) count as taken, never as running, so a new worker never inherits an old
+  thread's mail; a throw or a non-array is no names. `close(box, session)` → `{ ok: true }` or
+  `{ ok: false, code }` (`bad-session` before anything runs, `setup-running`, a `CLOSE_CODES`
+  entry, `close-failed`), on the same per-box chain as `start` (`CLOSE_TIMEOUT_MS` 12 s), never
+  throws; it decides nothing about idleness (the hub does). Read its header before touching it.
+  Tests: `test/agentWorkers.test.js` (origin, close codes, `worker-api-1` vs `worker-api-10`, the
+  shared chain, `mailNames`), `test/agentWorkerScript.integration.test.js` (the mark and the close
+  script on a real tmux), `test/agentWorkerTrust.integration.test.js`,
+  `test/agentWorkers.integration.test.js` (start and close over real ssh; a real private tmux
+  through `test/helpers/workerBench.js`, never the default tmux server).

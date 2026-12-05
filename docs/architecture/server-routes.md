@@ -106,7 +106,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `GET`/`PUT /api/boxes/:id/mail` (policy + pair results + forward status; the PUT carries
   `mirror: { sendTo?, receiveFrom? }` and kicks a forward sync, as does a `PATCH /api/boxes/:id`
   that changed `host`, `user`, `port` or `proxyJump`). The thread list's `status` is
-  `hub.threadStatus(t, 'operator')`. Browser session only: absent from
+  `hub.threadStatus(t, 'operator')`, and its `count` leaves Tmuxifier's notes out; the thread view
+  carries notes as entries (`kind: 'note'`, `note`, empty `body`). Browser session only: absent from
   `DEVICE_ALLOWED_ROUTES` **and** 403 for a device id inside the handler; 404 when messaging is off.
   `GET /api/ui-config` carries `agentMail`. The boxes never reach these: their interface is the
   per-box listener (`agentMailListener.js`), never mounted on the web listener. Attached files:
@@ -118,7 +119,9 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   (404 for a bad, unknown, removed or missing id), and never records a fetch. Same gates as the
   other mail routes. Test: `test/agentMailRoutes.test.js`.
 - **Agent workers.** `GET`/`PUT /api/boxes/:id/workers` (the record; `PUT` takes only
-  `projects`, `mailStart`, `max`, a rule failure is 400 with the rule's message; `GET` also
+  `projects`, `mailStart`, `max`, `closeIdleMin` and replaces the record, a field it leaves out
+  reading as the rules' default (an omitted `closeIdleMin` is off), a rule failure is 400 with the
+  rule's message; `GET` also
   answers `mail`, whether messaging is on) and `POST /api/boxes/:id/workers/start` `{ project? }`
   (the starter, `mailStart` not applied; 409 setup-running/worker-cap, 400 no-project, else 502,
   each `{ error, code }`; a success awaits a best-effort `probeOne`, then `refreshAgents`). Browser session only, as

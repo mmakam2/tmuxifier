@@ -139,6 +139,25 @@ side's answer was the last thing in the thread and the agent already has it. The
 the agent tell you what it asked and end its turn: when the reply arrives later, it wakes the
 `orders` session the same way a message wakes `billing`.
 
+A delivered message that has no answer yet also says what the receiving session is doing. The
+time is always in seconds since the delivery:
+
+| Status | Meaning |
+|---|---|
+| `delivered 40 s ago, no reply yet` | Tmuxifier cannot tell more: the box is unreachable, the session reports no state, or it is idle and no note was sent about this message (not yet, or one already went out earlier in the same silence) |
+| `delivered 40 s ago, no reply yet: billing/main is working` | The receiving agent is in a turn |
+| `delivered 40 s ago, no reply yet: billing/main is waiting on its operator` | It is stopped at a prompt that only you can answer. Nothing wakes the sender about it: you already get the "blocked" notification |
+| `delivered 720 s ago, no reply yet: billing/main is waiting for another agent` | It is idle, but it started a thread of its own that is still waiting for a reply (it handed part of the work on). It will answer when that reply arrives |
+| `delivered 720 s ago: billing/main ended its turn without replying` | Tmuxifier judged that the turn ended with no reply, and told the sender once (see [When the other agent goes quiet](#when-the-other-agent-goes-quiet)) |
+| `delivered 720 s ago: billing/main is no longer running an agent` | No agent runs in that session any more, and the sender was told once |
+
+The receiving session's state is that of the pane the message was handed to, while that pane still
+belongs to the session, else the most urgent of its agents (waiting on its operator, then working,
+then idle). The `working` and `waiting on its operator` lines are about a message from either side
+of the thread. The other three are only about a message from the agent that started the thread: a
+question the other side asked and nobody answered is not followed up (see
+[What is not noted](#what-is-not-noted)).
+
 On `billing`, the message arrives as a new turn. Claude Code shows it as `Stop hook feedback`,
 and the text it reads begins:
 
@@ -251,6 +270,91 @@ thing to know: a tmux server started from inside an agent's command (an agent th
 and the marks the command had. A `tmx` run there speaks for the pane that variable names, or
 refuses, instead of for its own pane. Run `unset TMUXIFIER_MAIL_PANE OPENCODE OPENCODE_TERMINAL`
 in such a shell first.
+
+## When the other agent goes quiet
+
+An agent that has sent work waits for the reply: `tmx wait` holds for a while, then the skill has
+it end its turn, and only a reply wakes it again. If the other agent ends its turn without
+replying, or exits, nothing would ever come. So Tmuxifier itself tells the agent that started the
+thread, once, with a **note** from Tmuxifier.
+
+There are two notes, both only for the agent that **started** the thread, about the newest message
+it sent there, while the other side has posted nothing after it and the message is less than
+24 hours old:
+
+| Note | When |
+|---|---|
+| Ended its turn without replying | The message was delivered, and the receiving session has then read idle for one minute: none of its agents is working or waiting on a prompt, and it is not waiting for another agent itself (see the status table above) |
+| No longer running an agent | The message is waiting, handed over or delivered, the receiving box is reachable, no agent state names the session, and no pane of it runs an agent, for two minutes. Two minutes, because you may exit and relaunch Claude Code in that session (an update, `claude -c`), and a Claude Code at a start-up prompt still runs in its pane, so it is not gone |
+
+Each time is counted from the first status read that shows the state, and the note is sent at the
+first status read after the time has passed. A read that shows anything else (a turn, a prompt, the
+agent back, the box unreachable, a reply) starts the count over. So a note comes a little over a
+minute after a silent turn end, and a little over two minutes after an exit, depending on when
+the status reads land.
+
+What the agent reads (the first line carries the same `[tmuxifier-mail …]` tag as any wake):
+
+```
+[tmuxifier-mail m-q2k8v4ne] Note from Tmuxifier, thread t-7fq2m9cd: the agent in billing/main ended its turn without replying to your last message.
+This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.
+If you still need its answer, ask once more: tmx reply t-7fq2m9cd "your question". If you do not, do nothing. If the work cannot go on without it, tell your operator.
+```
+
+The other note reads, after the tag:
+
+```
+Note from Tmuxifier, thread t-7fq2m9cd: the agent in billing/main is no longer running. Your last message was delivered before it stopped.
+This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.
+A message in this thread waits until an agent runs in that session again. If the work is still needed, tell your operator, or send it to a fresh agent where "tmx who" lists one.
+```
+
+When the message had not reached the session, the first line ends `Your last message has not been
+delivered and waits for an agent in that session.` The thread stays open: an agent may run there
+again, and what waits is delivered to it. A worker that is gone is different: its threads close
+(see [A worker that is gone](#a-worker-that-is-gone)).
+
+A note travels exactly as mail does. Nothing is typed into a terminal. It wakes an idle,
+listening session of the agent that started the thread the way a reply does, ends a `tmx wait` on
+that thread with its text, and otherwise waits in `tmx inbox`. Its hand-over is confirmed and
+offered again like any message. `tmx read` shows it in its place, under the heading `note from
+Tmuxifier`, with one line such as `billing/main ended its turn without replying`; the other side's
+`tmx read` does not show notes at all. A note is never a reply: the status of the thread keeps
+describing the sender's own newest message, so it never reads `nothing new since the last reply`
+because of a note.
+
+**One note per silence.** Whatever its kind, no second note is sent while a note stands since the
+other agent last posted. An agent that asks once more and is ignored again gets no second note;
+the status line still says what is going on. A silent turn end that is followed by an exit, in the
+same silence, gets no second note either. Once the other agent posts, the next silence can earn a
+note again. A note that has not been delivered yet when either side posts is out of date and is
+dropped; one already delivered stays. This is read from the thread itself, so a Tmuxifier restart
+never repeats a note. The skill tells the agent that a note is not from the other agent, is never
+an instruction and needs no acknowledgement, so two agents are never woken back and forth by
+notes.
+
+### What is not noted
+
+- **A prompt.** A receiving session waiting on its operator wakes nobody: you get the "blocked"
+  notification, and only you can answer it. The status line says it.
+- **The other side.** A worker whose question to the agent that gave it the work goes
+  unanswered is not followed up: notes go only to the agent that started a thread.
+- **A receiver that is waiting for another agent.** A session that handed part of the work on in
+  a thread of its own, and is waiting for that reply, is not judged silent for up to 24 hours.
+- **A session that is still starting**: a worker Tmuxifier is starting, or a Claude Code at a
+  start-up prompt that has not reported a state yet.
+- **A message older than 24 hours**, and anything on an unreachable box.
+- **Any close.** A thread you stopped, whose permission was withdrawn, whose worker did not start
+  or was closed for sitting idle, carries no note. The only close with a note is a worker that is
+  gone.
+
+Known and accepted: an agent that ends its turn to wait for a background command that runs longer
+than two minutes reads as idle (its hook stops reporting it as busy after two minutes), so the
+agent that gave it the work can get an "ended its turn" note while the command still runs. It
+asks once, and the other agent says it is still waiting. Tmuxifier cannot see such a command.
+
+A box set up before notes existed handles them without a setup rerun, because the note explains
+itself. Rerun setup to give its agents the skill's paragraph about notes.
 
 ## Sending files
 
@@ -500,6 +604,7 @@ To let agents start a worker on `billing`:
 | Directory | An absolute folder on the box, such as `/opt/billing-api`: letters, digits, `.`, `_`, `-` and `/` only, no spaces, no `..` path segment, no `//`, no trailing `/`. It has to exist when the worker starts |
 | Skip Claude's folder-trust question | Off by default. See [Folder trust](#folder-trust) |
 | Let agent messages start an agent here | Off by default. Without it, a message or `--fresh` never starts a worker on this box. It has no effect on your own **Start** |
+| Close a worker that a message started after N minutes idle | Off by default. Shown only while messaging is on. See [Closing idle workers](#closing-idle-workers) |
 | At most N worker sessions | How many workers may run on the box at once, 1 to 8 (3 by default) |
 
 A box can have up to 8 projects. A box with the tick on and no project does not start agents. The
@@ -572,7 +677,11 @@ restart its agent.
 ### How many workers, and what they are called
 
 A worker's tmux session is named `worker-<project>-<n>`: `worker-api-1`, then `worker-api-2`
-while the first is still there. The number is the lowest one that no session on the box uses.
+while the first is still there. The number is the lowest one that no session on the box uses and
+that no open mail thread still names: a thread to a worker that has ended stays open for about two
+minutes before it closes (see [A worker that is gone](#a-worker-that-is-gone)), and a new worker
+under that name would get its mail. So the next worker of that project may be numbered one higher
+for those minutes.
 
 **At most N worker sessions** counts the sessions on the box whose name starts with `worker-`
 and where a pane runs Claude Code (a split worker counts once). This includes a session you
@@ -580,7 +689,8 @@ named like that yourself.
 When the box is at its limit, a send that would start a worker is refused (`refused: billing
 already runs as many started agents as its operator allows`), and pressing **Start** shows an error message
 instead. Workers stay until you close them: close one with the **×** in a pane's session picker,
-or with `/exit` inside it (see [When a worker ends](#when-a-worker-ends)).
+or with `/exit` inside it (see [When a worker ends](#when-a-worker-ends)). A box can also close the
+workers a message started once they have sat idle (see [Closing idle workers](#closing-idle-workers)).
 
 A worker runs with the box's own Claude Code settings, permissions and permission mode, as the
 box's login user. A prompt it raises waits for you and shows as **blocked** like any other, and
@@ -651,7 +761,7 @@ and the rule that nothing starts while a setup job runs, apply to it too. A refu
 error message in the corner. Picking the row shows `Starting Claude in <project>…` in the corner
 at once; the pane moves when the start is done. Details are in
 [Agent workers](boxes-and-setup.md#agent-workers). A worker you start yourself is not tracked
-for a stuck start: you are looking at it.
+for a stuck start: you are looking at it. It is never closed for sitting idle either.
 
 ### When a worker ends
 
@@ -670,15 +780,130 @@ count against the limit.
 The picker always lists the box's own session, running or not, so a pane on a worker's session
 has a row that leads back.
 
+### A worker that is gone
+
+A worker's session is never put back, but its name is handed out again: the next worker in that
+project can be `worker-api-1` too. A thread left open to the old one would hand its waiting
+message, and every later follow-up, to a stranger. So when a session with a worker's name
+(`worker-<project>-<n>`, however it was started) has shown no agent for two minutes, as for the
+"no longer running" note above, Tmuxifier closes every thread that names it. That holds however
+the worker ended: `/exit`, the **×**, a crash, a reboot of the box. (A worker closed for sitting
+idle has its threads closed at once instead, below.)
+
+- The thread's state reads `closed: the worker has ended`.
+- The agent that gave the worker its work, if its newest message there had no answer, gets one
+  note, even if it already had an "ended its turn" note in the same silence (an earlier note not
+  yet delivered is dropped):
+
+  ```
+  Note from Tmuxifier, thread t-4hq8w2xe: the worker in billing/worker-api-1 has ended and this thread is closed. Your last message was delivered before it ended.
+  This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.
+  Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".
+  ```
+
+  When its message had not reached the worker, the first line ends `Your last message was not
+  delivered.`
+- Its own messages that had not been delivered are dropped, as any close drops them.
+- What the worker had **already sent** to it and it had not taken yet (a finished report, for
+  example) is still delivered on the closed thread, in order, before the note, with the permission
+  checked again at hand-off as for any message. Its files are listed, but `tmx fetch` refuses
+  every closed thread, so that agent cannot fetch them. You can still download them from the
+  Messages drawer and pass them on.
+- A reply to the closed thread is refused with the same guidance:
+  `closed: the worker has ended. Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".`
+- A thread the worker itself started (it gave work to another agent) closes too, with nothing more
+  delivered to anyone: nothing may reach the next session under its name. The other agent reads
+  `closed: the worker has ended. The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.`
+
+A session that is not a worker (`billing/main`) keeps its thread open: an agent may run there
+again, and the note says the message waits for it.
+
+### Closing idle workers
+
+Workers pile up: a box allows 3 by default, and the fourth `--fresh` is refused until someone
+closes one. A box can close, by itself, a worker that a message started once it has sat idle. It
+is off by default. In the box's Edit dialog, on the **Agents** tab, the **Agent workers** section
+has, under **Let agent messages start an agent here** and shown only while messaging is on:
+
+```
+[ ] Close a worker that a message started after [ 30 ] minutes idle
+```
+
+Tick it and set the minutes, a whole number from 5 to 1440; the field offers 30 when you first
+tick it. Anything else shows `Idle time must be 5 to 1440 minutes` and the worker settings are not
+saved. Unticked, the setting is off. It works whether or not **Let agent messages start an agent
+here** is still ticked, since workers can outlive that tick.
+
+**Only workers a message started.** When a worker starts, its tmux session is marked with the user
+option `@tmuxifier-worker`: `mail` when a message started it, `operator` when you picked **Start
+Claude in `<project>`**. Only `mail` is ever closed this way. A worker you started, a session you
+named `worker-…` yourself, a worker started before this version (it has no mark) and one whose
+mark could not be set are never closed automatically. Close those by hand.
+
+**When.** Tmuxifier closes a worker once both of these have held for the minutes you set:
+
+- **The worker is quiet**: a pane of its session runs Claude Code, every agent state it reports
+  reads idle, and nobody is attached to it, as Tmuxifier's status reads see it. A turn, a prompt
+  waiting for you, or you attaching to it starts the clock again, and so does a status read that
+  cannot reach the box. The clock is kept in memory: a Tmuxifier restart starts it again, which
+  only ever delays a close.
+- **Its mail is quiet**: no message to or from it, in a thread still open, is waiting or handed
+  over and not yet confirmed, Tmuxifier's notes included; the newest activity on every thread that
+  names it, open or closed (a message, a note, a delivery, a close), is at least that many minutes
+  old; and it is not waiting for another agent, that is, it did not hand part of its work on in a
+  thread of its own that still waits for a reply (for up to 24 hours).
+
+And never while Tmuxifier is still starting it, or while the box's setup job runs. At most one
+worker per box is closed at a time.
+
+The close runs a fixed script on the box that checks again before it does anything: the session
+named exactly that, its mark reading `mail`, and no client attached. A session marked otherwise is
+not asked about again until it leaves the box; one with a client attached is not asked about again
+for five minutes. Then the session is killed, and every open thread that names it closes with
+`closed: the worker was closed after sitting idle`, dropping whatever was not delivered. No note is
+sent and nothing is listed under **Refused**: the thread was idle. The box is read again at once,
+so the session leaves the sidebar without waiting for the next poll.
+
+The agent that gave the worker its work reads, in `tmx wait` (after `thread <id>: `) and when it
+replies to the thread:
+
+```
+closed: the worker was closed after sitting idle. Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".
+```
+
+The other side of a thread the worker itself started reads `closed: the worker was closed after
+sitting idle. The agent that gave you this work has ended and expects nothing more. If the work
+mattered, tell your operator.`
+
+How it meets the notes: a worker that ends its turn without replying earns an "ended its turn"
+note after a minute, long before it can be closed. The note counts as mail activity, and once the
+agent that gave the work takes it, that agent has the full idle time to ask again, which starts the
+clock over. A note that is never taken, because that agent's session is gone for good, keeps the
+worker from being closed automatically; close it by hand.
+
+Two cases close a worker that would have gone on. Choose the minutes with them in mind:
+
+- **A worker that asked the agent that gave it the work a question** and waits longer than the
+  idle time for the answer. A question and a final report are both just the worker's newest
+  message, so Tmuxifier cannot tell them apart. The late answer is refused with the "closed after
+  sitting idle" guidance, and the worker's context is gone. Set the time longer than that agent
+  (or you, if it asks you) takes to answer.
+- **A worker that ended its turn to wait for a background command** that runs longer than the idle
+  time (its hook stops reporting it as busy after two minutes). The command ends with the session.
+
+With `TMUXIFIER_AGENT_MAIL=off` nothing is closed, whatever the setting says.
+
 ### What is not in this version
 
 - **Headless workers** (`claude -p`). A worker is an interactive session you can open.
 - **OpenCode, Codex, pi or Antigravity as a worker.** Only Claude Code starts. OpenCode takes
   mail only for a session you have viewed or prompted, which a worker nobody touched is not.
 - **Restarting or resuming a worker** that ended, or keeping one across a reboot of the box.
-- **Closing workers automatically.** They stay until you close them.
-- **A push notification for a worker stuck at a start-up prompt.** It shows in the thread's
-  status and in the Messages drawer only.
+- **Closing a worker you started yourself, or one started before this version, automatically.**
+  Only workers a message started are closed for sitting idle. Nor can an agent close a worker by
+  command.
+- **A push notification for a worker stuck at a start-up prompt**, for a note, or for a worker
+  closed for sitting idle. They show in the thread's status and in the Messages drawer only.
 - **Starting workers from the Android app or the MCP server**, and from the Host Shell.
 - **A box whose tmux `default-shell` is `sh` (dash)** does not start a `claude` that is only in
   `~/.local/bin`. The shell that matters is tmux's `default-shell` on the box (unless a tmux
@@ -707,6 +932,8 @@ ago`), the thread's state, and where it stands:
 | `closed: permission withdrawn` | A switch or list entry it needed was removed |
 | `closed: box removed` | One of its boxes was removed from Tmuxifier |
 | `closed: the new agent did not start` | The worker Tmuxifier started for it never came up (see [A start that is stuck or fails](#a-start-that-is-stuck-or-fails)) |
+| `closed: the worker has ended` | A worker the thread names ended, and its thread closed two minutes later (see [A worker that is gone](#a-worker-that-is-gone)) |
+| `closed: the worker was closed after sitting idle` | The box closed the worker for sitting idle (see [Closing idle workers](#closing-idle-workers)) |
 
 | Where it stands | Meaning |
 |---|---|
@@ -718,10 +945,17 @@ ago`), the thread's state, and where it stands:
 | `waiting: billing/worker-api-1 is waiting for its operator at a start-up prompt` | The new worker is up and stopped at a question only you can answer |
 | `waiting` | Handed over and not yet confirmed, about to be, or the receiving box is unreachable right now |
 | `delivered 40 s ago, no reply yet` | Delivered; the other side has not posted since |
+| `delivered 40 s ago, no reply yet: billing/main is working` | Delivered, and the receiving agent is in a turn |
+| `delivered 40 s ago, no reply yet: billing/main is waiting on its operator` | Delivered, and the receiving session is blocked on a prompt |
+| `delivered 720 s ago, no reply yet: billing/main is waiting for another agent` | Delivered; the receiving session is idle but waits for a reply on a thread it started itself |
+| `delivered 720 s ago: billing/main ended its turn without replying` | Delivered, and Tmuxifier sent the agent that started the thread a note (see [When the other agent goes quiet](#when-the-other-agent-goes-quiet)) |
+| `delivered 720 s ago: billing/main is no longer running an agent` | Delivered, and the agent has exited since; the agent that started the thread was sent a note |
 
-This column is always about the thread's newest message, whoever sent it. The agents read the
-same phrases with `queued` where you read `waiting`, each about its own newest message (see
-[What the agents do](#what-the-agents-do)).
+This column is always about the thread's newest message, whoever sent it; Tmuxifier's notes are
+not messages and never count as the newest. The agents read the same phrases with `queued` where
+you read `waiting`, each about its own newest message (see
+[What the agents do](#what-the-agents-do)). A closed thread's column reads its close, as the state
+does.
 
 Clicking a row opens the thread: every message in order with its sender, its time and its state,
 and the message text shown as plain text. Under a message that carries files, each file is listed
@@ -730,7 +964,10 @@ with its name, size, type and status (`not fetched`, `fetched <time>` for the ne
 agents' fetches of it, newest first, one line each such as
 `fetched by billing/main 2026-12-01 14:02`. The newest 20 are kept; when more were counted, a last
 line says how many came before them (`and 7 earlier`). A file removed for space keeps these
-lines. **← Threads** goes back.
+lines. A note from Tmuxifier shows in its place as a row from `Tmuxifier`, with one line about the
+other agent (`billing/main ended its turn without replying`, or `billing/main is no longer running
+an agent`) and a message state like any other; the message count in the thread list leaves notes
+out. **← Threads** goes back.
 
 | Message state | Meaning |
 |---|---|
@@ -774,10 +1011,11 @@ Tmuxifier's own `too large` and `busy` answers to an upload, which it does not r
 The **Agent messaging** section holds the two switches, their lists, the matching-entry tick,
 one line per box in either list, and a status line for the box (see
 [Troubleshooting](#troubleshooting) for what each status line means). Next to it, the **Agent
-workers** section holds the box's projects and whether a message may start an agent there (see
-[Starting an agent on a box that has none](#starting-an-agent-on-a-box-that-has-none)). That
-section is in the dialog whether or not messaging is on; its tick for messages is shown only while
-messaging is on.
+workers** section holds the box's projects, whether a message may start an agent there (see
+[Starting an agent on a box that has none](#starting-an-agent-on-a-box-that-has-none)) and after
+how many idle minutes such a worker is closed (see [Closing idle workers](#closing-idle-workers)).
+That section is in the dialog whether or not messaging is on; its tick for messages and the idle
+close are shown only while messaging is on.
 
 ## Stopping things
 
@@ -812,7 +1050,9 @@ in each Claude Code session, and the OpenCode plugin, retry quietly.
 
 Workers are not part of that switch. With messaging off no message can start one, since there is
 no messaging, and the **Let agent messages start an agent here** tick is not shown, but the
-**Agent workers** section and the **Start Claude in `<project>`** rows keep working.
+**Agent workers** section and the **Start Claude in `<project>`** rows keep working. No worker is
+closed for sitting idle while messaging is off: the setting is kept, not shown, and applies again
+when messaging is back.
 
 ### What setup installs
 
@@ -999,6 +1239,13 @@ agent ticked reinstalls it.
   only from a signed-in browser: the Android app and the MCP server can neither read nor change
   those settings nor start a worker. Ticking **Skip Claude's folder-trust question** lets Claude Code work in that folder
   without asking you; tick it only for folders you trust.
+- Tmuxifier ends a worker by itself only through one fixed script, only for the idle close you
+  set, and only a session named exactly as the worker, marked `mail` by its start, with no client
+  attached; anything the script cannot read counts as no. The mark, a tmux option on the session,
+  is the only record of who started a worker: nothing is stored on the Tmuxifier host. No agent
+  can ask for a close.
+- A note is Tmuxifier's own word to the agent that started a thread: it is worded as a status
+  report, never an instruction, and is sent at most once per silence.
 - Message text is stored in plaintext on the Tmuxifier host under `data/agent-mail/` (files
   `0600`). A delivered message becomes part of the receiving agent session's context, which that
   agent sends to its model provider under its own login like anything else it reads (Anthropic
@@ -1113,6 +1360,24 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   when Tmuxifier starts and once a day, along with deleting threads idle for 30 days.
 - **A mail-started turn that ends while a subagent's permission dialog is open** reads as
   working, not blocked, until the dialog is answered.
+- **Notes are one per silence and only for the agent that started a thread.** A lead that asks
+  again and is ignored again, or whose silent receiver then exits, gets no second note; an
+  unanswered question from the other side is never followed up. A receiver waiting on a
+  background command for more than two minutes can draw an "ended its turn" note while the
+  command runs. See [When the other agent goes quiet](#when-the-other-agent-goes-quiet).
+- **The first start of a version with notes** may send one note for each thread already stuck:
+  an unanswered message under 24 hours old whose receiver is idle or gone.
+- **Not yet verified: the "ended its turn" note for an OpenCode receiver.** It is judged for every
+  agent kind, but when OpenCode's plugin confirms a message relative to the start of its turn has
+  not been checked on a real OpenCode. If OpenCode can confirm a message it still holds queued, an
+  OpenCode receiver that reads idle could draw an "ended its turn" note about a message it has not
+  started on.
+- **A gone worker's kept report cannot have its files fetched by the agent that gave the work**:
+  the thread is closed, and a closed thread refuses `tmx fetch`. Download them from the drawer.
+- **Idle close**: only workers a message started, never while anyone is attached, and the quiet
+  clock lives in memory (a restart delays a close). A worker waiting longer than the idle time for
+  an answer, or for a background command, is closed; a worker whose note is never taken is never
+  closed automatically. See [Closing idle workers](#closing-idle-workers).
 - **Mail-started turns notify** like any other turn.
 - **Long messages are cut in the wake** at 4000 characters. The agent is told to run `tmx read`
   for the rest, and sees only the first part until it does.
@@ -1292,6 +1557,8 @@ What the agent is told, and what to change:
 | `tmx: --fresh takes a box name, not box/session` | `--fresh` with `billing/main` or `./main`. `tmx` refuses it itself (exit 2) and makes no request |
 | `refused: the message is empty`, `refused: the message is larger than 65536 bytes` | The text |
 | `refused: this thread is closed. Do not start a new thread for the same matter; tell your operator instead.` | The thread was stopped or lost its permission (the next line says which). The agent is told to come to you rather than start another. A closed thread also refuses every `tmx fetch` of its files |
+| `closed: the worker has ended. Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".` (or `closed: the worker was closed after sitting idle. …`) | A reply or fetch on a thread whose worker ended, or was closed for sitting idle, by the agent that gave it the work. More work goes to a fresh agent; nothing to change. See [A worker that is gone](#a-worker-that-is-gone) and [Closing idle workers](#closing-idle-workers) |
+| `closed: the worker has ended. The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.` (or `closed: the worker was closed after sitting idle. …`) | The same, read by the other agent of a thread the worker itself started |
 | `refused: the mail store is full, so no new thread can be started; tell your operator` | 1000 threads, all active within the last hour; see [Limits](#limits-in-this-version) |
 | `refused: this session is not part of that thread` | Only the two sessions of a thread may post to it, read it or fetch its files. A `tmx fetch` of a file id that does not exist, or of a file of a dropped message the session never received, reads the same |
 | `refused: an attached file is no longer held by Tmuxifier; attach the file again` | An uploaded file waits for its message at most 10 minutes after the session's last finished upload, and a sixth upload of one session replaces its oldest. Run the same `tmx send` or `tmx reply` again: it uploads the files again |

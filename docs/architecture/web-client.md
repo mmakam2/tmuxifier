@@ -114,7 +114,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   newest first, then `and <n> earlier` past the 20 kept), `fileStatus` (`not fetched` /
   `fetched <time>` / `removed: <reason>`), `fileHref(id)` (the download link only for a file id,
   else null: every download link is built through it), `usageLine` (a file size below 1 GB, GB
-  with one decimal from there) and `fmtSize`, pinned equal to the server's), `agentMailSection.ts`
+  with one decimal from there) and `fmtSize`, pinned equal to the server's; a note entry's row
+  names `Tmuxifier` (`NOTE_WHO`) and its body is `noteLine(kind, peer)`, a copy of the server's
+  pinned equal per kind, a kind it does not know reading `a status note about <peer>`; the close
+  reasons `worker closed` and `worker ended` have their own state words), `agentMailSection.ts`
   (the Edit Box section, edit mode only; `commit(boxId)` runs after the box save, sends nothing
   until the policy has loaded, and only when it changed). The Messages drawer lives in `main.ts`
   (Threads / Files / Refused, a thread view that lists each message's files with their status,
@@ -130,11 +133,16 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   through a plain `<a download>` to `GET /api/mail/files/:id`, offered only while its bytes are
   held: the page never fetches or renders a file's bytes. Tests: `test/agentMailView.test.js`,
   `test/e2e/agentMail.spec.ts`.
-- **Agent workers** — `agentWorkers.ts` (fetch layer), `agentWorkersView.ts` (pure: the server's
-  rules copied and pinned equal by test, every message the Edit Box section shows,
-  `startTargetsOf`), `agentWorkersSection.ts` (the Edit Box section, edit mode only, same
-  `element`/`commit(boxId)` contract as `agentMailSection.ts`; a problem throws `Box saved, but
-  the agent worker settings were not: …`). The pane picker's **Start Claude in <project>** rows are
+- **Agent workers** — `agentWorkers.ts` (fetch layer; `save` always sends `closeIdleMin`,
+  because the PUT replaces the record and an omitted key is stored as off), `agentWorkersView.ts`
+  (pure: the server's rules copied and pinned equal by test, `CLOSE_IDLE_MIN`/`MAX`/`DEFAULT` and
+  `closeIdleProblem` against `normalizeWorkers` included, every message the Edit Box section shows,
+  `workersChanged` comparing `closeIdleMin` too, `startTargetsOf`), `agentWorkersSection.ts` (the
+  Edit Box section, edit mode only, same `element`/`commit(boxId)` contract as
+  `agentMailSection.ts`; a problem throws `Box saved, but the agent worker settings were not: …`;
+  the idle-close tick and minutes field are shown only while messaging is on, unticked is `null`
+  with the field disabled, a first tick on an empty field offers 30, and with messaging off the
+  stored value is carried through a save unchanged). The pane picker's **Start Claude in <project>** rows are
   `SessionTarget`s of kind `start` (`value` `start:<project>`, `session: ''`: every consumer of a
   pick or a kill must handle that kind itself, and `canKillTarget` gives it no ×). `main.ts`
   appends them in `paneHeaderModelFor` from the projects `refreshWorkerProjects` re-reads each time

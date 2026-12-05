@@ -415,6 +415,7 @@ Agent workers
     web    /opt/billing-web    Skip Claude's folder-trust question [x]    ×
     Add project
   [ ] Let agent messages start an agent here
+  [ ] Close a worker that a message started after [ 30 ] minutes idle
   At most  3  worker sessions
 ```
 
@@ -428,6 +429,13 @@ Agent workers
   Code's trust question. See [Folder trust](agent-messaging.md#folder-trust).
 - **Let agent messages start an agent here.** Shown only while messaging is on. When it is off, a
   message to this box never starts a worker. It does not affect the **Start** rows below.
+- **Close a worker that a message started after N minutes idle.** Shown only while messaging is
+  on, off by default. Ticked, a worker that a message started is closed once it and its mail have
+  been idle that long: a whole number from 5 to 1440 minutes, 30 offered when you first tick it.
+  A worker you started with the **Start** rows below, or one started before this setting existed,
+  is never closed this way. What counts as idle, and the two cases where it closes a worker that
+  would have gone on, are in
+  [Closing idle workers](agent-messaging.md#closing-idle-workers).
 - **At most N worker sessions.** A whole number from 1 to 8. It also limits **Start**.
 
 The settings live in `data/agent-workers.json` (mode `0600`, nothing in it is secret), apart from
@@ -452,8 +460,8 @@ Choosing one starts a worker in that project and then points *this pane* at the 
 - There are no start rows on a phone-width layout, where the picker has no session list, or for
   the Host Shell.
 
-A worker you start this way is not tracked for a stuck start, because you are looking at it. If
-Claude Code stops at a question, answer it in the pane. Closing a worker is the **×** beside its
+A worker you start this way is not tracked for a stuck start, because you are looking at it, and
+it is never closed for sitting idle. If Claude Code stops at a question, answer it in the pane. Closing a worker is the **×** beside its
 session in the picker (see [Killing a session or window](terminal.md)). When a worker ends, by
 the **×** or by its Claude Code exiting, a pane that was showing it goes back to the box's own
 session; nothing creates the worker's session again.

@@ -22,8 +22,8 @@ row here in the same commit.
   | `health-events.json` | health event log | — |
   | `agent-seen.json` | per box, per tmux pane id (`%N`): marker ts of the newest finished turn the operator has seen | — |
   | `agent-mail-policy.json` | per box: agent-messaging send/receive switches and their box lists | — |
-  | `agent-workers.json` | per box: worker projects (name, directory, trust tick), the "messages may start an agent" switch and the cap | nothing sealed |
-  | `agent-mail/` | agent messaging: one `t-*.json` per thread, plus `refusals.json`; `files/` holds the bytes of attached files, one per file id (folder `0o700`), catalogued in their messages | message bodies and attached files **plaintext** by design |
+  | `agent-workers.json` | per box: worker projects (name, directory, trust tick), the "messages may start an agent" switch, the cap and `closeIdleMin` (close a mail-started worker after that many idle minutes, 5-1440; `null` is off, and is what a record without the key reads as) | nothing sealed |
+  | `agent-mail/` | agent messaging: one `t-*.json` per thread, plus `refusals.json`; a thread's entries are the agents' messages and Tmuxifier's notes (`kind: 'note'`, `note` = `turn-ended` or `agent-gone`, `from: 'peer'`, empty body: the kind is stored, never prose), and its close `reason` may be `worker closed` (an idle close) or `worker ended` (a gone worker); `files/` holds the bytes of attached files, one per file id (folder `0o700`), catalogued in their messages | message bodies and attached files **plaintext** by design |
   | `mail/` | the per-box agent-mail listener sockets, `<12 hex>.sock` (directory `0o700`, sockets `0o600`) | — |
   | `ui-settings.json` | theme + working-agent animation + sidebar graph flag | — |
   | `local-shell.json` | the Host Shell's shell framework choice (`none`/`omz`/`omb`) | — |
