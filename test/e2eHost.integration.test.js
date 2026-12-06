@@ -223,6 +223,29 @@ test('the guard names a session that appeared, a server that appeared, and a cha
   expect(files.some((m) => m.includes('config'))).toBe(true);
 });
 
+// Without UTF-8 mode, tmux 3.6 rewrites the tab of the snapshot's format (and
+// every non-ASCII byte of a name) to `_`: under a C locale each line was
+// `$0_first`, so the name read as '' and the "id" carried the name.
+test('the guard reads the same ids and names when the runner has no UTF-8 locale', () => {
+  const dir = scratch();
+  const sock = path.join(dir, 'probe.sock');
+  cleanups.push(() => { try { tmuxAt(sock, 'kill-server'); } catch { /* not running */ } });
+  const env = { ...process.env, LC_ALL: 'C' }; // LC_ALL outranks LC_CTYPE and LANG
+  const opts = { sshDir: path.join(dir, 'ssh'), sockets: [sock], env };
+
+  const s0 = snapshotHostState(opts);
+  tmuxAt(sock, 'new-session', '-d', '-s', 'first');
+  const s1 = snapshotHostState(opts);
+  expect(s1.tmux[sock]).toEqual([{ id: '$0', name: 'first' }]);
+  expect(hostStateChanges(s0, s1)).toEqual([`a tmux server appeared at ${sock} with session(s) 'first'`]);
+
+  // The id is the session, whatever it is called: a rename is not an arrival.
+  tmuxAt(sock, 'rename-session', '-t', '=first', 'renamed');
+  const s2 = snapshotHostState(opts);
+  expect(s2.tmux[sock]).toEqual([{ id: '$0', name: 'renamed' }]);
+  expect(hostStateChanges(s1, s2)).toEqual([]);
+});
+
 test('stopControlMasters ends every ssh master under a control directory', async () => {
   const lb = await setupLocalBox();
   cleanups.push(() => lb.cleanup());

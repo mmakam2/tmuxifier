@@ -30,6 +30,14 @@ import { execFileSync } from 'node:child_process';
 //     ssh-keygen's default file. So ssh gets a `Host *` block in the suite's
 //     config, and `ssh-keygen -R` gets a shim on the server's PATH that adds
 //     `-f <fixture known_hosts>`.
+//
+// And one that shapes the guard's own read of the runner's tmux servers:
+//
+//  3. A tmux client that is not in UTF-8 mode (no UTF-8 in LC_ALL, LC_CTYPE or
+//     LANG, as in a login shell from `runuser -l`) prints `_` for every tab and
+//     every non-ASCII byte of a format's output: tmux 3.6 gives `$0_first` for
+//     `#{session_id}\t#{session_name}`. The snapshot therefore passes `-u`, as
+//     the OSC reporter and the OpenCode plugin do for the same reason.
 
 const DROPPED_ENV = [
   'TMUX', 'TMUX_PANE',            // fact 1
@@ -185,6 +193,7 @@ export async function createE2eHost({ identityFile }) {
 export function snapshotHostState({
   sshDir = path.join(os.userInfo().homedir, '.ssh'),
   sockets = runnerTmuxSockets(),
+  env = process.env,
 } = {}) {
   const ssh = {};
   let names = [];
@@ -198,8 +207,9 @@ export function snapshotHostState({
   const tmux = {};
   for (const sock of sockets) {
     try {
-      const out = execFileSync('tmux', ['-S', sock, 'list-sessions', '-F', '#{session_id}\t#{session_name}'],
-        { env: withoutTmux(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+      // `-u`: fact 3. The runner's locale must not decide what a line holds.
+      const out = execFileSync('tmux', ['-u', '-S', sock, 'list-sessions', '-F', '#{session_id}\t#{session_name}'],
+        { env: withoutTmux(env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
       tmux[sock] = out.split('\n').filter(Boolean).map((line) => {
         const [id, ...rest] = line.split('\t');
         return { id, name: rest.join('\t') };
