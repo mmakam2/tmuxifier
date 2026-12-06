@@ -37,6 +37,17 @@ function bench(defaultShell) {
   return b;
 }
 
+// A `tmux` first on PATH that answers any call whose arguments hold `needle` with the shell text
+// `answer`, and passes every other call to the bench's wrapper. `tag` names its folder.
+function tmuxAnswering(b, tag, needle, answer) {
+  const dir = path.join(b.home, `tmux-answers-${tag}`);
+  mkdirSync(dir);
+  const wrapper = path.join(b.env.PATH.split(':')[0], 'tmux');
+  writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh\ncase "$*" in *'${needle}'*) ${answer};; esac\nexec '${wrapper}' "$@"\n`);
+  chmodSync(path.join(dir, 'tmux'), 0o755);
+  return `PATH=${dir}:$PATH; export PATH\n`;
+}
+
 // A project directory inside the bench's temp tree (always a path isWorkerDir accepts).
 function projectDir(b) {
   const dir = path.join(b.home, 'billing-api');
@@ -235,6 +246,7 @@ test('the close script names the session only as an exact, quoted target', () =>
   expect(remote).toContain(`has-session -t '=${SESSION}'`);
   expect(remote).toContain(`show-options -t '=${SESSION}:' -qv @tmuxifier-worker`);
   expect(remote).toContain(`display-message -p -t '=${SESSION}:' '#{session_attached}'`);
+  expect(remote).toContain(`display-message -p -t '=${SESSION}:' '#{session_grouped}:#{session_group_size}'`);
   expect(remote).toContain(`list-windows -t '=${SESSION}' -F '#{window_linked}'`);
   expect(remote).toContain(`kill-session -t '=${SESSION}'`);
   expect(remote).toContain("echo 'WORKER-CLOSE: no-tmux'");
@@ -242,8 +254,9 @@ test('the close script names the session only as an exact, quoted target', () =>
   expect(rest).not.toContain(SESSION);
   // The checks in the design's order.
   const order = ['WORKER-CLOSE: no-tmux', 'has-session', 'WORKER-CLOSE: gone', 'show-options', 'WORKER-CLOSE: not-mail',
-    'display-message', 'WORKER-CLOSE: attached', 'list-windows', 'WORKER-CLOSE: shared', 'kill-session',
-    'WORKER-CLOSE: closed'].map((s) => remote.indexOf(s));
+    'session_attached', 'WORKER-CLOSE: attached', 'session_grouped', 'WORKER-CLOSE: shared', 'list-windows',
+    'kill-session', 'WORKER-CLOSE: closed'].map((s) => remote.indexOf(s));
+  expect(remote.split("echo 'WORKER-CLOSE: shared'")).toHaveLength(3);
   expect(order.every((i, k) => i > -1 && (k === 0 || i > order[k - 1]))).toBe(true);
 });
 
@@ -340,6 +353,12 @@ test('an attached count the box cannot read is attached, and the session is kept
 // (`link-window`). tmux then counts their client on THEIR session, so the worker's own
 // `session_attached` stays 0, and kill-session on the worker ends only the worker's name: the
 // window and the agent in it go on in the other session.
+//
+// Two reads, because tmux versions disagree (measured: 3.6 on this bench, 3.5a on a real box;
+// format.c and session.c of 2.6, 3.0a, 3.5a, 3.6). `window_linked` up to 3.5a compares the
+// window's link count with the size of the session's group, so inside a group it reads 0; 3.6
+// reads 1 for any window more than one session holds. The group itself is `session_grouped`
+// (every version) with `session_group_size` (2.9 and later).
 const attachedTo = (b, session) => b.tmux('display-message', '-p', '-t', `=${session}:`, '#{session_attached}').trim();
 // Each pane's process once: `list-panes -a` lists a shared pane under every session that holds it.
 const panePids = (b) => [...new Set(b.tmux('list-panes', '-a', '-F', '#{pane_pid}').split('\n').filter(Boolean))].sort();
@@ -407,6 +426,39 @@ test('one window of the worker linked into another session is shared, until it i
   b.tmux('unlink-window', '-t', '=mine:9');
   expect(close()).toEqual(CLOSED);
   expect(sessionsOf(b)).toEqual(['mine']);
+});
+
+// The bench's tmux is 3.6, where the window listing alone would catch a group. These stand in for
+// what older ones answer, so each read is shown to be needed.
+test('tmux up to 3.5a (window_linked 0 inside a group): a grouped worker is still shared', () => {
+  const b = bench('bash');
+  benchSession(b, 'worker-api-1');
+  markSession(b, 'worker-api-1', 'mail');
+  b.tmux('new-session', '-d', '-s', 'mine', '-t', '=worker-api-1');
+  const old = tmuxAnswering(b, 'old-linked', 'window_linked', 'echo 0; exit 0');
+  for (const shell of SCRIPT_SHELLS) {
+    expect(b.run(shell, old + buildWorkerCloseRemote('worker-api-1'))).toEqual(SHARED);
+  }
+  expect(sessionsOf(b).sort()).toEqual(['mine', 'worker-api-1']);
+  // Alone again (the group stays, with one session in it): closed, with that same tmux.
+  b.tmux('kill-session', '-t', '=mine');
+  expect(b.tmux('display-message', '-p', '-t', '=worker-api-1:', '#{session_grouped}:#{session_group_size}')).toBe('1:1\n');
+  expect(b.run('sh', old + buildWorkerCloseRemote('worker-api-1'))).toEqual(CLOSED);
+});
+
+test('a group the box cannot read, or cannot size (tmux before 2.9), is shared, and the session is kept', () => {
+  const b = bench('bash');
+  benchSession(b, 'worker-api-1');
+  markSession(b, 'worker-api-1', 'mail');
+  const unreadable = tmuxAnswering(b, 'no-group', 'session_grouped', 'exit 1');
+  const unsized = tmuxAnswering(b, 'no-size', 'session_grouped', "echo '1:'; exit 0");
+  const odd = tmuxAnswering(b, 'odd-group', 'session_grouped', "echo '0:2'; exit 0");
+  for (const shell of SCRIPT_SHELLS) {
+    for (const prefix of [unreadable, unsized, odd]) {
+      expect(b.run(shell, prefix + buildWorkerCloseRemote('worker-api-1'))).toEqual(SHARED);
+    }
+  }
+  expect(sessionsOf(b)).toEqual(['worker-api-1']);
 });
 
 test('a window listing the box cannot read is shared, and the session is kept', () => {

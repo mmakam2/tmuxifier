@@ -416,12 +416,15 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   script: one `WORKER-CLOSE: <code>` line (`CLOSE_CODES`: `no-tmux`, `gone`, `not-mail`,
   `attached`, `shared`, `closed`), allowlisted by `parseWorkerCloseResult`, checking in order tmux, an exact
   `has-session -t '=<s>'`, `show-options -t '=<s>:' -qv @tmuxifier-worker` reading `mail` (the
-  session's own value, never a global one), `#{session_attached}` 0, `list-windows -t '=<s>' -F
+  session's own value, never a global one), `#{session_attached}` 0,
+  `#{session_grouped}:#{session_group_size}` reading `0:` or `1:1`, `list-windows -t '=<s>' -F
   '#{window_linked}'` reading 0 for every window, then `kill-session -t '=<s>'`; fails closed (an
-  unreadable option is `not-mail`, an unreadable count `attached`, an unreadable window listing
-  `shared`). `shared` is a window another session also holds (a grouped session, `link-window`):
-  a client there is not in the worker's `session_attached`, and the kill would leave the window
-  and its agent running in that session, so such a worker is left alone attached or not. On the
+  unreadable option is `not-mail`, an unreadable count `attached`, an unreadable group or window
+  listing `shared`). `shared` is a window another session also holds (a grouped session,
+  `link-window`): a client there is not in the worker's `session_attached`, and the kill would
+  leave the window and its agent running in that session, so such a worker is left alone attached
+  or not. Both reads are needed: up to tmux 3.5a `window_linked` is 0 for every window of a
+  grouped session, from 3.6 it is 1 (measured on both; the header has the source reading). On the
   bench's tmux 3.6 `set-option`/`show-options`/`display-message` need `-t '=<s>:'`: `=<s>` alone
   is refused or prints nothing there. `createAgentWorkers(…).start(box, { project, mode, origin })`
   refuses in

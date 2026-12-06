@@ -38,25 +38,39 @@
 //   has-session -t '=<session>'                                     else  WORKER-CLOSE: gone
 //   show-options -t '=<session>:' -qv @tmuxifier-worker is `mail`   else  WORKER-CLOSE: not-mail
 //   display-message -p -t '=<session>:' '#{session_attached}' is 0  else  WORKER-CLOSE: attached
+//   display-message ... '#{session_grouped}:#{session_group_size}'
+//                                    is `0:` or `1:1`               else  WORKER-CLOSE: shared
 //   list-windows -t '=<session>' -F '#{window_linked}' is all 0     else  WORKER-CLOSE: shared
 //   kill-session -t '=<session>'                                    then  WORKER-CLOSE: closed
 //
-// `shared` (issue #46; measured on the bench server, tmux 3.6): a window of the session that
-// another session also holds, because the operator made a grouped session (`new-session -t`)
-// or linked one window (`link-window`). Two things are then true that the attached count does
-// not show. A client on the other session is counted there, so the worker's own
-// `session_attached` reads 0 with its window on somebody's screen. And kill-session ends only
-// the worker's name: the window and the agent in it go on in the other session, so `closed`
-// would be false. Such a worker is left alone whether or not anybody is attached, until the
-// other session ends or the window is unlinked. `window_linked` is in every tmux since 2.1
-// (the group formats that count clients, `session_group_attached`, only since 3.1), and
-// list-windows takes a target-session, so `=<session>` is exact. Every window counts, not only
-// the current one.
+// `shared` (issue #46): a window of the session that another session also holds, because the
+// operator made a grouped session (`new-session -t`) or linked one window (`link-window`). Two
+// things are then true that the attached count does not show. A client on the other session is
+// counted there, so the worker's own `session_attached` reads 0 with its window on somebody's
+// screen. And kill-session ends only the worker's name: the window and the agent in it go on
+// in the other session, so `closed` would be false. Such a worker is left alone whether or not
+// anybody is attached, until the other session ends or the window is unlinked.
+//
+// It takes two reads, because tmux versions disagree about `window_linked` (measured on the
+// bench's 3.6 and on a real box's 3.5a; read in format.c and session.c of 2.6, 3.0a, 3.5a and
+// 3.6). Up to 3.5a it compares the window's link count with the size of the session's group,
+// so every window of a grouped session reads 0 there: the first candidate fix read only the
+// window listing, passed every test on 3.6 and closed a grouped worker on 3.5a. From 3.6 it
+// reads 1 for any window more than one session holds.
+//   - The group: `session_grouped` (every version since 2.1) is 0, or `session_group_size`
+//     (2.9 and later) is 1, a group the other session has left. A grouped session on a tmux
+//     with no size reads `1:` and is `shared`.
+//   - The windows: `window_linked` 0 for every window, not only the current one. This is what
+//     catches `link-window`, on every version. list-windows takes a target-session, so
+//     `=<session>` is exact.
+// The formats that count a group's clients (`session_group_attached`) exist only since 3.1 and
+// would not cover a group nobody is attached to; they are not used.
 //
 // It fails closed: an option it cannot read (an error, an empty value, a session option tmux
-// does not have) is `not-mail`, an attached count it cannot read is `attached`, and a window
-// listing it cannot read (an error, no line, anything but 0, no `tr`) is `shared`, so nothing
-// is killed that is not provably a mail worker with nobody looking at it. show-options without
+// does not have) is `not-mail`, an attached count it cannot read is `attached`, and a group or
+// a window listing it cannot read (an error, no line, any other value, no `tr`) is `shared`,
+// so nothing is killed that is not provably a mail worker with nobody looking at it and no
+// other session holding it. show-options without
 // -A reads the session's own value only, never one inherited from a global `set -g`. Only the
 // kill can end the script early: under `set -e` a failed kill exits non-zero with no line. The
 // session name is re-checked with isWorkerSession (SESSION_NAME_RE and the worker shape)
@@ -282,6 +296,9 @@ export function buildWorkerCloseRemote(session) {
     `if [ "$ORIGIN" != ${shSingleQuote(MAIL_ORIGIN)} ]; then echo 'WORKER-CLOSE: not-mail'; exit 0; fi`,
     `ATTACHED="$("$TMUX_BIN" display-message -p -t ${exactPane} '#{session_attached}' 2>/dev/null || true)"`,
     "if [ \"$ATTACHED\" != '0' ]; then echo 'WORKER-CLOSE: attached'; exit 0; fi",
+    // Not in a group, or the only session left in one (see the header for why both reads).
+    `GROUP="$("$TMUX_BIN" display-message -p -t ${exactPane} '#{session_grouped}:#{session_group_size}' 2>/dev/null || true)"`,
+    "case \"$GROUP\" in 0:|1:1) ;; *) echo 'WORKER-CLOSE: shared'; exit 0;; esac",
     // One 0 or 1 per window, joined: anything but zeros, or nothing at all, is `shared`. A
     // failed listing leaves the pipe's output empty, and so does a missing `tr`.
     `LINKED="$("$TMUX_BIN" list-windows -t ${exact} -F '#{window_linked}' 2>/dev/null | tr -d '\\n' || true)"`,
