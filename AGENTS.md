@@ -198,10 +198,11 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   The session's `@tmuxifier-worker` option is the only record of who started it; only the one close
   script ends a worker automatically, and only one that reads `mail`, unattached and idle. A thread
   to a worker closes when the worker is gone, because its name is handed out again; no name is
-  handed out while an open thread names it, and on a `worker ended` close only what the worker's
-  side had already sent and Tmuxifier's own note stay deliverable, to the thread's starter only.
-  A closed thread refuses every `tmx fetch` except, after a worker close, the starter's fetch of
-  the files of the worker's messages that were not dropped, under the permission as it stands.
+  handed out while a thread naming it is open or, closed, still keeps something for it, and on a
+  `worker ended` close only what the worker's side had already sent and Tmuxifier's own note stay
+  deliverable, to the thread's starter only. A closed thread refuses every `tmx fetch` except,
+  after a worker close, the starter's fetch of the files of the other side's messages that were
+  not dropped, under the permission as it stands.
 - **A file moves only when an agent asks, and `tmx` reads and writes only where it may.** Nothing
   pushes a file onto a box: it lands only when that box's agent runs `tmx fetch <id>`, and only
   as `~/.tmuxifier-mail/files/<id>/<name>` (`0600`, never executable; the id is the one typed,
