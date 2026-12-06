@@ -211,7 +211,7 @@ listener.
   a worker store, no close of the box under way (`closing`, per box `{ session }`, the session null
   until picked) and a session quiet for at least `CLOSE_IDLE_MIN`, records the close in `closing`
   and runs `closeIdle` as a floating promise: it reads `closeIdleMin`, picks again (`idleSession`:
-  quiet N min, no `starts` entry, not remembered `not-mail` or `attached` within 5 min, nor a failed
+  quiet N min, no `starts` entry, not remembered `not-mail`, nor `attached` or `shared` within 5 min, nor a failed
   close within `CLOSE_RETRY_MS` (5 min), no open thread naming it holding a queued or handed entry
   either way, notes included, no closed thread with entries still `deliverable` to it, every naming
   thread's newest activity N min old, not `waitingOnOther`), sets the picked session in `closing`
@@ -223,7 +223,7 @@ listener.
   handed ends as a gone worker's (`workerGone`, note and `worker ended`), every other `worker
   closed` (no note, nothing logged); a closed thread still keeping entries for the session has them
   dropped (`dropLeft`); then `onWorkerClosed`. `not-mail` is remembered until a complete listing no
-  longer shows the session, `attached` for `ATTACHED_RETRY_MS` (5 min); `close-failed`, `no-tmux`
+  longer shows the session, `attached` and `shared` for `ATTACHED_RETRY_MS` (5 min); `close-failed`, `no-tmux`
   or a throw from `workers.close` is remembered (`closeFailed`) and asked again after
   `CLOSE_RETRY_MS`, logged once per session (the entry goes when a complete listing no longer shows
   the session, or at a `closed`); anything else does nothing. When no close answers `closed`, the
@@ -414,10 +414,14 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   worker, like one started before the mark existed, is never closed automatically. The option is
   the only record of who started a worker. `buildWorkerCloseRemote(session)` is the one close
   script: one `WORKER-CLOSE: <code>` line (`CLOSE_CODES`: `no-tmux`, `gone`, `not-mail`,
-  `attached`, `closed`), allowlisted by `parseWorkerCloseResult`, checking in order tmux, an exact
+  `attached`, `shared`, `closed`), allowlisted by `parseWorkerCloseResult`, checking in order tmux, an exact
   `has-session -t '=<s>'`, `show-options -t '=<s>:' -qv @tmuxifier-worker` reading `mail` (the
-  session's own value, never a global one), `#{session_attached}` 0, then `kill-session -t
-  '=<s>'`; fails closed (an unreadable option is `not-mail`, an unreadable count `attached`). On the
+  session's own value, never a global one), `#{session_attached}` 0, `list-windows -t '=<s>' -F
+  '#{window_linked}'` reading 0 for every window, then `kill-session -t '=<s>'`; fails closed (an
+  unreadable option is `not-mail`, an unreadable count `attached`, an unreadable window listing
+  `shared`). `shared` is a window another session also holds (a grouped session, `link-window`):
+  a client there is not in the worker's `session_attached`, and the kill would leave the window
+  and its agent running in that session, so such a worker is left alone attached or not. On the
   bench's tmux 3.6 `set-option`/`show-options`/`display-message` need `-t '=<s>:'`: `=<s>` alone
   is refused or prints nothing there. `createAgentWorkers(…).start(box, { project, mode, origin })`
   refuses in

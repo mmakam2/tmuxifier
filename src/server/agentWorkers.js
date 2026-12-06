@@ -38,10 +38,24 @@
 //   has-session -t '=<session>'                                     else  WORKER-CLOSE: gone
 //   show-options -t '=<session>:' -qv @tmuxifier-worker is `mail`   else  WORKER-CLOSE: not-mail
 //   display-message -p -t '=<session>:' '#{session_attached}' is 0  else  WORKER-CLOSE: attached
+//   list-windows -t '=<session>' -F '#{window_linked}' is all 0     else  WORKER-CLOSE: shared
 //   kill-session -t '=<session>'                                    then  WORKER-CLOSE: closed
 //
+// `shared` (issue #46; measured on the bench server, tmux 3.6): a window of the session that
+// another session also holds, because the operator made a grouped session (`new-session -t`)
+// or linked one window (`link-window`). Two things are then true that the attached count does
+// not show. A client on the other session is counted there, so the worker's own
+// `session_attached` reads 0 with its window on somebody's screen. And kill-session ends only
+// the worker's name: the window and the agent in it go on in the other session, so `closed`
+// would be false. Such a worker is left alone whether or not anybody is attached, until the
+// other session ends or the window is unlinked. `window_linked` is in every tmux since 2.1
+// (the group formats that count clients, `session_group_attached`, only since 3.1), and
+// list-windows takes a target-session, so `=<session>` is exact. Every window counts, not only
+// the current one.
+//
 // It fails closed: an option it cannot read (an error, an empty value, a session option tmux
-// does not have) is `not-mail`, and an attached count it cannot read is `attached`, so nothing
+// does not have) is `not-mail`, an attached count it cannot read is `attached`, and a window
+// listing it cannot read (an error, no line, anything but 0, no `tr`) is `shared`, so nothing
 // is killed that is not provably a mail worker with nobody looking at it. show-options without
 // -A reads the session's own value only, never one inherited from a global `set -g`. Only the
 // kill can end the script early: under `set -e` a failed kill exits non-zero with no line. The
@@ -103,7 +117,7 @@ import {
 
 export const WORKER_CODES = Object.freeze(['started', 'exists', 'no-tmux', 'no-dir', 'no-agent-binary']);
 export const WORKER_TRUST_CODES = Object.freeze(['written', 'already', 'failed', 'no-json-tool']);
-export const CLOSE_CODES = Object.freeze(['no-tmux', 'gone', 'not-mail', 'attached', 'closed']);
+export const CLOSE_CODES = Object.freeze(['no-tmux', 'gone', 'not-mail', 'attached', 'shared', 'closed']);
 
 // The session's user option that records its origin (a constant: it reaches the scripts
 // unquoted), and the one origin the close script accepts, looked up in the closed table. The
@@ -268,6 +282,10 @@ export function buildWorkerCloseRemote(session) {
     `if [ "$ORIGIN" != ${shSingleQuote(MAIL_ORIGIN)} ]; then echo 'WORKER-CLOSE: not-mail'; exit 0; fi`,
     `ATTACHED="$("$TMUX_BIN" display-message -p -t ${exactPane} '#{session_attached}' 2>/dev/null || true)"`,
     "if [ \"$ATTACHED\" != '0' ]; then echo 'WORKER-CLOSE: attached'; exit 0; fi",
+    // One 0 or 1 per window, joined: anything but zeros, or nothing at all, is `shared`. A
+    // failed listing leaves the pipe's output empty, and so does a missing `tr`.
+    `LINKED="$("$TMUX_BIN" list-windows -t ${exact} -F '#{window_linked}' 2>/dev/null | tr -d '\\n' || true)"`,
+    "case \"$LINKED\" in ''|*[!0]*) echo 'WORKER-CLOSE: shared'; exit 0;; esac",
     `"$TMUX_BIN" kill-session -t ${exact}`,
     "echo 'WORKER-CLOSE: closed'",
   ].join('\n');

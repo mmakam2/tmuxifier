@@ -196,7 +196,8 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   tmux listing is the list (`worker-<project>-<n>`, counted by name **and** any of its panes
   running `claude`); the starter's 60 s memory of its own starts is the only addition (read its header).
   The session's `@tmuxifier-worker` option is the only record of who started it; only the one close
-  script ends a worker automatically, and only one that reads `mail`, unattached and idle. A thread
+  script ends a worker automatically, and only one that reads `mail`, unattached, with no window
+  another session also holds (there the kill would not end the agent), and idle. A thread
   to a worker closes when the worker is gone, because its name is handed out again; no name is
   handed out while a thread naming it is open or, closed, still keeps something for it, and on a
   `worker ended` close only what the worker's side had already sent and Tmuxifier's own note stay

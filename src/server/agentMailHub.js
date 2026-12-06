@@ -390,6 +390,9 @@ import {
 //               again on every look
 //   attached    remembered with its time (`attachedAt`), not asked again for ATTACHED_RETRY_MS: a
 //               client the snapshot did not show
+//   shared      the same memory and the same wait: another session of the box holds one of its
+//               windows (a grouped session, a linked window), which no snapshot shows, and the
+//               kill would not end the agent. Asked again because that other session can end
 //   close-failed, no-tmux, a throw   remembered with its time (`closeFailed`), not asked again for
 //               CLOSE_RETRY_MS, so `idleCandidate` picks the box's next idle worker meanwhile instead
 //               of the same failing one at every look; the first such answer per session is logged
@@ -493,7 +496,7 @@ const IDLE = () => ({ idle: true });
 // and stuck at a start-up prompt (on claude) after WORKER_STUCK_MS.
 export const WORKER_FAIL_MS = 30000;
 export const WORKER_STUCK_MS = 60000;
-// A close the box answered `attached` is not asked for again for this long (header: Idle workers).
+// A close the box answered `attached` or `shared` is not asked for again for this long (header: Idle workers).
 export const ATTACHED_RETRY_MS = 300_000;
 // A close that failed (`close-failed`, `no-tmux`, a throw) is not asked for again for this long.
 export const CLOSE_RETRY_MS = 300_000;
@@ -1735,7 +1738,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   const quietSince = new Map(); // box id -> Map(session -> when it was first seen quiet)
   const notMail = new Map(); // box id -> Set of sessions the close answered `not-mail`
-  const attachedAt = new Map(); // box id -> Map(session -> when the close answered `attached`)
+  const attachedAt = new Map(); // box id -> Map(session -> when the close answered `attached` or `shared`)
   const closeFailed = new Map(); // box id -> Map(session -> when the close last failed)
 
   // What this look shows about the box's worker sessions: each one `workerQuiet` keeps its quiet
@@ -1877,7 +1880,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     } else if (res?.code === 'not-mail') {
       if (!notMail.has(boxId)) notMail.set(boxId, new Set());
       notMail.get(boxId).add(session);
-    } else if (res?.code === 'attached') {
+    } else if (res?.code === 'attached' || res?.code === 'shared') {
       if (!attachedAt.has(boxId)) attachedAt.set(boxId, new Map());
       attachedAt.get(boxId).set(session, now());
     }

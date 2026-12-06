@@ -1274,6 +1274,33 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
   });
 
+  // Issue #46: the operator's grouped session holds the worker's window. The box refuses whether
+  // or not a client is on it (the kill would not end the agent), and the hub waits as it does
+  // for `attached`.
+  test('the box answers shared (a grouped session holds its window): no second attempt for 5 minutes, closed once that session is gone', async () => {
+    const t = await startWorker();
+    const from = await answered(t);
+    w.bench.tmux('new-session', '-d', '-s', 'mine', '-t', '=worker-api-1');
+    w.clock = from + 5 * MIN;
+    await look();
+    expect(c.answers).toEqual([{ ok: false, code: 'shared' }]);
+    for (let i = 1; i <= 4; i++) {
+      w.clock = from + 5 * MIN + i * MIN;
+      await look();
+    }
+    w.clock = from + 10 * MIN - 1000;
+    await look();
+    expect(c.closes).toEqual(['worker-api-1']);
+    expect(benchHas('worker-api-1')).toBe(true);
+    expect(thread(t).state).toBe('open');
+    w.bench.tmux('kill-session', '-t', '=mine');
+    w.clock = from + 10 * MIN;
+    await look();
+    expect(c.answers).toEqual([{ ok: false, code: 'shared' }, { ok: true }]);
+    expect(benchHas('worker-api-1')).toBe(false);
+    expect(thread(t).reason).toBe(WORKER_CLOSED_REASON);
+  });
+
   test('an operator-origin worker with an old closed thread naming its reused name is not closed (not-mail)', async () => {
     // a thread to an earlier worker-api-1, stopped by the operator long ago
     w.sessions.b = listed();

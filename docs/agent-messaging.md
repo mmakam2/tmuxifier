@@ -885,14 +885,24 @@ And never while Tmuxifier is still starting it, or while the box's setup job run
 worker per box is closed at a time.
 
 The close runs a fixed script on the box that checks again before it does anything: the session
-named exactly that, its mark reading `mail`, and no client attached. A session marked otherwise is
-not asked about again until it leaves the box; one with a client attached is not asked about again
-for five minutes. Then the session is killed, and every open thread that names it closes with
+named exactly that, its mark reading `mail`, no client attached, and no window of it also held by
+another session. A session marked otherwise is not asked about again until it leaves the box; one
+with a client attached, or with such a window, is not asked about again for five minutes. Then the
+session is killed, and every open thread that names it closes with
 `closed: the worker was closed after sitting idle`, dropping whatever was not delivered. No note is
 sent and nothing is listed under **Refused**: the thread was idle. The files of the worker's
 messages stay fetchable by the agent that gave it the work (see
 [After a worker close, its files](#after-a-worker-close-its-files)). The box is read again at once,
 so the session leaves the sidebar without waiting for the next poll.
+
+**A worker whose windows you put in a session of your own.** In your own tmux you can make a
+grouped session on a worker (`tmux new-session -t worker-api-1`) or link one of its windows into
+another session (`tmux link-window`). tmux then counts you as attached to your session, not to the
+worker's, and ending the worker's session would leave its window, and the agent in it, running in
+yours. Such a worker is never closed automatically, whether or not you are attached, for as long
+as another session holds one of its windows. Once that session ends or the window is unlinked, it
+is closed like any other. Panes that Tmuxifier opens (the browser, the phone app, the Host Shell)
+attach to the worker's session itself and are counted as attached.
 
 **A message that arrives during a close.** The close waits its turn on the box behind any worker
 start there, which can take 20 seconds or more. From the moment Tmuxifier picks the worker until
