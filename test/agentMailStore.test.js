@@ -1217,3 +1217,77 @@ describe('agentMailStore: notes', () => {
     expect(s3.thread(t.id).messages[2]).toMatchObject({ kind: 'note', note: 'agent-gone', from: 'peer', body: '' });
   });
 });
+
+// A worker's name is handed out again (issue #44): the hub marks the side that named the earlier
+// holder, and the flag is the thread's own, persisted with it.
+describe('agentMailStore: a side that is gone', () => {
+  const W = { boxId: 'box-b', session: 'worker-api-1' };
+
+  test('sideGone marks one side, once, and the other side is untouched', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: W });
+    expect(s.sideGone(t.id, 'peer')).toBe(true);
+    expect(s.thread(t.id).peer).toEqual({ ...W, gone: true });
+    expect(s.thread(t.id).starter).toEqual(A);
+    expect(s.sideGone(t.id, 'peer')).toBe(false);
+    expect(s.sideGone(t.id, 'starter')).toBe(true);
+    expect(s.thread(t.id).starter).toEqual({ ...A, gone: true });
+  });
+
+  test('the flag is written and read back by another store', async () => {
+    const s = make();
+    const t = s.createThread({ starter: W, peer: B });
+    s.sideGone(t.id, 'starter');
+    await s.whenIdle();
+    expect(JSON.parse(fs.readFileSync(thFile(t.id), 'utf8')).starter).toEqual({ ...W, gone: true });
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id).starter).toEqual({ ...W, gone: true });
+    expect(s2.thread(t.id).peer).toEqual(B);
+  });
+
+  test('an unknown thread or a word that is not a side changes nothing', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: W });
+    await s.whenIdle();
+    const before = fs.readFileSync(thFile(t.id), 'utf8');
+    expect(s.sideGone('t-bcdfghjk', 'peer')).toBe(false);
+    for (const side of ['other', 'messages', 'id', '__proto__', undefined, null, 1]) expect(s.sideGone(t.id, side), String(side)).toBe(false);
+    await s.whenIdle();
+    expect(s.thread(t.id)).toEqual(JSON.parse(before));
+    expect(fs.readFileSync(thFile(t.id), 'utf8')).toBe(before);
+  });
+
+  test('a new thread never carries the flag, whatever it is given', () => {
+    const s = make();
+    const t = s.createThread({ starter: { ...A, gone: true }, peer: { ...W, gone: true } });
+    expect(t.starter).toEqual(A);
+    expect(t.peer).toEqual(W);
+    expect(s.thread(t.id).starter).toEqual(A);
+  });
+
+  test('a thread file whose `gone` is anything but true is quarantined', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: W });
+    s.sideGone(t.id, 'peer');
+    await s.whenIdle();
+    const good = JSON.parse(fs.readFileSync(thFile(t.id), 'utf8'));
+    for (const [label, value] of Object.entries({ false: false, 'a string': 'yes', one: 1, null: null })) {
+      for (const side of ['starter', 'peer']) {
+        const doc = structuredClone(good);
+        doc[side].gone = value;
+        fs.writeFileSync(thFile(doc.id), JSON.stringify(doc));
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          const s2 = make();
+          await s2.load();
+          expect(s2.thread(doc.id), `${side}: ${label}`).toBeNull();
+          expect(logged, `${side}: ${label}`).toHaveBeenCalledTimes(1);
+        } finally {
+          logged.mockRestore();
+        }
+        for (const n of fs.readdirSync(mailDir())) if (n.includes('.corrupt-')) fs.rmSync(path.join(mailDir(), n));
+      }
+    }
+  });
+});

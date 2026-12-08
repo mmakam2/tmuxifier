@@ -68,6 +68,17 @@ import { validUploadName } from './uploads.js';
 //     for the starter, which must still get a finished worker's report. Whoever closes a thread whose STARTER
 //     is the worker that ended drops those itself (the hub does). WORKER_CLOSED_REASON (a worker closed for
 //     idleness) has no such exception.
+//
+// A side that is gone. A thread names each side by box and session, and a worker's session name is handed out
+// again. When it is, the session now under that name is not the one the thread was with, so the thread's owner
+// (the hub) marks that side: `sideGone(threadId, side)` sets `gone: true` on the participant, the one field a
+// stored participant may carry besides `boxId` and `session`. The store only keeps the flag: who counts as a
+// side is the hub's rule (`sideOf`).
+//   - `validThread` accepts `gone` only as `true`; a thread file with any other value is quarantined like any
+//     other unreadable one. A server from before the flag reads such a file as it always did and ignores it.
+//   - Nothing else carries it: `createThread` and the refusal log copy `boxId` and `session` only, and so do the
+//     file rows, so a new thread never starts with a side gone and nothing can clear the flag.
+//   - The flag changes neither `activeAt` nor the close: a thread is marked long after it stopped mattering.
 
 const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'; // no i, l, o, 0, 1
 const ID_BODY = '[a-hj-km-np-z2-9]{8}';
@@ -113,6 +124,8 @@ const REFUSALS_FILE = 'refusals';
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTime = (n) => Number.isFinite(n) && n >= 0;
 const isParticipant = (p) => isObj(p) && typeof p.boxId === 'string' && p.boxId !== '' && typeof p.session === 'string' && p.session !== '';
+// A thread's own side: a participant that may also be marked gone (see the header), and then only with `true`.
+const isSide = (p) => isParticipant(p) && (!Object.hasOwn(p, 'gone') || p.gone === true);
 const cleanParticipant = (p) => ({ boxId: p.boxId, session: p.session });
 const copy = (v) => structuredClone(v);
 
@@ -169,7 +182,7 @@ function liveFileIds(messages) {
 }
 
 function validThread(t, id) {
-  return isObj(t) && t.v === 1 && t.id === id && isParticipant(t.starter) && isParticipant(t.peer)
+  return isObj(t) && t.v === 1 && t.id === id && isSide(t.starter) && isSide(t.peer)
     && (t.state === 'open' || t.state === 'closed') && isTime(t.createdAt) && isTime(t.activeAt)
     && Number.isInteger(t.dropped) && t.dropped >= 0 && Array.isArray(t.messages) && t.messages.every(validMessage);
 }
@@ -365,6 +378,16 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     return true;
   }
 
+  // Marks `side` of the thread gone (see the header). True when it did: false for an unknown thread, a word
+  // that is not a side, and a side already gone, none of which writes anything.
+  function sideGone(threadId, side) {
+    const t = getLive(threadId);
+    if (!t || !SIDES.includes(side) || t[side].gone === true) return false;
+    t[side].gone = true;
+    schedule(t.id);
+    return true;
+  }
+
   const threads = () => Object.values(threadsById).sort((a, b) => b.activeAt - a.activeAt).map(copy);
   const thread = (id) => { const t = getLive(id); return t ? copy(t) : null; };
 
@@ -520,7 +543,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
   }
 
   return {
-    load, threads, thread, count, createThread, addMessage, addNote, setMessageState, closeThread, addRefusal, refusals, prune, hasRoom, whenIdle,
+    load, threads, thread, count, createThread, addMessage, addNote, setMessageState, closeThread, sideGone, addRefusal, refusals, prune, hasRoom, whenIdle,
     fileRows, findFile, noteFetch, attachedBytes, makeFileRoom, reconcileFiles,
   };
 }
