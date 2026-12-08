@@ -72,20 +72,21 @@ test('a start row has no kill; session and window rows do', () => {
   expect(canKillTarget(w('web', '@1', '1: zsh'))).toBe(true);
 });
 
-test('the render key changes with any row\'s chip, window rows included', () => {
-  // The popup skips its DOM rebuild when the key is unchanged, so a window row's
-  // chip is only repainted if its state and cause are in the key.
+test('the render key changes with the rows, the selected row and the armed row', () => {
+  // The popup skips its DOM rebuild when the key is unchanged.
   const list = (win) => ({ value: 's:web', options: [s('web'), { ...w('web', '@1', '1: zsh'), ...win }] });
-  const idle = renderKey(list({}), null);
-  expect(renderKey(list({}), null)).toBe(idle);
-  const working = renderKey(list({ agent: 'working' }), null);
-  const blocked = renderKey(list({ agent: 'blocked', agentCause: 'permission' }), null);
-  const question = renderKey(list({ agent: 'blocked', agentCause: 'question' }), null);
-  expect(new Set([idle, working, blocked, question]).size).toBe(4);
-  // And with the selected row and the armed row, as before.
-  expect(renderKey({ ...list({}), value: 'w:web:@1' }, null)).not.toBe(idle);
-  expect(renderKey(list({}), 'w:web:@1')).not.toBe(idle);
-  expect(renderKey(null, null)).not.toBe(idle);
+  const base = renderKey(list({}), null);
+  expect(renderKey(list({}), null)).toBe(base);
+  expect(renderKey(list({ label: '1: vim' }), null)).not.toBe(base);
+  expect(renderKey(list({ disabled: true, title: 'why' }), null)).not.toBe(base);
+  expect(renderKey({ ...list({}), value: 'w:web:@1' }, null)).not.toBe(base);
+  expect(renderKey(list({}), 'w:web:@1')).not.toBe(base);
+  expect(renderKey(null, null)).not.toBe(base);
+});
+
+test('the render key ignores agent state: the rows show none, so a state change rebuilds nothing', () => {
+  const list = (win) => ({ value: 's:web', options: [s('web'), { ...w('web', '@1', '1: zsh'), ...win }] });
+  expect(renderKey(list({ agent: 'blocked', agentCause: 'permission' }), null)).toBe(renderKey(list({}), null));
 });
 
 // --- the create row ----------------------------------------------------------

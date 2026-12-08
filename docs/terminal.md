@@ -46,8 +46,8 @@ box's Edit dialog — those are the two places a session choice is global. Agent
 tracked in every session of the box, whichever one a pane shows. The header's agent chip is the
 most urgent state among the agents you can see in that terminal: the panes of the window in
 front, or only the zoomed one when a pane is zoomed. Agents in the session's other windows are
-not in the chip; they show on their window's row in the dropdown and on their own rows in the
-sidebar. A session whose name falls outside Tmuxifier's safe charset (letters,
+not in the chip; they show on their own rows in the sidebar. The dropdown's rows carry no agent
+state: a row is a session or a window, and state belongs to a pane. A session whose name falls outside Tmuxifier's safe charset (letters,
 digits, `_`, `-`, up to 64) is listed but greyed out — switching would silently rename it, so
 it can only be attached from the command line — and its windows are greyed out with it,
 except when it's the pane's own current session, where no switch is needed to reach them. The

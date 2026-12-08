@@ -1,7 +1,7 @@
 // Pure helpers for the four-state agent model (working / blocked / done /
 // idle). The server ships `agents: { [paneId]: AgentEntry }` on every health
 // sample: the unit of agent state is the tmux PANE, not the session. Every
-// client surface (sidebar rows, pane chip, picker rows, standby board, agent
+// client surface (sidebar rows, pane chip, standby board, agent
 // switcher) folds that map through here so they cannot disagree about
 // precedence or about what a row is called. No DOM access: this half is
 // unit-tested in node.
@@ -210,12 +210,6 @@ export function sessionAgents(agents: Record<string, AgentEntry> | undefined, se
   return Object.values(agents ?? {})
     .filter((e) => e?.session === session)
     .sort((a, b) => a.windowIndex - b.windowIndex || a.paneIndex - b.paneIndex);
-}
-
-// Entries of one window of one session; the window id alone is not enough, a
-// grouped session shares its windows.
-export function windowAgents(agents: Record<string, AgentEntry> | undefined, session: string, windowId: string): AgentEntry[] {
-  return sessionAgents(agents, session).filter((e) => e.windowId === windowId);
 }
 
 // The done panes of `session` that are on its screen: the ones whose acknowledgement

@@ -114,76 +114,24 @@ test('the chip reads the pane\'s own session, which defaults to web', () => {
   expect(chipOf(agents, { sessionName: 'nobody' })).toBeNull();
 });
 
-test('the header model carries the chip and the picker rows from the same pane map', () => {
-  const status = { reachable: true, tmux: true, sessions: [{ name: 'web', windows: 2, windowList: [win('@0', 1, 'api', true), win('@1', 2, 'front')] }] };
-  const agents = { '%1': e({ state: 'working' }), '%2': e({ windowId: '@1', windowIndex: 2, state: 'blocked', cause: 'question', visible: false }) };
-  const m = paneHeaderModel(box({ ...open, status, sessionName: 'web', agents }));
-  expect(m.chip).toMatchObject({ kind: 'agent', text: 'working' });
-  expect(m.targets.options.find((r) => r.value === 'w:web:@1')).toMatchObject({ agent: 'blocked', agentCause: 'question' });
-  expect(m.targets.options.find((r) => r.value === 's:web')).toMatchObject({ agent: 'blocked', agentCause: 'question' });
-});
-
-test('a window row carries the worst of its panes and a session row the worst of the session', () => {
+test('the picker rows carry no agent state: state belongs to a pane, and the header chip and the sidebar show it', () => {
   const status = { sessions: [
-    { name: 'main', windows: 4, windowList: [win('@0', 1, 'api', true), win('@1', 2, 'front'), win('@2', 3, 'logs'), win('@3', 4, 'idle')] },
+    { name: 'main', windows: 2, windowList: [win('@0', 1, 'api', true), win('@1', 2, 'front')] },
     { name: 'web', windows: 1, windowList: [win('@9', 1, 'zsh', true)] },
   ] };
   const agents = {
-    '%1': e({ session: 'main', windowId: '@0', paneIndex: 1, state: 'blocked', cause: 'permission' }),
-    '%2': e({ session: 'main', windowId: '@0', paneIndex: 2, state: 'working', visible: false }),
-    '%3': e({ session: 'main', windowId: '@1', windowIndex: 2, state: 'working', visible: false }),
-    // An agent with no marker yet: no state, so no chip for its window.
-    '%4': e({ session: 'main', windowId: '@2', windowIndex: 3 }),
-    // Another session's agent never reaches main's rows.
-    '%5': e({ session: 'web', windowId: '@9', state: 'done' }),
+    '%1': e({ session: 'main', windowId: '@0', state: 'working' }),
+    '%2': e({ session: 'main', windowId: '@1', windowIndex: 2, state: 'blocked', cause: 'question', visible: false }),
+    '%3': e({ session: 'web', windowId: '@9', state: 'done' }),
   };
-  const rows = Object.fromEntries(sessionTargets(status, 'main', agents).map((r) => [r.value, r]));
-  expect(rows['s:main']).toMatchObject({ agent: 'blocked', agentCause: 'permission' });
-  expect(rows['w:main:@0']).toMatchObject({ agent: 'blocked', agentCause: 'permission' });
-  expect(rows['w:main:@1']).toMatchObject({ agent: 'working' });
-  expect(rows['w:main:@1']).not.toHaveProperty('agentCause');
-  // No stateful agent in the window: the chip fields are absent, not undefined.
-  for (const v of ['w:main:@2', 'w:main:@3']) {
-    expect(rows[v]).not.toHaveProperty('agent');
-    expect(rows[v]).not.toHaveProperty('agentCause');
+  const m = paneHeaderModel(box({ ...open, status, sessionName: 'main', agents }));
+  // The header chip still reads the map: what this terminal shows.
+  expect(m.chip).toMatchObject({ kind: 'agent', text: 'working' });
+  expect(m.targets.options.map((r) => r.value)).toEqual(['s:main', 'w:main:@0', 'w:main:@1', 's:web', 'w:web:@9', 'create:']);
+  for (const r of m.targets.options) {
+    expect(r).not.toHaveProperty('agent');
+    expect(r).not.toHaveProperty('agentCause');
   }
-  expect(rows['s:web']).toMatchObject({ agent: 'done' });
-  expect(rows['w:web:@9']).toMatchObject({ agent: 'done' });
-  expect(rows['s:web']).not.toHaveProperty('agentCause');
-});
-
-test('a session row folds in every window, visible or not', () => {
-  // Unlike the header chip, the picker answers "what is every window doing".
-  const status = { sessions: [{ name: 'main', windows: 2, windowList: [win('@0', 1, 'api', true), win('@1', 2, 'front')] }] };
-  const agents = {
-    '%1': e({ session: 'main', windowId: '@0', state: 'idle' }),
-    '%2': e({ session: 'main', windowId: '@1', windowIndex: 2, state: 'blocked', cause: 'elicitation', visible: false }),
-  };
-  const rows = Object.fromEntries(sessionTargets(status, 'main', agents).map((r) => [r.value, r]));
-  expect(rows['s:main']).toMatchObject({ agent: 'blocked', agentCause: 'elicitation' });
-  expect(rows['w:main:@0']).toMatchObject({ agent: 'idle' });
-  expect(rows['w:main:@1']).toMatchObject({ agent: 'blocked', agentCause: 'elicitation' });
-});
-
-test('a grouped session\'s shared window carries only that session\'s agents', () => {
-  const status = { sessions: [
-    { name: 'web', windows: 1, windowList: [win('@0', 1, 'zsh', true)] },
-    { name: 'webclone', windows: 1, windowList: [win('@0', 1, 'zsh', true)] },
-  ] };
-  const agents = { '%1': e({ session: 'webclone', windowId: '@0', state: 'working' }) };
-  const rows = Object.fromEntries(sessionTargets(status, 'web', agents).map((r) => [r.value, r]));
-  expect(rows['w:webclone:@0']).toMatchObject({ agent: 'working' });
-  expect(rows['s:webclone']).toMatchObject({ agent: 'working' });
-  expect(rows['w:web:@0']).not.toHaveProperty('agent');
-  expect(rows['s:web']).not.toHaveProperty('agent');
-});
-
-test('sessionTargetList passes the pane map through to its rows', () => {
-  const status = { sessions: [{ name: 'web', windows: 1, windowList: [win('@1', 1, 'sh', true)] }, { name: 'web-2', windows: 0 }] };
-  const agents = { '%1': e({ session: 'web-2', windowId: '@5', state: 'blocked', cause: 'permission' }) };
-  const list = sessionTargetList(status, 'web', agents);
-  expect(list.options.find((r) => r.value === 's:web-2')).toMatchObject({ agent: 'blocked', agentCause: 'permission' });
-  expect(list.options.find((r) => r.value === 'w:web:@1')).not.toHaveProperty('agent');
 });
 
 test('retrying without an attempt count defaults to ×1', () => {
@@ -356,17 +304,17 @@ test('the dropdown lists from the ATTACHED session as current', () => {
 // that led back to it.
 test('sessionTargets offers the box\'s configured session to a pane on another session, live or not', () => {
   const status = { sessions: [{ name: 'worker-site-1' }, { name: 'worker-site-2' }] };
-  expect(sessionTargets(status, 'worker-site-2', undefined, 'web').map((t) => t.value))
+  expect(sessionTargets(status, 'worker-site-2', 'web').map((t) => t.value))
     .toEqual(['s:web', 's:worker-site-1', 's:worker-site-2']);
-  const row = sessionTargets(status, 'worker-site-2', undefined, 'web').find((t) => t.value === 's:web');
+  const row = sessionTargets(status, 'worker-site-2', 'web').find((t) => t.value === 's:web');
   expect(row).toMatchObject({ kind: 'session', session: 'web', label: 'web' });
   expect(row.disabled).toBeUndefined();
 });
 
 test('sessionTargets lists the configured session once when it is live, or is the pane\'s own', () => {
   const live = { sessions: [{ name: 'web' }, { name: 'worker-site-1' }] };
-  expect(sessionTargets(live, 'worker-site-1', undefined, 'web').map((t) => t.value)).toEqual(['s:web', 's:worker-site-1']);
-  expect(sessionTargets({ sessions: [] }, 'web', undefined, 'web').map((t) => t.value)).toEqual(['s:web']);
+  expect(sessionTargets(live, 'worker-site-1', 'web').map((t) => t.value)).toEqual(['s:web', 's:worker-site-1']);
+  expect(sessionTargets({ sessions: [] }, 'web', 'web').map((t) => t.value)).toEqual(['s:web']);
   // No configured name given (the Edit Box picker): today's list, unchanged.
   expect(sessionTargets({ sessions: [{ name: 'a' }] }, 'b').map((t) => t.value)).toEqual(['s:a', 's:b']);
 });
@@ -404,14 +352,14 @@ test('sessionTargets itself never emits a create row (Edit Box reads it directly
 
 // --- the default star --------------------------------------------------------
 test('only the configured session row is marked default, and only when configured is given', () => {
-  const rows = sessionTargets(liveSessions('api', 'web'), 'api', undefined, 'web');
+  const rows = sessionTargets(liveSessions('api', 'web'), 'api', 'web');
   expect(rows.filter((t) => t.isDefault).map((t) => t.value)).toEqual(['s:web']);
   // The Edit Box modal passes no configured session: no row carries the key at all.
   expect(sessionTargets(liveSessions('api', 'web'), 'web').some((t) => 'isDefault' in t)).toBe(false);
 });
 
 test('a default that is not live is still offered, and marked', () => {
-  const rows = sessionTargets(liveSessions('api'), 'api', undefined, 'web');
+  const rows = sessionTargets(liveSessions('api'), 'api', 'web');
   expect(rows.find((t) => t.value === 's:web')?.isDefault).toBe(true);
   expect(rows.filter((t) => t.isDefault)).toHaveLength(1);
 });

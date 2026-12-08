@@ -150,9 +150,9 @@ search field's ✕ (which clears the search term and every selected state togeth
 whole filter. A filter expands collapsed
 groups. The standby dashboard has an **Agents** board with Needs you /
 Done / Working / Idle columns, one card per agent, and a card takes you to that agent as a row
-does. The session picker shows the most urgent state of each session and of each window, and the
+does. The
 pane header chip reads `working`, `blocked · <cause>`, `done` or `idle` for the agents you can see
-in that terminal (agents in the session's other windows are on their rows). This is ground truth and the **only** source: a small Claude Code hook (or, for OpenCode,
+in that terminal (agents in the session's other windows are on their sidebar rows; the session picker shows no agent state). This is ground truth and the **only** source: a small Claude Code hook (or, for OpenCode,
 a plugin; for Codex, pi and Antigravity, a reporter that reads their OSC 7501 status reports, see
 [The OSC reporter](boxes-and-setup.md#the-osc-reporter-codex-pi-antigravity)) on the box records the state at the moment it changes, and the status probe reads that
 record. There is no output-based fallback. A box whose setup hasn't been rerun since the hook was upgraded (or a

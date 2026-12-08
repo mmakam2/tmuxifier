@@ -8,7 +8,6 @@
 // environment: 'node' with no jsdom).
 import { isSwitchableSession, type SessionTarget, type SessionTargetList } from './paneHeader';
 import { armReduce, IDLE, ARM_MS, type ArmState } from './arming';
-import { agentChipText } from './agentState';
 
 // tmux destroys a session when its last window is killed. This does not
 // special-case that — it just refuses to let it be a surprise, by letting the
@@ -65,15 +64,14 @@ export function sessionNameProblem(raw: string): string | null {
 // enough that a box that has gone away is a slightly-late list, not a dead click.
 export const OPEN_REFRESH_WAIT_MS = 700;
 
-// What the rows' output depends on: the options (each row's chip fields
-// included, so a window row's chip repaints when its agents' worst state or
-// cause changes, and which session is the default, so the star moves), which
-// row is current, and which (if any) is armed.
+// What the rows' output depends on: the options (which session is the default
+// included, so the star moves), which row is current, and which (if any) is
+// armed. Agent state is not in it: the rows show none.
 export function renderKey(list: SessionTargetList | null, armed: string | null): string {
   return JSON.stringify([
     list?.value ?? null,
     armed ?? null,
-    (list?.options ?? []).map((t) => [t.value, t.label, t.disabled ?? false, t.title ?? '', t.agent ?? null, t.agentCause ?? null, t.isDefault ?? false]),
+    (list?.options ?? []).map((t) => [t.value, t.label, t.disabled ?? false, t.title ?? '', t.isDefault ?? false]),
   ]);
 }
 
@@ -340,14 +338,6 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
       pick.type = 'button';
       pick.className = 'session-picker-pick';
       pick.textContent = t.label;
-      // Each session and window row carries the worst state of its agents, so
-      // the picker doubles as the per-box list of what every window is doing.
-      if (t.agent) {
-        const chip = document.createElement('span');
-        chip.className = `session-picker-chip chip-agent-${t.agent}`;
-        chip.textContent = agentChipText(t.agent, t.agentCause);
-        pick.append(chip);
-      }
       pick.tabIndex = -1;
       if (t.value === current?.value) { pick.setAttribute('aria-current', 'true'); li.classList.add('current'); }
       // A live session name outside SESSION_NAME_RE cannot round-trip a switch

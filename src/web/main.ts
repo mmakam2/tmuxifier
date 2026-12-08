@@ -1355,7 +1355,7 @@ function paneHeaderModelFor(id: string): PaneHeaderModel {
   const box = boxFor(id);
   const boxId = boxOfInstance(id);
   // Latest health sample carries every session's agent entry; the header picks
-  // its own pane's session out of it (and the picker rows carry the rest).
+  // its own pane's session out of it. The picker rows show no agent state.
   const model = paneHeaderModel({
     local: isLocalPane(id),
     label: isLocalPane(id) ? 'Host Shell' : box?.label ?? boxId,

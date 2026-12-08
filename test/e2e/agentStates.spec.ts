@@ -207,16 +207,15 @@ test('agent states reach rows, strip, board, chips; a seen done turns idle', asy
     await expect(pane.locator('.pane-header .pane-chip.chip-agent-blocked')).toHaveText('blocked · permission', { timeout: 15000 });
     await expect(page.locator('.dash-board')).toHaveCount(0); // standby gone once docked
 
-    // ── Session picker: each session row carries its own chip.
+    // ── Session picker: its rows name sessions and windows and carry no agent
+    // state. State belongs to a pane: the header chip and the sidebar rows show it.
     const picker = pane.locator('.session-picker');
     await picker.locator('.session-picker-trigger').click();
-    const row2 = picker.locator('.session-picker-pick', { hasText: session2 });
-    await expect(row2.locator('.session-picker-chip.chip-agent-done')).toHaveText('done', { timeout: 10000 });
-    const row1 = picker.locator('.session-picker-pick', { hasText: new RegExp(`^${session}(?!-a2)`) }).first();
-    await expect(row1.locator('.session-picker-chip.chip-agent-blocked')).toHaveText('blocked · permission');
-    // The session's only window holds that agent, so its window row says the same.
-    await expect(picker.locator(`.session-picker-row[data-key^="w:${session}:"] .session-picker-chip.chip-agent-blocked`))
-      .toHaveText('blocked · permission');
+    await expect(picker.locator(`.session-picker-row[data-key="s:${session2}"] .session-picker-pick`)).toHaveText(session2, { timeout: 10000 });
+    await expect(picker.locator(`.session-picker-row[data-key="s:${session}"] .session-picker-pick`)).toHaveText(session);
+    await expect(picker.locator(`.session-picker-row[data-key^="w:${session}:"]`)).toHaveCount(1);
+    await expect(picker.locator('.session-picker-row [class*="chip-agent-"]')).toHaveCount(0);
+    await expect(picker.locator(`.session-picker-row[data-key^="w:${session}:"] .session-picker-pick`)).not.toContainText(/blocked|permission|done|working/);
     await page.keyboard.press('Escape');
     await expect(picker.locator('.session-picker-pop')).toBeHidden();
 
@@ -658,10 +657,10 @@ test('a refused jump is reported and changes nothing; a focused pane\'s row send
 });
 
 // Spec 2026-11-26 §7.2: the pane header chip is what the terminal shows (the
-// worst state among the agents on screen in its session), while the picker is
-// the per-window summary: each window row the worst of its panes, the session
-// row the worst of the session.
-test('header chip is the visible window\'s worst; picker rows carry each window\'s and the session\'s worst', async ({ page }) => {
+// worst state among the agents on screen in its session). The picker's rows
+// carried a per-window and per-session summary until 2026-12-08; they now carry
+// no state at all: state belongs to a pane, and the sidebar has a row per pane.
+test('header chip is the visible window\'s worst; picker rows carry no agent state', async ({ page }) => {
   test.setTimeout(240000);
   let layout: AgentPaneLayout | null = null;
   const windowPosts: Record<string, unknown>[] = [];
@@ -698,7 +697,8 @@ test('header chip is the visible window\'s worst; picker rows carry each window\
     await expect(pane.locator('.xterm-rows')).toContainText('AGENT_WINDOW_ONE', { timeout: 15000 });
     const chip = pane.locator('.pane-header .pane-chip');
     const picker = pane.locator('.session-picker');
-    const pickerChip = (key: string) => picker.locator(`.session-picker-row[data-key="${key}"] .session-picker-chip`);
+    const pickerPick = (key: string) => picker.locator(`.session-picker-row[data-key="${key}"] .session-picker-pick`);
+    const sidebarRow = (p: string) => agentRows.and(page.locator(`[data-pane="${p}"]`));
     const sessionKey = `s:${session}`;
     const win1 = `w:${session}:${one.windowId}`;
     const win2 = `w:${session}:${twoA.windowId}`;
@@ -711,14 +711,16 @@ test('header chip is the visible window\'s worst; picker rows carry each window\
     await expect(chip.locator('.clawd')).toHaveCount(1); // the working sprite
     await expect(pane.locator('.pane-header .pane-chip.chip-agent-blocked')).toHaveCount(0);
 
-    // ── 2. The picker says what every window is doing, in or out of sight.
+    // ── 2. The picker lists the session and both windows and says nothing of
+    // their agents; the sidebar rows, one per pane, are where that is read.
     await picker.locator('.session-picker-trigger').click();
-    await expect(pickerChip(win1)).toHaveText('working', { timeout: 10000 });
-    await expect(pickerChip(win1)).toHaveClass(/chip-agent-working/);
-    await expect(pickerChip(win2)).toHaveText('blocked · question');
-    await expect(pickerChip(win2)).toHaveClass(/chip-agent-blocked/);
-    await expect(pickerChip(sessionKey)).toHaveText('blocked · question');
-    await expect(pickerChip(sessionKey)).toHaveClass(/chip-agent-blocked/);
+    await expect(pickerPick(sessionKey)).toHaveText(session, { timeout: 10000 });
+    await expect(pickerPick(win1)).toBeVisible();
+    await expect(pickerPick(win2)).toBeVisible();
+    await expect(picker.locator('.session-picker-row [class*="chip-agent-"]')).toHaveCount(0);
+    for (const key of [win1, win2]) await expect(pickerPick(key)).not.toContainText(/blocked|question|done|working/);
+    await expect(sidebarRow(one.pane)).toHaveAttribute('data-state', 'working');
+    await expect(sidebarRow(twoB.pane)).toHaveAttribute('data-state', 'blocked');
     await page.keyboard.press('Escape');
     await expect(picker.locator('.session-picker-pop')).toBeHidden();
 
@@ -733,17 +735,20 @@ test('header chip is the visible window\'s worst; picker rows carry each window\
     await expect(chip).toHaveClass(/chip-agent-blocked/);
     await expect(chip.locator('.clawd')).toHaveCount(0);
 
-    // ── 4. A window row repaints on its own while the picker is open: window 1's
-    // agent finishes behind the visible window. Its row follows, the session row
-    // keeps the blocked agent, the header (window 2) is untouched, and a done
-    // agent nobody is looking at is not acknowledged.
+    // ── 4. Window 1's agent finishes behind the visible window, with the picker
+    // open. Its sidebar row follows, the open picker still shows no state, the
+    // header (window 2) is untouched, and a done agent nobody is looking at is
+    // not acknowledged.
     await picker.locator('.session-picker-trigger').click();
-    await expect(pickerChip(win1)).toHaveText('working', { timeout: 10000 });
+    await expect(pickerPick(win1)).toBeVisible({ timeout: 10000 });
+    await expect(sidebarRow(one.pane)).toHaveAttribute('data-state', 'working');
     writePaneMarker(session, one.pane, 'ready', t0 + 1, 'stop');
-    await expect(pickerChip(win1)).toHaveText('done', { timeout: 45000 });
-    await expect(pickerChip(win1)).toHaveClass(/chip-agent-done/);
-    await expect(pickerChip(win2)).toHaveText('blocked · question');
-    await expect(pickerChip(sessionKey)).toHaveText('blocked · question');
+    await expect(sidebarRow(one.pane)).toHaveAttribute('data-state', 'done', { timeout: 45000 });
+    await expect(picker.locator('.session-picker-pop')).toBeVisible();
+    await expect(pickerPick(sessionKey)).toHaveText(session);
+    for (const key of [win1, win2]) await expect(pickerPick(key)).not.toContainText(/blocked|question|done|working/);
+    await expect(picker.locator('.session-picker-row [class*="chip-agent-"]')).toHaveCount(0);
+    await expect(sidebarRow(twoB.pane)).toHaveAttribute('data-state', 'blocked');
     await expect(chip).toHaveText('blocked · question');
     expect(seenPosts).toEqual([]);
   } finally {

@@ -25,8 +25,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`),
   `paneHeader.ts` (view-model: chip precedence pane-state > connection > agent; the agent chip is
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
-  session/window targets, a session row's chip the worst of its agents and a window row's the
-  worst in that window; `targets: null` in phone mode), `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
+  session/window targets, which carry no agent state: that belongs to a pane, and a row is a
+  session or a window; `targets: null` in phone mode), `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
   never rebuilds while a row is armed or while the create row's name field is open: a refresh
   that arrives meanwhile is held and applied after; the field's keys stop at the field, so the
   popup's arrow, Home and End handling never takes the caret's, and a create in flight makes the
@@ -87,7 +87,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   the server's event place still count agent entries only, so they can leave out a `.<pane index>`
   or a session the browser shows), `paneRows` (the sidebar's list: every pane under the same
   names, an agent pane with its state when it has one, any other with its `cmd`; `paneRowTag` is
-  what a stateless row shows in the chip's place), `worstOf` (display summaries only), `sessionAgents`, `windowAgents`,
+  what a stateless row shows in the chip's place), `worstOf` (display summaries only), `sessionAgents`,
   `visibleDone`, `eventPlace`, `agentChipText`, `agentCounts` (panes), `agentCards`, `fmtAge`, and the strip filter's
   `toggleAgentFilter`, `pruneAgentFilter`, `agentFilterMatches`, `agentFilterEmptyText`;
   every agent surface folds through it). `agentJump.ts` (pure half of a jump to a pane:

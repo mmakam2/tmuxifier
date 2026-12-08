@@ -700,8 +700,8 @@ workers a message started once they have sat idle (see [Closing idle workers](#c
 
 A worker runs with the box's own Claude Code settings, permissions and permission mode, as the
 box's login user. A prompt it raises waits for you and shows as **blocked** like any other, and
-the usual notification goes out. It appears in the sidebar, on the agents board, in the agent
-switcher and in the session picker, like any session with an agent state.
+the usual notification goes out. It appears in the sidebar, on the agents board and in the
+agent switcher, like any agent with a state, and its session is listed in the session picker.
 
 ### Folder trust
 

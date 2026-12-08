@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, latestPanes, agentRows, paneRows, paneRowTag, worstOf, sessionAgents, windowAgents, visibleDone, eventPlace, agentNameParts, toggleAgentFilter, pruneAgentFilter, agentFilterMatches, agentFilterEmptyText } from '../src/web/agentState.ts';
+import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, latestPanes, agentRows, paneRows, paneRowTag, worstOf, sessionAgents, visibleDone, eventPlace, agentNameParts, toggleAgentFilter, pruneAgentFilter, agentFilterMatches, agentFilterEmptyText } from '../src/web/agentState.ts';
 
 const S = (agents) => [{ t: 1, up: true, agents }];
 const e = (over) => ({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 1, agent: 'claude', state: 'working', ts: 10, visible: true, focused: false, attached: true, ...over });
@@ -97,7 +97,7 @@ test('worstOf takes any iterable, so Object.values(...) and a Set both work', ()
   expect(worstOf(Object.values({ '%1': e({ state: 'done' }) }))).toEqual({ state: 'done', count: 1 });
   expect(worstOf(new Set([e({ state: 'blocked', cause: 'question' })]))).toEqual({ state: 'blocked', cause: 'question', count: 1 });
 });
-test('sessionAgents and windowAgents pick entries by session and window, stateless ones included, in window and pane order', () => {
+test('sessionAgents picks entries by session, stateless ones included, in window and pane order', () => {
   const agents = {
     '%3': e({ windowId: '@2', windowIndex: 3 }),
     '%2': e({ paneIndex: 2, state: undefined }),
@@ -107,10 +107,6 @@ test('sessionAgents and windowAgents pick entries by session and window, statele
   expect(sessionAgents(agents, 'main').map((x) => [x.windowId, x.paneIndex])).toEqual([['@1', 1], ['@1', 2], ['@2', 1]]);
   expect(sessionAgents(agents, 'nope')).toEqual([]);
   expect(sessionAgents(undefined, 'main')).toEqual([]);
-  expect(windowAgents(agents, 'main', '@1').map((x) => x.paneIndex)).toEqual([1, 2]);
-  expect(windowAgents(agents, 'other', '@1')).toHaveLength(1);
-  expect(windowAgents(agents, 'main', '@9')).toEqual([]);
-  expect(windowAgents(undefined, 'main', '@1')).toEqual([]);
 });
 test('visibleDone lists only done panes visible in that session', () => {
   expect(visibleDone({ '%1': e({ state: 'done', ts: 5 }), '%2': e({ state: 'done', ts: 6, visible: false }), '%3': e({ state: 'done', ts: 7, session: 'x' }) }, 'main')).toEqual([{ pane: '%1', ts: 5 }]);

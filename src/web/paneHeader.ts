@@ -3,8 +3,8 @@
 // main.ts; everything arrives via PaneHeaderInput / PaneHeaderActions.
 import { dotClassFor, dotTitleFor } from './statusDot';
 import { buildClawd } from './clawd';
-import type { Status, TmuxWindow, AgentEntry, AgentState, AgentCause } from './api';
-import { agentChipText, sessionAgents, windowAgents, worstOf } from './agentState';
+import type { Status, TmuxWindow, AgentEntry } from './api';
+import { agentChipText, sessionAgents, worstOf } from './agentState';
 import { buildSessionPicker, canKillTarget, type SessionPicker } from './sessionPicker';
 
 export type ConnKind = 'connecting' | 'open' | 'retrying' | 'setup';
@@ -18,8 +18,8 @@ export interface PaneHeaderInput {
   status?: Status;
   // The box's agent map, keyed by tmux pane id (latest health sample). The chip
   // folds the entries of THIS pane's session that are on screen, so duplicate
-  // panes on different sessions each show their own state; the picker rows fold
-  // the same map per session and per window.
+  // panes on different sessions each show their own state. The picker rows show
+  // none of it: state belongs to a pane, and a session or window row is neither.
   agents?: Record<string, AgentEntry>;
   conn?: PaneConn;
   state: 'terminal' | 'stopped' | 'setup';
@@ -93,7 +93,7 @@ export function paneHeaderModel(i: PaneHeaderInput): PaneHeaderModel {
     // Only a live terminal pane on a real box offers the switch: the local
     // shell's session is config, and a stopped/setting-up pane has no attach to
     // move.
-    targets: !i.local && !i.phone && i.state === 'terminal' ? withCreateRow(sessionTargetList(i.status, i.sessionName, i.agents, i.configuredSession)) : null,
+    targets: !i.local && !i.phone && i.state === 'terminal' ? withCreateRow(sessionTargetList(i.status, i.sessionName, i.configuredSession)) : null,
   };
 }
 
@@ -123,11 +123,6 @@ export interface SessionTarget {
   windowId?: string;
   disabled?: boolean;
   title?: string;       // why it is disabled
-  // Session and window rows: the worst state among the agents of the session or
-  // of that window (visible or not), for the row's chip. Absent when none of
-  // them has a state.
-  agent?: AgentState;
-  agentCause?: AgentCause;
   // Start rows only: the project whose worker the row starts.
   project?: string;
   // Session rows only, and only where the caller named the box's own session
@@ -158,12 +153,6 @@ export const WINDOW_INDENT = '  → ';
 
 const UNSWITCHABLE = 'name not switchable from here (allowed: letters, digits, _ -)';
 
-// A row's chip fields from the worst of its agents; none when no agent has a
-// state, so a row with nothing to say has no `agent` key at all.
-function chipFields(worst: ReturnType<typeof worstOf>): Pick<SessionTarget, 'agent' | 'agentCause'> {
-  return worst ? { agent: worst.state, ...(worst.cause ? { agentCause: worst.cause } : {}) } : {};
-}
-
 // The dropdown's rows: every session in name order, each followed by its
 // windows indented beneath it. The pane's own session is always present (it is
 // the selected value, and it must stay offered even when tmux no longer lists
@@ -176,7 +165,7 @@ function chipFields(worst: ReturnType<typeof worstOf>): Pick<SessionTarget, 'age
 // offered too, live or not: it is the one session the terminal creates on
 // attach, so its row always works, and without it a pane on a worker's session
 // on a box whose own session has ended had no row leading back.
-export function sessionTargets(status: Status | undefined, sessionName: string | undefined, agents?: Record<string, AgentEntry>, configured?: string): SessionTarget[] {
+export function sessionTargets(status: Status | undefined, sessionName: string | undefined, configured?: string): SessionTarget[] {
   const current = sessionName || 'web'; // store.js defaults an absent name to 'web'
   const live = (status?.sessions ?? []).filter((s) => s.name);
   const rows: { name: string; windowList?: TmuxWindow[] }[] = [...live];
@@ -194,7 +183,7 @@ export function sessionTargets(status: Status | undefined, sessionName: string |
     const locked = s.name !== current && !isSwitchableSession(s.name);
     const lock = locked ? { disabled: true, title: UNSWITCHABLE } : {};
     const isDefault = configured !== undefined && s.name === configured ? { isDefault: true } : {};
-    out.push({ kind: 'session', value: `s:${s.name}`, label: s.name, session: s.name, ...lock, ...isDefault, ...chipFields(worstOf(sessionAgents(agents, s.name))) });
+    out.push({ kind: 'session', value: `s:${s.name}`, label: s.name, session: s.name, ...lock, ...isDefault });
     for (const w of s.windowList ?? []) {
       out.push({
         kind: 'window',
@@ -203,7 +192,6 @@ export function sessionTargets(status: Status | undefined, sessionName: string |
         session: s.name,
         windowId: w.id,
         ...lock,
-        ...chipFields(worstOf(windowAgents(agents, s.name, w.id))),
       });
     }
   }
@@ -214,10 +202,10 @@ export function sessionTargets(status: Status | undefined, sessionName: string |
 // when the snapshot knows it, else the session row. This is what makes the
 // header answer "which window am I looking at" rather than only naming the
 // session the pane belongs to.
-export function sessionTargetList(status: Status | undefined, sessionName: string | undefined, agents?: Record<string, AgentEntry>, configured?: string): SessionTargetList {
+export function sessionTargetList(status: Status | undefined, sessionName: string | undefined, configured?: string): SessionTargetList {
   const current = sessionName || 'web';
   const active = (status?.sessions ?? []).find((s) => s.name === current)?.windowList?.find((w) => w.active);
-  return { options: sessionTargets(status, sessionName, agents, configured), value: active ? `w:${current}:${active.id}` : `s:${current}` };
+  return { options: sessionTargets(status, sessionName, configured), value: active ? `w:${current}:${active.id}` : `s:${current}` };
 }
 
 export interface PaneHeaderActions {
