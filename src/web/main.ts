@@ -1460,10 +1460,28 @@ const defaultingBoxes = new Set<string>();
 // session and move nothing. The write is the one Edit Box's Save makes, PATCH
 // /api/boxes/:id from this browser session, carrying only the session name.
 //
-// Every pane of the box in this browser keeps the session it shows: a pane
-// that followed the default is pinned to the old one, and a pane already on
-// the new default drops its override (overrideAfterDefaultChange). The
-// overrides are part of the saved layout, so a reload keeps them.
+// Every pane of the box in this browser keeps the session it shows
+// (overrideAfterDefaultChange), in two steps, so that no moment in between is
+// a wrong state:
+//
+// 1. Before the request: each pane with no pick of its own is pinned to the
+//    old default, and the layout is saved. A pin naming the session a pane
+//    already shows changes nothing whatever happens next, so a reload, a
+//    logout or a repaint while the request is out finds every pane where it
+//    was. (Rewriting everything up front, and saving only after the answer,
+//    let a reload in that window bring the pane back on the new default.)
+// 2. After a successful answer: a pane whose override names the new default
+//    drops it, since it now follows the default again.
+//
+// A failed request does not say the server did not apply it: the answer can be
+// lost, and a page being reloaded has its request aborted under it (that abort
+// once ran the undo below and saved the layout without the pins, on the way
+// out). So a failure asks the server what the default is now. Still the old
+// one: the star failed, and only the pins this call added are undone, and only
+// where they still stand, since a pick the operator made in another pane
+// meanwhile is theirs. The new one: it was applied after all, and this is the
+// success path. No answer either: nothing is undone, because a pin naming the
+// session a pane already shows is the one state that is right both ways.
 //
 // The server drops every terminal of the box when the default changes, and a
 // socket it closes is counted by the pane as a failure ("[disconnected —
@@ -1482,31 +1500,48 @@ async function makeDefaultSession(id: string, t: SessionTarget): Promise<void> {
   if (next === old || defaultingBoxes.has(boxId)) return;
   defaultingBoxes.add(boxId);
   // Logout tears the workspace down and clears every override; an answer that
-  // lands after it has nothing left to restore or repaint.
+  // lands after it has nothing left to repaint. The pins are already saved.
   const gen = workerReadGen;
-  const setOverride = (iid: string, session: string | undefined) => {
-    if (session === undefined) paneSessions.delete(iid);
-    else paneSessions.set(iid, session);
-  };
-  const before = instancesOfBox(boxId).map((iid) => [iid, paneSessions.get(iid)] as const);
-  for (const [iid, session] of before) setOverride(iid, overrideAfterDefaultChange(old, next, session));
+  const pinned: string[] = [];
+  for (const iid of instancesOfBox(boxId)) {
+    if (paneSessions.has(iid)) continue;
+    paneSessions.set(iid, old);
+    pinned.push(iid);
+  }
+  persistStage();
   closeTabsForBox(boxId, { keepPane: true });
   let failure: string | null = null;
+  // The default the server holds once this is over; null when it would not say.
+  let now: string | null = null;
   try {
-    const updated = await api.updateBox(boxId, { sessionName: next });
-    // Before any repaint: attachedSession reads the default off this list.
-    if (gen === workerReadGen) allBoxes = allBoxes.map((b) => (b.id === boxId ? updated : b));
-  } catch (e: any) {
-    failure = e?.message || 'could not change the default session';
+    let updated: Box | undefined;
+    try {
+      updated = await api.updateBox(boxId, { sessionName: next });
+    } catch (e: any) {
+      failure = e?.message || 'could not change the default session';
+      try { updated = (await api.boxes()).find((b) => b.id === boxId); } catch { /* no answer: `now` stays null */ }
+    }
+    if (updated) {
+      now = updated.sessionName || 'web';
+      // Before any repaint: attachedSession reads the default off this list.
+      const fresh = updated;
+      if (gen === workerReadGen) allBoxes = allBoxes.map((b) => (b.id === boxId ? fresh : b));
+    }
   } finally {
     defaultingBoxes.delete(boxId);
   }
   if (gen !== workerReadGen) return;
-  if (failure !== null) {
-    // Nothing changed on the server: every pane goes back to exactly what it held.
-    for (const [iid, session] of before) setOverride(iid, session);
-    showToast(failure, 'error');
+  if (now !== next) {
+    if (now === old) for (const iid of pinned) if (paneSessions.get(iid) === old) paneSessions.delete(iid);
+    showToast(failure ?? 'could not change the default session', 'error');
   } else {
+    // Every instance as it stands now, a pane docked while the request was out
+    // included: each keeps the session it shows under the new default.
+    for (const iid of instancesOfBox(boxId)) {
+      const keep = overrideAfterDefaultChange(old, next, paneSessions.get(iid));
+      if (keep === undefined) paneSessions.delete(iid);
+      else paneSessions.set(iid, keep);
+    }
     showToast(`${next} is now the default session`);
   }
   closeTabsForBox(boxId, { keepPane: true });

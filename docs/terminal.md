@@ -89,13 +89,18 @@ dropdown.
 the box opens to by default, hollow on the others. Click a hollow star and that session becomes
 the default, the same change as saving it in the box's Edit dialog. Nothing you are looking at
 moves: every pane of the box stays on the session it shows, including a pane that was on the old
-default, and a reload keeps it there. What changes is where the box opens the next time you dock
-it. Three things to know:
+default, and a reload keeps it there. What changes is where the box opens from then on, wherever
+it is not already open. Four things to know:
+
+- A pane that was open here keeps its session, even after you close it and open the box again:
+  it is the same pane coming back. To have it follow the default again, pick the starred session
+  in its dropdown once. A reload while the box is not on the stage has the same effect.
 
 - Each pane of the box reconnects once as the default changes. The screen comes back as it was.
 - "Nothing moves" is this browser. Another browser or tab showing the box with no session picked
-  of its own follows the new default, and so does the Android app on a phone that has not picked
-  a session for the box, exactly as after an Edit dialog change.
+  of its own follows the new default (its terminal reconnects there at once; its header catches
+  up on a reload), and so does the Android app on a phone that has not picked a session for the
+  box, exactly as after an Edit dialog change.
 - A pane left on the old default is from then on a pane on *another* session than the box's own.
   Its **Reconnect** button kills that session and takes the pane to the new default, instead of
   giving the session back fresh (see [When a pane's session ends](#when-a-panes-session-ends)),

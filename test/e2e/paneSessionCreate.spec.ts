@@ -66,7 +66,8 @@ test('the create row makes a session and points this pane at it', async ({ page 
     await expect(picker.locator('.session-picker-pop')).toBeVisible();
 
     const created = page.waitForResponse((r) => SESSIONS_POST.test(r.url()) && r.request().method() === 'POST');
-    await page.keyboard.type('e2ecreate');
+    // Typed with spaces round it: the name is sent trimmed, not only judged so.
+    await page.keyboard.type('  e2ecreate  ');
     await page.keyboard.press('Enter');
     expect((await created).status()).toBe(200);
     expect((await created).request().postDataJSON()).toEqual({ name: 'e2ecreate' });

@@ -173,14 +173,21 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   control, a `<button>` on the others. `renderKey` carries `isDefault`, or a moved star would
   stay painted on the old row. `makeDefaultSession` in `main.ts` makes the change and moves no
   pane, in this order: one star per box at a time (`defaultingBoxes`); each instance of the box
-  takes `overrideAfterDefaultChange(old, new, override)` (`duplicateSession.ts`: a pane that
-  followed the default is pinned to the old one, a pane on the new default drops its override);
+  with no override is pinned to the old default and `persistStage()` saves that **before** the
+  request, so no reload, logout or repaint while it is out can find a pane without its pin (a
+  pin naming the session a pane already shows is right whatever the outcome);
   `closeTabsForBox(keepPane)`, because the server drops the box's terminals on the PATCH and a
   socket it closes is a counted failure with a `[disconnected — retrying…]` line;
   `api.updateBox(boxId, { sessionName })` and nothing else in the body; the answered box into
-  `allBoxes` before any repaint (`attachedSession` reads it); on a failure every override back
-  exactly as it was; the tabs closed once more (a repaint during the wait may have reopened
-  one), `repaintStage()` (which also persists the overrides with the layout) and `refresh()`.
+  `allBoxes` before any repaint (`attachedSession` reads it); then every instance takes
+  `overrideAfterDefaultChange(old, new, override)` (`duplicateSession.ts`: a pane on the new
+  default drops its override, every other keeps the session it shows). A failed request does
+  not prove the change was not applied (a lost answer; a reload aborts the request under the
+  page, and that abort once undid the pins on the way out), so the failure path re-reads the
+  box: default still the old one, only this call's own pins are undone, and only where they
+  still stand; the new one, it is the success path; no answer, nothing is undone. Last, the
+  tabs closed once more (a repaint during the wait may have reopened one), `repaintStage()`
+  (which persists the overrides with the layout) and `refresh()`.
   The stay is this browser's: a viewer elsewhere with no pick of its own follows the new
   default. Tests: `test/duplicateSession.test.js`, `test/paneHeader.test.js`,
   `test/sessionPicker.test.js`, `test/e2e/paneSessionStar.spec.ts`.
