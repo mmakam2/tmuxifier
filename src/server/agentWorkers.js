@@ -373,6 +373,15 @@ export function parseWorkerCloseResult(stdout) {
 // used only if it passes isWorkerSession, and only as a lookup key, never in a script; an answer
 // that is not an array, or a throw, is no names and never fails a start.
 //
+// A name handed out (`onStarted(boxId, session)`, injected; agentMailHub.js `workerStarted`). The
+// script answers `started` only after its own exact `has-session` found no session of that name,
+// so whoever held the name before is gone at that moment, and the session now under it is
+// another worker. `startNow` says so once per start, synchronously, right after `started` and
+// before `start` answers: the mail hub then stops counting the new session as a side of the
+// threads that named the earlier holder, before a thread for the new one can exist. Not called
+// for `exists` (that session is whoever it was) nor for any start that failed. Its return value
+// is ignored and a throw is logged: it never fails or delays a start.
+//
 //   close(box, session) -> { ok: true } | { ok: false, code }
 //
 // code: `bad-session` (the name fails isWorkerSession; nothing runs), `setup-running` (the box's
@@ -431,7 +440,7 @@ export const CLOSE_TIMEOUT_MS = 12000;
 const LISTING_READS = 2;
 
 export function createAgentWorkers({
-  execCommand, workerStore, setupRunning, sessionsOf, panesOf = null, listingSeq = null, mailNames = () => [],
+  execCommand, workerStore, setupRunning, sessionsOf, panesOf = null, listingSeq = null, mailNames = () => [], onStarted = null,
   now = () => Date.now(),
 }) {
   const chains = new Map(); // box id -> tail of that box's chain
@@ -483,6 +492,16 @@ export function createAgentWorkers({
     started.get(boxId).set(session, { at: now(), seq: clockOf(boxId) });
   }
 
+  // Tells `onStarted` that `session` was just started on the box (see the header). Never throws.
+  function report(boxId, session) {
+    if (typeof onStarted !== 'function') return;
+    try {
+      onStarted(boxId, session);
+    } catch (e) {
+      console.error(`[tmuxifier] agent workers: reporting the start of ${session} on box ${JSON.stringify(boxId)} failed: ${e?.message ?? e}`);
+    }
+  }
+
   async function runScript(box, session, project, origin) {
     const remote = buildWorkerStartRemote({ session, dir: project.dir, agent: 'claude', trust: project.trust, origin });
     const res = await execCommand(box, remote, { timeoutMs: START_TIMEOUT_MS });
@@ -517,6 +536,7 @@ export function createAgentWorkers({
       const { code, stdout } = await runScript(box, session, proj, origin);
       if (code === 'started') {
         remember(box.id, session);
+        report(box.id, session);
         return { ok: true, session, project: proj.name, trust: parseWorkerTrust(stdout) };
       }
       if (code !== 'exists') return fail(code === null ? 'start-failed' : code);

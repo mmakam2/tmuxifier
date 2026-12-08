@@ -1,4 +1,4 @@
-import { test, expect, beforeEach, afterEach } from 'vitest';
+import { test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -556,4 +556,68 @@ test('a mail-held name does not count toward max', async () => {
   const workers = starter({ mailNames: () => ['worker-api-1', 'worker-api-2', 'worker-web-1'] });
   expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-3' });
   expect(await workers.start(BOX)).toEqual({ ok: false, code: 'worker-cap' });
+});
+
+// `onStarted` (issue #44): the starter reports each name it hands out, so whoever keeps mail by
+// session name can stop reading the earlier holder's threads as the new one's.
+test('onStarted is called once with the box and the session of a start', async () => {
+  await saveDefault();
+  const seen = [];
+  const workers = starter({ onStarted: (...a) => { seen.push(a); return hasSession(a[1]); } });
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-1' });
+  // Called after the script answered: the session existed by then.
+  expect(seen).toEqual([['b1', 'worker-api-1']]);
+  expect(await workers.start(BOX, { project: 'web' })).toMatchObject({ ok: true, session: 'worker-web-1' });
+  expect(seen).toEqual([['b1', 'worker-api-1'], ['b1', 'worker-web-1']]);
+});
+
+test('onStarted is called before start resolves', async () => {
+  await saveDefault();
+  const order = [];
+  const workers = starter({ onStarted: () => { order.push('reported'); } });
+  await workers.start(BOX).then(() => order.push('resolved'));
+  expect(order).toEqual(['reported', 'resolved']);
+});
+
+test('an existing name is not reported: only the name the retry started is', async () => {
+  await saveDefault();
+  bench.tmux('new-session', '-d', '-s', 'worker-api-1', '-c', path.join(bench.home, 'api'), 'sleep 600');
+  const seen = [];
+  const workers = starter({ onStarted: (...a) => { seen.push(a); } });
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-2' });
+  expect(calls).toHaveLength(2);
+  expect(seen).toEqual([['b1', 'worker-api-2']]);
+});
+
+test('a start that does not start reports nothing', async () => {
+  const seen = [];
+  const report = { onStarted: (...a) => { seen.push(a); } };
+  await store.set(BOX.id, { projects: [{ name: 'api', dir: path.join(bench.home, 'gone') }] });
+  expect(await starter(report).start(BOX)).toEqual({ ok: false, code: 'no-dir' });
+  await saveDefault({ max: 1 });
+  expect(await starter({ ...report, sessionsOf: () => [{ name: 'worker-web-1', paneCmd: 'claude' }] }).start(BOX)).toEqual({ ok: false, code: 'worker-cap' });
+  expect(await starter({ ...report, execCommand: async () => ({ code: 1, stdout: '', stderr: '' }) }).start(BOX)).toEqual({ ok: false, code: 'start-failed' });
+  expect(await starter({ ...report, setupRunning: () => true }).start(BOX)).toEqual({ ok: false, code: 'setup-running' });
+  expect(seen).toEqual([]);
+});
+
+test('an onStarted that throws does not fail the start, and is logged once', async () => {
+  await saveDefault();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const workers = starter({ onStarted: () => { throw new Error('the hub fell over'); } });
+    expect(await workers.start(BOX)).toEqual({ ok: true, session: 'worker-api-1', project: 'api', trust: null });
+    expect(hasSession('worker-api-1')).toBe(true);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(String(logged.mock.calls[0][0])).toMatch(/worker-api-1.*the hub fell over/);
+    // The start is still remembered: the next one takes the next name.
+    expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-2' });
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test('an onStarted that is not a function is ignored', async () => {
+  await saveDefault();
+  expect(await starter({ onStarted: 'nope' }).start(BOX)).toMatchObject({ ok: true, session: 'worker-api-1' });
 });
