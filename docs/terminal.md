@@ -40,8 +40,9 @@ not the box's own configured session (see
 more than one pane docked). Picking a window of a different session does both: that window is
 selected first, then this pane reattaches to it. A finished turn in the window that session had in
 front before the pick is not marked seen on the way; the agents in the window you picked are,
-once the terminal shows it. To change what a box opens to by default, use the session field in
-its Edit dialog instead — that's the one place a session choice is still global. Agents are
+once the terminal shows it. To change what a box opens to by default, star a session in this
+dropdown (see [The default session](#the-default-session) below) or use the session field in the
+box's Edit dialog — those are the two places a session choice is global. Agents are
 tracked in every session of the box, whichever one a pane shows. The header's agent chip is the
 most urgent state among the agents you can see in that terminal: the panes of the window in
 front, or only the zoomed one when a pane is zoomed. Agents in the session's other windows are
@@ -82,6 +83,26 @@ the row back; a click outside the list closes it and discards the name. A name t
 session on the box creates nothing and simply takes the pane there. A box that is still being set
 up refuses, and says so. The row is not offered in phone mode or on the Host Shell, which have no
 dropdown.
+
+<a id="the-default-session"></a>
+**The default session.** Every session row in the dropdown carries a star: filled on the session
+the box opens to by default, hollow on the others. Click a hollow star and that session becomes
+the default, the same change as saving it in the box's Edit dialog. Nothing you are looking at
+moves: every pane of the box stays on the session it shows, including a pane that was on the old
+default, and a reload keeps it there. What changes is where the box opens the next time you dock
+it. Three things to know:
+
+- Each pane of the box reconnects once as the default changes. The screen comes back as it was.
+- "Nothing moves" is this browser. Another browser or tab showing the box with no session picked
+  of its own follows the new default, and so does the Android app on a phone that has not picked
+  a session for the box, exactly as after an Edit dialog change.
+- A pane left on the old default is from then on a pane on *another* session than the box's own.
+  Its **Reconnect** button kills that session and takes the pane to the new default, instead of
+  giving the session back fresh (see [When a pane's session ends](#when-a-panes-session-ends)),
+  and new duplicate panes are named from the new default (`<new default>-2`).
+
+Window rows and the rows below the sessions carry no star, and neither does a session whose name
+is outside Tmuxifier's safe charset. Starring the old default again puts everything back.
 
 **Starting Claude.** When a box has worker projects, its pane picker ends with one **Start
 Claude in `<project>`** row per project: it starts a Claude Code in a new tmux session on the box
@@ -161,7 +182,8 @@ The picker always lists the box's own session, whether or not it is running at t
 pane that is on another session has a row that leads back. Picking it attaches, and starts the
 session if the box has none by that name.
 
-Which session is the box's own changes only when you save it in Edit Box. Nothing does it for
+Which session is the box's own changes only when you save it in Edit Box or star it in a pane's
+session dropdown. Nothing does it for
 you: not agent messaging, not a worker starting, and not the [Android app](android-app.md),
 whose session switch (the one it makes when you open a worker's agent from a notification
 included) is that phone's own and leaves the box and the browser alone.

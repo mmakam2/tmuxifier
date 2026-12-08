@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { chooseDuplicateSession, isDuplicateSessionName, sessionAfterReconnect } from '../src/web/duplicateSession.ts';
+import { chooseDuplicateSession, isDuplicateSessionName, sessionAfterReconnect, overrideAfterDefaultChange } from '../src/web/duplicateSession.ts';
 
 test('adopts the first live session no pane shows, in snapshot order', () => {
   expect(chooseDuplicateSession('web', ['web', 'dev', 'ops'], ['web'])).toBe('dev');
@@ -64,4 +64,17 @@ test('sessionAfterReconnect: a duplicate pane beside one on the box\'s own sessi
   // Two panes on one session would only mirror each other.
   expect(sessionAfterReconnect('web', 'web-2', ['web'])).toBe('web-2');
   expect(sessionAfterReconnect('web', 'web-3', ['web-2', 'web'])).toBe('web-3');
+});
+
+// --- the default star: a change of default moves no pane -------------------
+test('a default change leaves every pane on the session it showed', () => {
+  // No pick of its own: it showed the old default, so it is pinned there.
+  expect(overrideAfterDefaultChange('web', 'api', undefined)).toBe('web');
+  // It showed the new default: no pin is needed any more.
+  expect(overrideAfterDefaultChange('web', 'api', 'api')).toBeUndefined();
+  // It showed a third session: untouched.
+  expect(overrideAfterDefaultChange('web', 'api', 'scratch')).toBe('scratch');
+  // No change of default: nothing moves.
+  expect(overrideAfterDefaultChange('web', 'web', undefined)).toBeUndefined();
+  expect(overrideAfterDefaultChange('web', 'web', 'api')).toBe('api');
 });

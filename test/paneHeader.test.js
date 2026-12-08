@@ -401,3 +401,22 @@ test('no picker, no create row: phone mode, the Host Shell, a non-terminal pane'
 test('sessionTargets itself never emits a create row (Edit Box reads it directly)', () => {
   expect(sessionTargets(liveSessions('web', 'api'), 'web').some((t) => t.kind === 'create')).toBe(false);
 });
+
+// --- the default star --------------------------------------------------------
+test('only the configured session row is marked default, and only when configured is given', () => {
+  const rows = sessionTargets(liveSessions('api', 'web'), 'api', undefined, 'web');
+  expect(rows.filter((t) => t.isDefault).map((t) => t.value)).toEqual(['s:web']);
+  // The Edit Box modal passes no configured session: no row carries the key at all.
+  expect(sessionTargets(liveSessions('api', 'web'), 'web').some((t) => 'isDefault' in t)).toBe(false);
+});
+
+test('a default that is not live is still offered, and marked', () => {
+  const rows = sessionTargets(liveSessions('api'), 'api', undefined, 'web');
+  expect(rows.find((t) => t.value === 's:web')?.isDefault).toBe(true);
+  expect(rows.filter((t) => t.isDefault)).toHaveLength(1);
+});
+
+test('the pane header model marks the box\'s own session, whatever session the pane is on', () => {
+  const m = paneHeaderModel(box({ status: liveSessions('api', 'web'), sessionName: 'api', configuredSession: 'web' }));
+  expect(m.targets.options.filter((t) => t.isDefault).map((t) => t.value)).toEqual(['s:web']);
+});

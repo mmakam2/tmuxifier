@@ -31,7 +31,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `POST /api/boxes/:id/kill` `{ session, windowId? }` kills a session or one window; killing the
   pane's own session is allowed (the pane reconnects: to a fresh session of that name when the
   terminal owns it, else to the box's own, see **Term close**). A box's default session
-  changes only through a browser session's `PATCH /api/boxes/:id` (Edit Box), which closes the
+  changes only through a browser session's `PATCH /api/boxes/:id` (Edit Box, or the pane picker's
+  star, which sends `{ sessionName }` alone), which closes the
   box's terminal PTY group; a device's `PATCH` is that device's view (**App/MCP reads**). Window/kill await a
   best-effort `statusPoller.probeOne` so the next `/api/status` is fresh, then a best-effort
   `refreshAgents`, so the health series follows (the select's `visible`/`focused` flags, a killed

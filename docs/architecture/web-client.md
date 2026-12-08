@@ -166,6 +166,24 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `switchPaneSession`: the terminal never creates a session it does not own, so a switch first
   would close the pane with `4005`. Tests: `test/paneHeader.test.js`,
   `test/sessionPicker.test.js`, `test/e2e/paneSessionCreate.spec.ts`.
+  The pane picker's **default star**: `sessionTargets` marks the configured session's row
+  `isDefault` (only when given `configured`, so never in the Edit Box modal), and the picker,
+  only when given `onMakeDefault`, leads every row `canStarTarget` allows (a session row that is
+  not `disabled`) with a star: a `<span>` on the default, which is a statement and not a
+  control, a `<button>` on the others. `renderKey` carries `isDefault`, or a moved star would
+  stay painted on the old row. `makeDefaultSession` in `main.ts` makes the change and moves no
+  pane, in this order: one star per box at a time (`defaultingBoxes`); each instance of the box
+  takes `overrideAfterDefaultChange(old, new, override)` (`duplicateSession.ts`: a pane that
+  followed the default is pinned to the old one, a pane on the new default drops its override);
+  `closeTabsForBox(keepPane)`, because the server drops the box's terminals on the PATCH and a
+  socket it closes is a counted failure with a `[disconnected — retrying…]` line;
+  `api.updateBox(boxId, { sessionName })` and nothing else in the body; the answered box into
+  `allBoxes` before any repaint (`attachedSession` reads it); on a failure every override back
+  exactly as it was; the tabs closed once more (a repaint during the wait may have reopened
+  one), `repaintStage()` (which also persists the overrides with the layout) and `refresh()`.
+  The stay is this browser's: a viewer elsewhere with no pick of its own follows the new
+  default. Tests: `test/duplicateSession.test.js`, `test/paneHeader.test.js`,
+  `test/sessionPicker.test.js`, `test/e2e/paneSessionStar.spec.ts`.
 - **Dashboard** — `dashboard.ts` (standby dashboard when no pane is docked; polls only while
   mounted; AGENTS board `dash-board`, columns in precedence order, one card per agent pane named by
   its row name, a click jumps to that pane (`onOpenAgent`); fleet cards are a spec sheet with one

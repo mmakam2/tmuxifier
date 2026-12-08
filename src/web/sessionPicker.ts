@@ -44,6 +44,13 @@ export function canKillTarget(t: SessionTarget): boolean {
   return t.kind !== 'start' && t.kind !== 'create';
 }
 
+// Which rows carry the default star: a session the box could be told to open
+// to. Not a window, not an action row, and not a session whose name the PATCH
+// would rewrite (the same lock that disables its pick).
+export function canStarTarget(t: SessionTarget): boolean {
+  return t.kind === 'session' && !t.disabled;
+}
+
 // Why a typed session name is refused, or null when it may be sent. Judged
 // trimmed, and the caller sends the trimmed name. An empty name is refused
 // here rather than read as the store's default 'web': the create row makes the
@@ -60,12 +67,13 @@ export const OPEN_REFRESH_WAIT_MS = 700;
 
 // What the rows' output depends on: the options (each row's chip fields
 // included, so a window row's chip repaints when its agents' worst state or
-// cause changes), which row is current, and which (if any) is armed.
+// cause changes, and which session is the default, so the star moves), which
+// row is current, and which (if any) is armed.
 export function renderKey(list: SessionTargetList | null, armed: string | null): string {
   return JSON.stringify([
     list?.value ?? null,
     armed ?? null,
-    (list?.options ?? []).map((t) => [t.value, t.label, t.disabled ?? false, t.title ?? '', t.agent ?? null, t.agentCause ?? null]),
+    (list?.options ?? []).map((t) => [t.value, t.label, t.disabled ?? false, t.title ?? '', t.agent ?? null, t.agentCause ?? null, t.isDefault ?? false]),
   ]);
 }
 
@@ -84,6 +92,11 @@ export interface SessionPickerDeps {
   // surface reports it; the field then goes back to the operator with what
   // they typed. Without this dependency a `create` row is not rendered at all.
   onCreate?: (name: string) => Promise<void>;
+  // A hollow star was clicked: make that session the box's default. Stars are
+  // drawn only when this is given, on the rows canStarTarget allows: filled on
+  // the row marked `isDefault`, which is a statement and not a control. The
+  // Edit Box modal passes none: there the pick itself is the default.
+  onMakeDefault?: (t: SessionTarget) => void;
   className?: string;
 }
 
@@ -117,7 +130,9 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
   pop.className = 'session-picker-pop';
   pop.hidden = true;
   const list = document.createElement('ul');
-  list.className = 'session-picker-list';
+  // `has-stars` reserves the star column on every row, so the labels of rows
+  // that carry no star (windows, the action rows) line up with those that do.
+  list.className = deps.onMakeDefault ? 'session-picker-list has-stars' : 'session-picker-list';
   pop.append(list);
 
   el.append(trigger, pop);
@@ -265,13 +280,14 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
   // render in clickKill; a poll-driven render() via update() got no such
   // treatment, so ArrowUp/Down/Home/End and Escape died on every status-poll
   // tick while the popup was open, not just after arming a kill.
-  function focusedRowButton(): { key: string; cls: '.session-picker-pick' | '.session-picker-kill' } | null {
+  function focusedRowButton(): { key: string; cls: '.session-picker-pick' | '.session-picker-kill' | '.session-picker-star' } | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || !list.contains(active)) return null;
     const row = active.closest<HTMLElement>('.session-picker-row');
     const key = row?.dataset.key;
     if (!key) return null;
-    const cls = active.classList.contains('session-picker-kill') ? '.session-picker-kill' : '.session-picker-pick';
+    const cls = active.classList.contains('session-picker-kill') ? '.session-picker-kill'
+      : active.classList.contains('session-picker-star') ? '.session-picker-star' : '.session-picker-pick';
     return { key, cls };
   }
 
@@ -340,9 +356,36 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
       if (t.disabled) { pick.disabled = true; if (t.title) pick.title = t.title; }
       pick.addEventListener('click', () => { closePop(); deps.onSelect(t); });
 
+      // The default star leads the row. The session name comes from the box:
+      // it reaches the DOM as an attribute value and as text, never as markup.
+      const lead: HTMLElement[] = [];
+      if (deps.onMakeDefault && canStarTarget(t)) {
+        if (t.isDefault) {
+          const on = document.createElement('span');
+          on.className = 'session-picker-star on';
+          on.setAttribute('role', 'img');
+          on.setAttribute('aria-label', `${t.session} is the default session`);
+          on.title = `${t.session} is the default session`;
+          on.textContent = '★';
+          lead.push(on);
+        } else {
+          const star = document.createElement('button');
+          star.type = 'button';
+          star.className = 'session-picker-star';
+          star.tabIndex = -1;
+          star.setAttribute('aria-label', `make ${t.session} the default session`);
+          star.title = `make ${t.session} the default session`;
+          star.textContent = '☆';
+          // Closes the popup: the change reconnects every pane of the box,
+          // which rebuilds this header and the picker with it.
+          star.addEventListener('click', (e) => { e.stopPropagation(); closePop(); deps.onMakeDefault!(t); });
+          lead.push(star);
+        }
+      }
+
       // A row the caller exempts renders with no × at all, rather than a
       // disabled one: there is nothing on the box for it to name.
-      if (deps.canKill && !deps.canKill(t)) { li.append(pick); return li; }
+      if (deps.canKill && !deps.canKill(t)) { li.append(...lead, pick); return li; }
 
       const kill = document.createElement('button');
       kill.type = 'button';
@@ -361,7 +404,7 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
       kill.setAttribute('aria-label', killLegend(t, isSoleWindow(opts, t)));
       kill.addEventListener('click', (e) => { e.stopPropagation(); clickKill(t); });
 
-      li.append(pick, kill);
+      li.append(...lead, pick, kill);
       return li;
     }));
     // Restore focus to the equivalent button in the freshly-built row, if any

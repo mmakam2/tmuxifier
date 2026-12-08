@@ -47,7 +47,7 @@ import { createSetupOptionsForm, setupStartPayload, type SetupOptionsValues } fr
 import { BOX_MODAL_TAB_LABELS, boxModalTabs, setupSelectionCount, tabMark, type BoxModalTab } from './boxModalView';
 import { pk, getPasskey, serializeAssertion, hasWebAuthn, evaluateOrigin } from './passkeys';
 import { type PaneNode, type Edge, type DropSpec, panesOf, phonePaneOf, movePane, undockPane, replacePane, setRatio, toggleOrientation, serialize, restore, instanceId, boxOfInstance, ordinalOfInstance, nextOrdinal } from './stageLayout';
-import { chooseDuplicateSession, sessionAfterReconnect } from './duplicateSession';
+import { chooseDuplicateSession, sessionAfterReconnect, overrideAfterDefaultChange } from './duplicateSession';
 import { renderStagePanes, applyRatios, focusMove, dropTargets, type PaneHooks, type PaneRect } from './stagePanes';
 import { paneHeaderModel, buildPaneHeader, isSwitchableSession, sessionTargets, SESSION_NAME_RE, WINDOW_INDENT, type PaneConn, type PaneHeaderModel, type SessionTarget } from './paneHeader';
 import { buildSessionPicker } from './sessionPicker';
@@ -1452,6 +1452,68 @@ function switchPaneSession(iid: string, name: string) {
   fastStatusPoll(boxOfInstance(iid));
 }
 
+// Boxes with a default change in flight: a second star on the same box is
+// ignored until the first has settled, so two PATCHes never race.
+const defaultingBoxes = new Set<string>();
+
+// A star in the pane picker was clicked: make `t.session` the box's default
+// session and move nothing. The write is the one Edit Box's Save makes, PATCH
+// /api/boxes/:id from this browser session, carrying only the session name.
+//
+// Every pane of the box in this browser keeps the session it shows: a pane
+// that followed the default is pinned to the old one, and a pane already on
+// the new default drops its override (overrideAfterDefaultChange). The
+// overrides are part of the saved layout, so a reload keeps them.
+//
+// The server drops every terminal of the box when the default changes, and a
+// socket it closes is counted by the pane as a failure ("[disconnected —
+// retrying…]"). So this browser closes those terminals itself first, and
+// again once the PATCH has answered (a repaint in between may have reopened
+// one), and only then repaints: each pane reconnects once, by its own doing.
+//
+// Another browser, tab or device with no pick of its own follows the new
+// default, as after an Edit Box change. That is the limit of "nothing moves".
+async function makeDefaultSession(id: string, t: SessionTarget): Promise<void> {
+  const boxId = boxOfInstance(id);
+  const box = boxFor(id);
+  if (!box || t.kind !== 'session' || !isSwitchableSession(t.session)) return;
+  const old = box.sessionName || 'web';
+  const next = t.session;
+  if (next === old || defaultingBoxes.has(boxId)) return;
+  defaultingBoxes.add(boxId);
+  // Logout tears the workspace down and clears every override; an answer that
+  // lands after it has nothing left to restore or repaint.
+  const gen = workerReadGen;
+  const setOverride = (iid: string, session: string | undefined) => {
+    if (session === undefined) paneSessions.delete(iid);
+    else paneSessions.set(iid, session);
+  };
+  const before = instancesOfBox(boxId).map((iid) => [iid, paneSessions.get(iid)] as const);
+  for (const [iid, session] of before) setOverride(iid, overrideAfterDefaultChange(old, next, session));
+  closeTabsForBox(boxId, { keepPane: true });
+  let failure: string | null = null;
+  try {
+    const updated = await api.updateBox(boxId, { sessionName: next });
+    // Before any repaint: attachedSession reads the default off this list.
+    if (gen === workerReadGen) allBoxes = allBoxes.map((b) => (b.id === boxId ? updated : b));
+  } catch (e: any) {
+    failure = e?.message || 'could not change the default session';
+  } finally {
+    defaultingBoxes.delete(boxId);
+  }
+  if (gen !== workerReadGen) return;
+  if (failure !== null) {
+    // Nothing changed on the server: every pane goes back to exactly what it held.
+    for (const [iid, session] of before) setOverride(iid, session);
+    showToast(failure, 'error');
+  } else {
+    showToast(`${next} is now the default session`);
+  }
+  closeTabsForBox(boxId, { keepPane: true });
+  repaintStage();
+  void refresh();
+}
+
 // The server answered that this pane's session is not on the box and is not
 // the terminal's to create (TERM_NO_SESSION_CODE): a worker whose agent exited,
 // a session killed here or on the box, an override restored from a saved layout
@@ -1599,6 +1661,7 @@ function paneHooks(): PaneHooks {
           },
           onKillTarget: (t: SessionTarget) => killTarget(id, t),
           onCreateSession: (name: string) => createPaneSession(id, name),
+          onMakeDefault: (t: SessionTarget) => void makeDefaultSession(id, t),
         } : {}),
         ...(split ? { onUndock: () => undockBox(id), undockLabel: `Undock ${model.title}` } : {}),
       });

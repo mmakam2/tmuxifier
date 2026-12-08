@@ -145,7 +145,8 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   them (`seq`/`applied`/`readBox`/`settle` in `statusPoller.js`): a read is applied only if it
   started after the previously applied one. Breaking that shows up as a duplicate "needs you" push.
 - **Only a browser session changes a box's default session.** `box.sessionName` is written by
-  one route, `PATCH /api/boxes/:id`, and only for a browser session (Edit Box). A device token's
+  one route, `PATCH /api/boxes/:id`, and only for a browser session (Edit Box, or the pane
+  picker's star). A device token's
   `PATCH { sessionName }` (the phone app's session switch, which it also makes by itself when an
   agent in another session is opened from a row or a notification) sets that device's own view
   of the box (`deviceStore.setView`) and writes nothing to the box: a tap on a worker's

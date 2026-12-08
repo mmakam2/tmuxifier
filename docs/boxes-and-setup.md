@@ -19,7 +19,8 @@ its setup job again, ticked or not, which the Setup tab says in its first line.
 
 Each terminal runs `ssh -tt <box> "tmux -u new-session -A -s <session>"` (`-u` forces UTF-8
 output so glyphs survive a C/POSIX locale). `<session>` is the box's tmux session
-name — set per box in the Add/Edit dialog's **tmux session** dropdown, defaulting to `web`.
+name — set per box in the Add/Edit dialog's **tmux session** dropdown, or with the star in a
+pane's [session dropdown](terminal.md#the-default-session), defaulting to `web`.
 (A pane you point at a session the terminal did not create, a worker's or one of your own,
 attaches to it and never creates it: see
 [When a pane's session ends](terminal.md#when-a-panes-session-ends).)

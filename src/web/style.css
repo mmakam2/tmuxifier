@@ -1437,6 +1437,19 @@ button.empty-kbd:hover { color: var(--text); }
    above, drawn over whichever action row comes first. */
 .session-picker-row:not(.start):not(.create) + .session-picker-row.start,
 .session-picker-row:not(.start):not(.create) + .session-picker-row.create { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+/* The default star (pane header's picker only): a fixed leading column, so the
+   session names line up whether their star is filled or hollow. Rows that
+   carry none (windows, the action rows) are indented by the same width. */
+.session-picker-star {
+  flex: 0 0 18px; width: 18px; padding: 4px 0; text-align: center;
+  font-family: var(--face); font-size: 12px; line-height: 1;
+  background: none; border: 0; border-radius: 4px; color: var(--dim);
+}
+button.session-picker-star { cursor: pointer; }
+button.session-picker-star:hover, button.session-picker-star:focus-visible { color: var(--accent); background: var(--panel-2); }
+.session-picker-star.on { color: var(--accent); cursor: default; }
+.session-picker-list.has-stars .session-picker-row > .session-picker-pick:first-child { padding-left: 28px; }
+.session-picker-list.has-stars .session-picker-create { padding-left: 24px; }
 /* The create row's name field, in place of the row's own button. */
 .session-picker-create { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 2px; }
 .session-picker-create-input {
@@ -1446,7 +1459,12 @@ button.empty-kbd:hover { color: var(--text); }
 }
 .session-picker-create-input:focus-visible { outline: none; border-color: var(--accent); }
 .session-picker-create-input[readonly] { color: var(--dim); }
-.session-picker-create-hint { font-size: 11px; color: var(--dim); padding: 0 2px; }
+/* The pane header sets its text in caps with tracking; a sentence the operator
+   has to read is set as a sentence, as the trigger's own label is. */
+.session-picker-create-hint {
+  font-size: 11px; color: var(--dim); padding: 0 2px;
+  text-transform: none; letter-spacing: normal; text-align: left; white-space: normal;
+}
 .session-picker-create-hint:empty { display: none; }
 .session-picker-create-hint.err { color: var(--crit); }
 .session-picker-kill {

@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { isSoleWindow, killLegend, rowKey, canKillTarget, renderKey, sessionNameProblem } from '../src/web/sessionPicker.ts';
+import { isSoleWindow, killLegend, rowKey, canKillTarget, renderKey, sessionNameProblem, canStarTarget } from '../src/web/sessionPicker.ts';
 import { startTargetsOf } from '../src/web/agentWorkersView.ts';
 import { WINDOW_INDENT, createTarget } from '../src/web/paneHeader.ts';
 
@@ -107,4 +107,22 @@ test('a session name is judged trimmed; empty and out-of-rule names are refused'
   expect(sessionNameProblem('   ')).toBe(refusal);
   expect(sessionNameProblem('my session')).toBe(refusal);
   expect(sessionNameProblem('a'.repeat(65))).toBe(refusal);
+});
+
+// --- the default star --------------------------------------------------------
+test('stars go on switchable session rows only', () => {
+  expect(canStarTarget(s('web'))).toBe(true);
+  expect(canStarTarget({ ...s('my session'), disabled: true })).toBe(false);
+  expect(canStarTarget(w('web', '@1', '1: zsh'))).toBe(false);
+  expect(canStarTarget(createTarget())).toBe(false);
+  expect(canStarTarget(startTargetsOf([{ name: 'api' }])[0])).toBe(false);
+});
+
+test('the render key changes when the default moves', () => {
+  // The popup skips its rebuild on an unchanged key, so a star that moved
+  // would otherwise stay painted on the old row.
+  const a = { value: 's:web', options: [{ ...s('web'), isDefault: true }, s('api')] };
+  const b = { value: 's:web', options: [s('web'), { ...s('api'), isDefault: true }] };
+  expect(renderKey(a, null)).not.toBe(renderKey(b, null));
+  expect(renderKey(a, null)).toBe(renderKey({ value: 's:web', options: [{ ...s('web'), isDefault: true }, s('api')] }, null));
 });

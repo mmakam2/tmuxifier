@@ -130,6 +130,10 @@ export interface SessionTarget {
   agentCause?: AgentCause;
   // Start rows only: the project whose worker the row starts.
   project?: string;
+  // Session rows only, and only where the caller named the box's own session
+  // (`configured`, the pane header): true on that session's row, the key absent
+  // on every other. The picker draws the default star from it.
+  isDefault?: boolean;
 }
 export interface SessionTargetList { options: SessionTarget[]; value: string }
 
@@ -189,7 +193,8 @@ export function sessionTargets(status: Status | undefined, sessionName: string |
     // inherit that, EXCEPT the current session's, which need no PATCH at all.
     const locked = s.name !== current && !isSwitchableSession(s.name);
     const lock = locked ? { disabled: true, title: UNSWITCHABLE } : {};
-    out.push({ kind: 'session', value: `s:${s.name}`, label: s.name, session: s.name, ...lock, ...chipFields(worstOf(sessionAgents(agents, s.name))) });
+    const isDefault = configured !== undefined && s.name === configured ? { isDefault: true } : {};
+    out.push({ kind: 'session', value: `s:${s.name}`, label: s.name, session: s.name, ...lock, ...isDefault, ...chipFields(worstOf(sessionAgents(agents, s.name))) });
     for (const w of s.windowList ?? []) {
       out.push({
         kind: 'window',
@@ -243,6 +248,9 @@ export interface PaneHeaderActions {
   // name: make the session on the box and point the pane at it. Rejects on
   // failure, having reported it. Without it the row is not rendered.
   onCreateSession?: (name: string) => Promise<void>;
+  // A session row's hollow star was clicked: make it the box's default session.
+  // Without it the picker draws no stars.
+  onMakeDefault?: (t: SessionTarget) => void;
 }
 
 // update() rewrites text/classes only — the voice button lives inside
@@ -287,6 +295,7 @@ export function buildPaneHeader(model: PaneHeaderModel, actions: PaneHeaderActio
       onKill: async (t) => { await actions.onKillTarget?.(t); },
       onWillOpen: (opts) => actions.onWillOpenTarget?.(opts) ?? Promise.resolve(),
       ...(actions.onCreateSession ? { onCreate: actions.onCreateSession } : {}),
+      ...(actions.onMakeDefault ? { onMakeDefault: actions.onMakeDefault } : {}),
       // A start row names nothing on the box, so it gets no ×.
       canKill: canKillTarget,
     });

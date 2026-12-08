@@ -33,6 +33,17 @@ export function isDuplicateSessionName(configured: string, name: string): boolea
   return name === configured.slice(0, 64 - m[0].length) + m[0];
 }
 
+// The override a pane holds once the box's default session has changed from
+// `oldDefault` to `newDefault` (the pane picker's star), given the one it held
+// before. A change of default moves no pane: each keeps the session it showed,
+// which is its override or, with none, the old default. So a pane that followed
+// the default is pinned to the old one, and a pane already on the new default
+// needs no override any more. `undefined` is "no override".
+export function overrideAfterDefaultChange(oldDefault: string, newDefault: string, override: string | undefined): string | undefined {
+  const shown = override ?? oldDefault;
+  return shown === newDefault ? undefined : shown;
+}
+
 // Where a pane goes after its Reconnect killed `current`, the session it was
 // showing: the box's own session. `others` is what the box's other panes show.
 // One case keeps its name and gets that session back fresh: a duplicate pane's
