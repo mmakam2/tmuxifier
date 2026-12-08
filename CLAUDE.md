@@ -203,8 +203,9 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   `worker ended` close only what the worker's side had already sent and Tmuxifier's own note stay
   deliverable, to the thread's starter only. When the starter hands a name out again, the session
   now under it is no side of the threads that named its earlier holder: that side is marked gone
-  on the thread itself (`sideGone`), and only `sideOf` says who is a side, so never compare a
-  thread's side with a caller by name anywhere else. A closed thread refuses every `tmx fetch` except,
+  on the thread itself (`sideGone`), always after the thread is closed, and `sideOf` never answers
+  with it. Whatever a closed thread can still give asks `sideOf`, never a name compared by hand.
+  A closed thread refuses every `tmx fetch` except,
   after a worker close, the starter's fetch of the files of the other side's messages that were
   not dropped, under the permission as it stands.
 - **A file moves only when an agent asks, and `tmx` reads and writes only where it may.** Nothing

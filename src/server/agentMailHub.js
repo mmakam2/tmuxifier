@@ -205,17 +205,19 @@ import {
 // from the store once, when the hub is created (the store must be loaded by then), an id is added
 // on every message and note the hub queues (the hub is the only writer of both), and an id is
 // removed only after reading that thread from the store and finding nothing deliverable for that
-// session (the thread gone, or closed with nothing kept for that session as its starter). So the hot
+// session (the thread gone, or closed with nothing kept for that session as its starter), or when
+// the session's name is handed to another worker (`workerStarted`). So the hot
 // paths (boxChanged after every sweep, a waiter connecting) copy only the threads that have mail for
 // that one session, and only when someone
 // can take it; read/inbox delivering behind the index's back just leaves an entry to drop later.
 //
 // `naming` is the hub's index of which threads name a session: per box and session, the ids of
-// every thread, open or closed, with that session on either side. Also a SUPERSET: built from the
+// every thread, open or closed, with that session on either side, a side marked gone left out (A
+// worker name handed out again, below). Also a SUPERSET: built from the
 // store once, when the hub is created (after the boot prune), an id is added wherever the hub
 // creates a thread (`send` is the only place: a worker start makes its thread there too), and an
 // id is dropped only when `threadsNaming` reads it and the store no longer has the thread (pruned
-// or deleted). Nothing ever scans the whole store to answer "which threads name this session".
+// or deleted), or when `workerStarted` takes the thread from a name handed out again. Nothing ever scans the whole store to answer "which threads name this session".
 //
 // The status line (worker status notes spec 7.4): what `threadStatus`, `tmx wait`'s lines, a
 // send's answer and the operator's drawer say about a message. A queued one says why (queued
@@ -438,7 +440,14 @@ import {
 // memories (otherwise pruned only by a complete listing that no longer shows the name) and its gone
 // hold. It runs before the hub's own send makes the new worker's thread (the starter calls it
 // before it answers), so that thread is never touched. Not covered: a name handed out while
-// messaging is off (no hub to tell), and a `worker-…` session made by hand (no starter).
+// messaging is off (no hub to tell); a `worker-…` session made by hand (no starter); a start whose
+// `started` answer never reached the server (the session exists, the start reads `start-failed`,
+// and a later `exists` is not a hand-out); and a start asked of another box record of the same
+// machine than the one whose socket the box's agents reach (agentMailForward.js: one forward per
+// ssh connection), since the threads name the record that holds the forward.
+// Because a side is marked only after its thread is closed, a gone side is only ever on a CLOSED
+// thread: the two places that compare a side with a session by name and not through `sideOf`
+// (`judgeThread` here, `waitingOnOther` in agentMailWatch.js) act on open threads alone.
 //
 // Files (attachments design 5.3, 5.4). A message may carry up to MAX_FILES_PER_MESSAGE files that
 // rest on the host: `files` (agentMailFiles.js) holds the bytes and what is staged, and the store's
@@ -1672,7 +1681,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // One thread of `watching` (header: Status notes).
+  // One thread of `watching` (header: Status notes). The peer is compared by name: only an open
+  // thread has a watched message, and a side marked gone is only ever on a closed one.
   function judgeThread(boxId, session, id, at, seq) {
     const thread = store.thread(id);
     const m = thread && thread.peer.boxId === boxId && thread.peer.session === session ? watchedMessage(thread, at) : null;

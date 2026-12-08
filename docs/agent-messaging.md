@@ -1438,10 +1438,13 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   OpenCode receiver that reads idle could draw an "ended its turn" note about a message it has not
   started on.
 - **A reused worker name** is kept apart from the earlier worker's threads only when Tmuxifier
-  itself starts the new worker while messaging is on. A worker started while messaging was
-  switched off, and a `worker-<project>-<n>` session you make by hand, are not seen: such a
-  session can still read an earlier worker's closed threads by their ids. A file an earlier worker
-  uploaded with `--attach` and never sent stays usable under the name for its ten minutes.
+  itself starts the new worker while messaging is on, and hears the start succeed. Not seen: a
+  worker started while messaging was switched off; a `worker-<project>-<n>` session you make by
+  hand; a start whose answer was lost on the way back (it reads as failed, yet the session
+  exists); and, where two boxes in the list are the same machine, a worker started from the box
+  that does not carry that machine's mail. Such a session can still read an earlier worker's
+  closed threads by their ids. A file an earlier worker uploaded with `--attach` and never sent
+  stays usable under the name for its ten minutes.
 - **Idle close**: only workers a message started, never while anyone is attached, and the quiet
   clock lives in memory (a restart delays a close). A worker waiting longer than the idle time for
   an answer, or for a background command, is closed; a worker whose note is never taken is never

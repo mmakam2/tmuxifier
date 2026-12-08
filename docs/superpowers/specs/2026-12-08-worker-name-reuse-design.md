@@ -100,6 +100,11 @@ is untouched: a lead still reads its closed thread and fetches its worker's file
 - A name handed out while messaging is switched off is not seen by the hub: after it is switched
   on again, that holder is a side of the earlier holder's threads, as today.
 - A `worker-<project>-<n>` session made by hand does not pass through the starter.
+- A start whose `started` answer never reaches the server (a timeout after `new-session`) reads
+  `start-failed` and is not reported, though the session exists. (Found in the branch review.)
+- With two box records for one machine, the threads name the record that holds the mail forward;
+  a start asked of the other record reports the other box id and finds nothing. (Found in the
+  branch review.)
 - A file the old holder staged with `tmx --attach` and never sent stays staged under the name for
   its ten minutes. The new holder could attach it to a message of its own (never read it), with
   a guessed id.

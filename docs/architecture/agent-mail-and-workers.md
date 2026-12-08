@@ -244,7 +244,10 @@ listener.
   `reply`, `fetchFile`, `waitReplies`, `inbox` and delivery treat the new holder as a stranger)
   and `indexNaming` leaves it out, also at boot. Synchronous, never throws; a name that is not a
   worker's does nothing. Not covered: a name handed out while messaging is off, a worker session
-  made by hand. `boxReaddressed(boxId)` (the box
+  made by hand, a start whose `started` answer was lost, and a start asked of another box record
+  of the same machine than the one that holds its mail forward. A side is marked only after its
+  thread is closed, which is why `judgeThread` and `waitingOnOther` (open threads only) may still
+  compare a side by name. `boxReaddressed(boxId)` (the box
   PATCH, on a change of `host`, `user`, `port` or `proxyJump`, before the forward kick) forgets
   what the hub observed of the old machine: the box's looks, gone holds, `quietSince`, `notMail`,
   `attachedAt`, `closeFailed` and `closing`; threads, indexes and policy stay. **Files** (read the header's Files block before changing them):

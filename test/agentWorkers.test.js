@@ -563,12 +563,12 @@ test('a mail-held name does not count toward max', async () => {
 test('onStarted is called once with the box and the session of a start', async () => {
   await saveDefault();
   const seen = [];
-  const workers = starter({ onStarted: (...a) => { seen.push(a); return hasSession(a[1]); } });
+  // Called after the script answered: the session exists by then (the third value).
+  const workers = starter({ onStarted: (...a) => { seen.push([...a, hasSession(a[1])]); } });
   expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-1' });
-  // Called after the script answered: the session existed by then.
-  expect(seen).toEqual([['b1', 'worker-api-1']]);
+  expect(seen).toEqual([['b1', 'worker-api-1', true]]);
   expect(await workers.start(BOX, { project: 'web' })).toMatchObject({ ok: true, session: 'worker-web-1' });
-  expect(seen).toEqual([['b1', 'worker-api-1'], ['b1', 'worker-web-1']]);
+  expect(seen).toEqual([['b1', 'worker-api-1', true], ['b1', 'worker-web-1', true]]);
 });
 
 test('onStarted is called before start resolves', async () => {

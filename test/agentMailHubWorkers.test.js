@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { resolveTarget, WORKER_FAIL_MS, WORKER_STUCK_MS, ATTACHED_RETRY_MS, CLOSE_RETRY_MS } from '../src/server/agentMailHub.js';
-import { WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from '../src/server/agentMailStore.js';
+import { createAgentMailStore, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from '../src/server/agentMailStore.js';
 import { refusalText, wakeText, renderWho, statusPhrase, noteWake, noteText, WORKER_FRESH_ADVICE } from '../src/server/agentMailText.js';
 import { createMailHarness, O, B, mark, paneMark, paneRow } from './helpers/agentMailHarness.js';
 
@@ -1918,17 +1918,20 @@ describe('agentMailHub: a worker name handed out again', () => {
     expect((await hub.read(B, t)).ok).toBe(true);
   });
 
-  test('a hub built again on the same store (a restart) refuses the new holder too, and holds no name for the thread', async () => {
+  test('after a restart (the thread files read again by a new store, a new hub on it) the new holder is still refused', async () => {
     const { t, file } = await reported(W, './main', B);
     await hub.closeThread(t, WORKER_ENDED_REASON);
     hub.workerStarted('b', 'worker-api-1');
     await store.whenIdle();
+    // the harness's hub reads `h.store` when it is made
+    h.store = createAgentMailStore({ dataDir: h.dir, now: () => h.clock, onFilesGone: (ids) => h.files.remove(ids) });
+    await h.store.load();
+    expect(h.store.thread(t).starter).toEqual({ ...W, gone: true });
     const hub2 = h.makeHub();
     h.hub = hub2;
     expect(await hub2.read(W, t)).toEqual(NOT_MINE);
     expect(await hub2.fetchFile(W, file)).toEqual(NOT_MINE);
     expect((await hub2.read(B, t)).ok).toBe(true);
-    expect(hub2.openWorkerNames('b')).toEqual([]);
   });
 
   test('a thread made for the new holder is its own: delivered to it and read by it, the old one still refused', async () => {

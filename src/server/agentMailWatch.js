@@ -123,6 +123,8 @@ export function receiverState({ marks, panes, session, pane }) {
   return best ?? 'unknown';
 }
 
+// The starter is compared by name, not through the hub's `sideOf`: only an open thread has a watched
+// message, and a side marked gone (a worker name handed out again) is only ever on a closed one.
 export function waitingOnOther(threads, me, now) {
   for (const t of threads) {
     if (t.starter.boxId === me.boxId && t.starter.session === me.session && watchedMessage(t, now) !== null) return true;
