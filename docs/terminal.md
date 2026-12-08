@@ -73,6 +73,16 @@ stays gone and the pane goes back to the box's own. Nothing
 disappears from the list on the strength of the click alone — Tmuxifier confirms the kill against
 the box first, so a failed attempt (the box went away, say) leaves the row right where it was.
 
+**Creating a session.** Below the sessions the dropdown has a **+ New session…** row. Picking it
+turns the row into a name field, right there in the list: type a name (1-64 letters, digits, `_`
+or `-`) and press Enter, and Tmuxifier creates that tmux session on the box, with the box's
+startup command if it has one, and points this pane at it. Like any other pick, that is this pane
+only: no other pane moves and the session the box opens to by default is unchanged. Escape puts
+the row back; a click outside the list closes it and discards the name. A name that is already a
+session on the box creates nothing and simply takes the pane there. A box that is still being set
+up refuses, and says so. The row is not offered in phone mode or on the Host Shell, which have no
+dropdown.
+
 **Starting Claude.** When a box has worker projects, its pane picker ends with one **Start
 Claude in `<project>`** row per project: it starts a Claude Code in a new tmux session on the box
 and points the pane at it. See [Agent workers](boxes-and-setup.md#agent-workers).

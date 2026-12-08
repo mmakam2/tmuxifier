@@ -1420,6 +1420,24 @@ async function startWorker(id: string, t: SessionTarget) {
   }
 }
 
+// The picker's New session row was submitted: make the session on the box,
+// THEN point this pane at it. The order is load-bearing: the terminal attaches
+// to a session it does not own by exact target and never creates it, so a
+// switch first would close the pane with 4005. Pane-local like any pick: the
+// box's default session is not touched. A failure is shown where a picker kill
+// failure is, and rethrown so the row hands its field back.
+async function createPaneSession(id: string, name: string): Promise<void> {
+  try {
+    await api.createSession(boxOfInstance(id), name);
+  } catch (e: any) {
+    showToast(e?.message || 'create failed', 'error');
+    throw e;
+  }
+  // Undocked while the create ran: the session is up, but there is no pane
+  // left to move.
+  if (panesOf(stageRoot).includes(id)) switchPaneSession(id, name);
+}
+
 // Point THIS pane at another session — pane-local by spec decision 3: no
 // PATCH, no group close, other panes and browsers untouched. The box's
 // configured sessionName is Edit-modal business now. closeTab(keepPane)
@@ -1475,7 +1493,8 @@ async function killTarget(id: string, t: SessionTarget) {
   if (t.kind === 'window' && !t.windowId) throw new Error('missing window id');
   // A start row names no session (its session is ''); canKillTarget gives it no
   // ×, and this keeps an empty name from ever reaching the kill route.
-  if (t.kind === 'start') throw new Error('nothing to kill');
+  // Nor does the create row.
+  if (t.kind === 'start' || t.kind === 'create') throw new Error('nothing to kill');
   try {
     await api.killTarget(boxOfInstance(id), t.session, t.kind === 'window' ? t.windowId : undefined);
   } catch (e: any) {
@@ -1506,6 +1525,8 @@ async function killTarget(id: string, t: SessionTarget) {
 async function selectTarget(id: string, t: SessionTarget) {
   // A start row is an action, not a place: its session is '' until the start answers.
   if (t.kind === 'start') { await startWorker(id, t); return; }
+  // The create row opens its own field in the picker and is never a pick.
+  if (t.kind === 'create') return;
   const crossing = attachedSession(id) !== t.session;
   if (t.kind === 'window' && t.windowId) {
     const box = boxOfInstance(id);
@@ -1577,6 +1598,7 @@ function paneHooks(): PaneHooks {
             return freshProbe.refresh(boxOfInstance(id), opts);
           },
           onKillTarget: (t: SessionTarget) => killTarget(id, t),
+          onCreateSession: (name: string) => createPaneSession(id, name),
         } : {}),
         ...(split ? { onUndock: () => undockBox(id), undockLabel: `Undock ${model.title}` } : {}),
       });

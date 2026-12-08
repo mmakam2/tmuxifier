@@ -298,7 +298,8 @@ test('sessionTargetList falls back to the session row when no active window is k
 
 test('paneHeaderModel exposes the target list only for a live terminal pane on a real box', () => {
   const status = { reachable: true, tmux: true, sessions: [{ name: 'web', windows: 1 }] };
-  expect(paneHeaderModel(box({ status, sessionName: 'web' })).targets.options.length).toBe(1);
+  // The one live session, then the picker's own New session row.
+  expect(paneHeaderModel(box({ status, sessionName: 'web' })).targets.options.map((t) => t.value)).toEqual(['s:web', 'create:']);
   expect(paneHeaderModel(box({ status, state: 'stopped' })).targets).toBeNull();
   expect(paneHeaderModel({ local: true, label: 'Host Shell', state: 'terminal' }).targets).toBeNull();
 });
@@ -376,6 +377,27 @@ test('the pane header model hands the configured session to its picker; the sele
     status: { reachable: true, sessions: [{ name: 'worker-site-2', windowList: [{ id: '@9', index: 1, name: 'bash', active: true }] }] },
     sessionName: 'worker-site-2', configuredSession: 'web',
   });
-  expect(m.targets.options.map((t) => t.value)).toEqual(['s:web', 's:worker-site-2', 'w:worker-site-2:@9']);
+  expect(m.targets.options.map((t) => t.value)).toEqual(['s:web', 's:worker-site-2', 'w:worker-site-2:@9', 'create:']);
   expect(m.targets.value).toBe('w:worker-site-2:@9');
+});
+
+// --- the create row ----------------------------------------------------------
+const liveSessions = (...names) => ({ reachable: true, tmux: true, sessions: names.map((name) => ({ name, windows: 1 })) });
+
+test('a terminal pane of a real box ends its rows with the create row', () => {
+  const m = paneHeaderModel(box({ status: liveSessions('api', 'web'), sessionName: 'web', configuredSession: 'web' }));
+  expect(m.targets.options.at(-1)).toEqual({ kind: 'create', value: 'create:', label: '+ New session…', session: '' });
+  // The create row is an action, never the selected row.
+  expect(m.targets.value).not.toBe('create:');
+  expect(m.targets.options.filter((t) => t.kind === 'create')).toHaveLength(1);
+});
+
+test('no picker, no create row: phone mode, the Host Shell, a non-terminal pane', () => {
+  for (const over of [{ phone: true }, { local: true }, { state: 'stopped' }]) {
+    expect(paneHeaderModel(box({ status: liveSessions('web'), sessionName: 'web', ...over })).targets).toBeNull();
+  }
+});
+
+test('sessionTargets itself never emits a create row (Edit Box reads it directly)', () => {
+  expect(sessionTargets(liveSessions('web', 'api'), 'web').some((t) => t.kind === 'create')).toBe(false);
 });

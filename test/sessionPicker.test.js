@@ -1,7 +1,7 @@
 import { test, expect } from 'vitest';
-import { isSoleWindow, killLegend, rowKey, canKillTarget, renderKey } from '../src/web/sessionPicker.ts';
+import { isSoleWindow, killLegend, rowKey, canKillTarget, renderKey, sessionNameProblem } from '../src/web/sessionPicker.ts';
 import { startTargetsOf } from '../src/web/agentWorkersView.ts';
-import { WINDOW_INDENT } from '../src/web/paneHeader.ts';
+import { WINDOW_INDENT, createTarget } from '../src/web/paneHeader.ts';
 
 const s = (name) => ({ kind: 'session', value: `s:${name}`, label: name, session: name });
 const w = (name, id, label) => ({ kind: 'window', value: `w:${name}:${id}`, label, session: name, windowId: id });
@@ -86,4 +86,25 @@ test('the render key changes with any row\'s chip, window rows included', () => 
   expect(renderKey({ ...list({}), value: 'w:web:@1' }, null)).not.toBe(idle);
   expect(renderKey(list({}), 'w:web:@1')).not.toBe(idle);
   expect(renderKey(null, null)).not.toBe(idle);
+});
+
+// --- the create row ----------------------------------------------------------
+test('the create row has no kill and is never a window', () => {
+  const create = createTarget();
+  const only = w('web', '@1', '1: zsh');
+  expect(canKillTarget(create)).toBe(false);
+  expect(isSoleWindow([s('web'), only, create], create)).toBe(false);
+  expect(isSoleWindow([s('web'), only, create], only)).toBe(true);
+  expect(rowKey(create)).toBe('create:');
+});
+
+test('a session name is judged trimmed; empty and out-of-rule names are refused', () => {
+  const refusal = 'session names: 1-64 letters, digits, _ or -';
+  expect(sessionNameProblem('  api  ')).toBeNull();
+  expect(sessionNameProblem('a_b-9')).toBeNull();
+  expect(sessionNameProblem('a'.repeat(64))).toBeNull();
+  expect(sessionNameProblem('')).toBe(refusal);
+  expect(sessionNameProblem('   ')).toBe(refusal);
+  expect(sessionNameProblem('my session')).toBe(refusal);
+  expect(sessionNameProblem('a'.repeat(65))).toBe(refusal);
 });

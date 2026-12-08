@@ -93,7 +93,7 @@ export function paneHeaderModel(i: PaneHeaderInput): PaneHeaderModel {
     // Only a live terminal pane on a real box offers the switch: the local
     // shell's session is config, and a stopped/setting-up pane has no attach to
     // move.
-    targets: !i.local && !i.phone && i.state === 'terminal' ? sessionTargetList(i.status, i.sessionName, i.agents, i.configuredSession) : null,
+    targets: !i.local && !i.phone && i.state === 'terminal' ? withCreateRow(sessionTargetList(i.status, i.sessionName, i.agents, i.configuredSession)) : null,
   };
 }
 
@@ -105,9 +105,12 @@ export function paneHeaderModel(i: PaneHeaderInput): PaneHeaderModel {
 // `session` is '' and it carries the `project` to start a worker in instead.
 // Every consumer that acts on a pick or a kill must handle that kind on its own
 // rather than read it as a session or a window.
+// The pane header's picker ends its session rows with one `create` row
+// (createTarget): the same kind of thing, an action with `session: ''`, whose
+// pick opens a name field in the popup instead of selecting anything.
 export interface SessionTarget {
-  kind: 'session' | 'window' | 'start';
-  // 's:<session>' | 'w:<session>:<@id>' | 'start:<project>'. The window value carries its session
+  kind: 'session' | 'window' | 'start' | 'create';
+  // 's:<session>' | 'w:<session>:<@id>' | 'start:<project>' | 'create:'. The window value carries its session
   // even though `@id` looks unique: a grouped session (`new-session -t web -s
   // webclone`) SHARES window objects, so the same id legitimately appears under
   // two session names. Without the session in the value the two rows would be
@@ -129,6 +132,20 @@ export interface SessionTarget {
   project?: string;
 }
 export interface SessionTargetList { options: SessionTarget[]; value: string }
+
+// The pane picker's New session row. Its value can never be a session's, a
+// window's or a start row's: each of those carries a non-empty name after its
+// own prefix.
+export const CREATE_VALUE = 'create:';
+export const CREATE_LABEL = '+ New session…';
+export function createTarget(): SessionTarget {
+  return { kind: 'create', value: CREATE_VALUE, label: CREATE_LABEL, session: '' };
+}
+// Appended by the pane header's model only: the Edit Box modal reads
+// sessionTargets() directly and keeps its own Create New Session… row.
+function withCreateRow(list: SessionTargetList): SessionTargetList {
+  return { ...list, options: [...list.options, createTarget()] };
+}
 
 // <option> cannot be styled, so the hierarchy is text — the same concession the
 // unswitchable-name rule already makes. Non-breaking spaces: a native select
@@ -222,6 +239,10 @@ export interface PaneHeaderActions {
   // arms it — unlike onSelectTarget, which is a plain callback because a switch
   // costs nothing. Rejecting leaves the row in place.
   onKillTarget?: (t: SessionTarget) => Promise<void>;
+  // The picker's New session row was submitted with this (trimmed, in-rule)
+  // name: make the session on the box and point the pane at it. Rejects on
+  // failure, having reported it. Without it the row is not rendered.
+  onCreateSession?: (name: string) => Promise<void>;
 }
 
 // update() rewrites text/classes only — the voice button lives inside
@@ -265,6 +286,7 @@ export function buildPaneHeader(model: PaneHeaderModel, actions: PaneHeaderActio
       onSelect: (t) => actions.onSelectTarget!(t),
       onKill: async (t) => { await actions.onKillTarget?.(t); },
       onWillOpen: (opts) => actions.onWillOpenTarget?.(opts) ?? Promise.resolve(),
+      ...(actions.onCreateSession ? { onCreate: actions.onCreateSession } : {}),
       // A start row names nothing on the box, so it gets no ×.
       canKill: canKillTarget,
     });

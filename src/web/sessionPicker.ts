@@ -6,7 +6,7 @@
 // Split like paneHeader.ts and stagePanes.ts: the pure half below is
 // unit-tested, the DOM half is covered by Playwright (vitest runs
 // environment: 'node' with no jsdom).
-import type { SessionTarget, SessionTargetList } from './paneHeader';
+import { isSwitchableSession, type SessionTarget, type SessionTargetList } from './paneHeader';
 import { armReduce, IDLE, ARM_MS, type ArmState } from './arming';
 import { agentChipText } from './agentState';
 
@@ -37,10 +37,20 @@ export function rowKey(t: SessionTarget): string {
   return t.value;
 }
 
-// A start row names no session on the box yet, so there is nothing to kill.
-// The pane header's picker passes this as `canKill`.
+// A start row names no session on the box yet, and neither does the create
+// row, so there is nothing to kill. The pane header's picker passes this as
+// `canKill`.
 export function canKillTarget(t: SessionTarget): boolean {
-  return t.kind !== 'start';
+  return t.kind !== 'start' && t.kind !== 'create';
+}
+
+// Why a typed session name is refused, or null when it may be sent. Judged
+// trimmed, and the caller sends the trimmed name. An empty name is refused
+// here rather than read as the store's default 'web': the create row makes the
+// session that was typed, never one that was not.
+export const SESSION_NAME_REFUSAL = 'session names: 1-64 letters, digits, _ or -';
+export function sessionNameProblem(raw: string): string | null {
+  return isSwitchableSession(raw.trim()) ? null : SESSION_NAME_REFUSAL;
 }
 
 // How long the open path waits for a fresh probe before showing the list it
@@ -69,6 +79,11 @@ export interface SessionPickerDeps {
   // uses it to exempt its synthetic Create New Session… row, which names no
   // session on the box and so has nothing to kill.
   canKill?: (t: SessionTarget) => boolean;
+  // The create row's name field was submitted: make the session. Receives the
+  // trimmed name, already past sessionNameProblem. Rejects on failure, and the
+  // surface reports it; the field then goes back to the operator with what
+  // they typed. Without this dependency a `create` row is not rendered at all.
+  onCreate?: (name: string) => Promise<void>;
   className?: string;
 }
 
@@ -112,6 +127,11 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
   let arm: ArmState = IDLE;
   let armTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingList: SessionTargetList | null | undefined;
+  // The create row's name field, while it is open. The nodes are kept here and
+  // re-mounted by render(), not rebuilt: arming a × re-renders every row, and a
+  // rebuilt field would lose what was typed.
+  let createField: { input: HTMLInputElement; hint: HTMLElement } | null = null;
+  let createBusy = false;
 
   // Rows are never rebuilt while a row is armed. A status poll landing between
   // the arming click and the committing one could otherwise reorder or re-key
@@ -119,11 +139,99 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
   // equivalent of the stale-index bug that made this codebase address windows
   // by @id instead of index. A refresh that arrives meanwhile is held here and
   // applied when the arm clears.
+  // A refresh is held for the same reason while the create row's name field is
+  // open: rows reordering under a field being typed into, or the field itself
+  // being rebuilt, is the same class of surprise.
+  function applyHeld(): boolean {
+    if (arm.armed || createField || pendingList === undefined) return false;
+    const held = pendingList;
+    pendingList = undefined;
+    update(held);
+    return true;
+  }
+
   function disarm() {
     clearTimeout(armTimer);
     arm = IDLE;
-    if (pendingList !== undefined) { const held = pendingList; pendingList = undefined; update(held); return; }
+    if (!applyHeld()) render();
+  }
+
+  function openCreate() {
+    if (createField) return;
+    // One thing in progress at a time: opening the field lets go of an armed ×.
+    clearTimeout(armTimer);
+    arm = IDLE;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'session-picker-create-input';
+    input.placeholder = 'new session name';
+    input.setAttribute('aria-label', 'New tmux session name');
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.maxLength = 64;
+    const hint = document.createElement('span');
+    hint.className = 'session-picker-create-hint';
+    hint.setAttribute('aria-live', 'polite');
+    input.addEventListener('input', () => {
+      if (createBusy) return;
+      hint.textContent = '';
+      hint.className = 'session-picker-create-hint';
+    });
+    // Every key stops here. The popup's own handler claims the arrows, Home and
+    // End for row focus, and in a text field those are the caret's.
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); if (!createBusy) closeCreate(true); return; }
+      if (e.key === 'Enter') { e.preventDefault(); void submitCreate(); }
+    });
+    createField = { input, hint };
+    createBusy = false;
     render();
+    input.focus();
+  }
+
+  // Puts the row back. What was typed is discarded, and a refresh held while
+  // the field was open is applied.
+  function closeCreate(focusRow: boolean) {
+    if (!createField) return;
+    createField = null;
+    createBusy = false;
+    if (!applyHeld()) render();
+    if (focusRow) list.querySelector<HTMLButtonElement>('.session-picker-row.create .session-picker-pick')?.focus();
+  }
+
+  async function submitCreate() {
+    const field = createField;
+    if (!field || createBusy || !deps.onCreate) return;
+    const { input, hint } = field;
+    const problem = sessionNameProblem(input.value);
+    if (problem) {
+      hint.textContent = problem;
+      hint.className = 'session-picker-create-hint err';
+      return;
+    }
+    const name = input.value.trim();
+    // readOnly, not disabled: a disabled field drops focus to nowhere, and with
+    // it the popup's keyboard. A second Enter lands here and is ignored above.
+    createBusy = true;
+    input.readOnly = true;
+    input.setAttribute('aria-busy', 'true');
+    hint.className = 'session-picker-create-hint';
+    hint.textContent = `creating ${name}…`;
+    try {
+      await deps.onCreate(name);
+    } catch {
+      // The surface reports. If the field is still this one, hand it back.
+      if (createField === field) {
+        createBusy = false;
+        input.readOnly = false;
+        input.removeAttribute('aria-busy');
+        hint.textContent = '';
+        input.focus();
+      }
+      return;
+    }
+    if (createField === field) closePop(false);
   }
 
   function fire(t: SessionTarget) {
@@ -179,15 +287,38 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
 
   function render() {
     const opts = current?.options ?? [];
-    const key = renderKey(current, arm.armed);
+    const key = renderKey(current, arm.armed) + (createField ? '|create-open' : '');
     if (key === lastKey) return;
     lastKey = key;
     const focused = focusedRowButton();
+    const fieldFocused = !!createField && document.activeElement === createField.input;
     trigger.textContent = (opts.find((t) => t.value === current?.value)?.label ?? '').replace(/^[\s ]*→[\s ]*/, '').trim() || '—';
-    list.replaceChildren(...opts.map((t) => {
+    // A create row is an action of the pane header's picker: without the
+    // dependency that performs it, it is not offered.
+    const rows = opts.filter((t) => t.kind !== 'create' || !!deps.onCreate);
+    list.replaceChildren(...rows.map((t) => {
       const li = document.createElement('li');
-      li.className = t.kind === 'start' ? 'session-picker-row start' : 'session-picker-row';
+      li.className = t.kind === 'start' ? 'session-picker-row start' : t.kind === 'create' ? 'session-picker-row create' : 'session-picker-row';
       li.dataset.key = rowKey(t);
+
+      if (t.kind === 'create') {
+        if (createField) {
+          const wrap = document.createElement('div');
+          wrap.className = 'session-picker-create';
+          wrap.append(createField.input, createField.hint);
+          li.append(wrap);
+          return li;
+        }
+        // Opens the field in place: the popup stays open and nothing is selected.
+        const opener = document.createElement('button');
+        opener.type = 'button';
+        opener.className = 'session-picker-pick';
+        opener.textContent = t.label;
+        opener.tabIndex = -1;
+        opener.addEventListener('click', (e) => { e.stopPropagation(); openCreate(); });
+        li.append(opener);
+        return li;
+      }
 
       const pick = document.createElement('button');
       pick.type = 'button';
@@ -244,6 +375,9 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
       const btn = row?.querySelector<HTMLButtonElement>(focused.cls);
       if (btn && !btn.disabled) btn.focus();
     }
+    // Re-mounting the field's nodes drops its focus as replaceChildren drops a
+    // button's; the caret position survives the move.
+    if (fieldFocused && createField) createField.input.focus();
   }
 
   function focusables(): HTMLButtonElement[] {
@@ -269,6 +403,7 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
     open = false;
     pop.hidden = true;
     trigger.setAttribute('aria-expanded', 'false');
+    closeCreate(false);
     disarm();
     if (focusTrigger) trigger.focus();
   }
@@ -332,7 +467,7 @@ export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
   });
 
   const update = (l: SessionTargetList | null) => {
-    if (arm.armed) { pendingList = l; return; }
+    if (arm.armed || createField) { pendingList = l; return; }
     current = l;
     el.hidden = !l || l.options.length === 0;
     render();

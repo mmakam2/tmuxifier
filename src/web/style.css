@@ -1432,9 +1432,23 @@ button.empty-kbd:hover { color: var(--text); }
 .session-picker-pick:hover, .session-picker-pick:focus-visible { background: var(--panel-2); }
 .session-picker-pick[disabled] { color: var(--dim); cursor: not-allowed; }
 .session-picker-row.current .session-picker-pick { color: var(--accent); }
-/* Start rows (agent workers) are actions, not sessions: a hairline sets them
-   apart from the session and window rows above. */
-.session-picker-row:not(.start) + .session-picker-row.start { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+/* The New session row and the start rows (agent workers) are actions, not
+   sessions: one hairline sets them apart from the session and window rows
+   above, drawn over whichever action row comes first. */
+.session-picker-row:not(.start):not(.create) + .session-picker-row.start,
+.session-picker-row:not(.start):not(.create) + .session-picker-row.create { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+/* The create row's name field, in place of the row's own button. */
+.session-picker-create { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 2px; }
+.session-picker-create-input {
+  width: 100%; box-sizing: border-box;
+  font-family: var(--face); font-size: 12px; padding: 4px 6px;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; color: var(--text);
+}
+.session-picker-create-input:focus-visible { outline: none; border-color: var(--accent); }
+.session-picker-create-input[readonly] { color: var(--dim); }
+.session-picker-create-hint { font-size: 11px; color: var(--dim); padding: 0 2px; }
+.session-picker-create-hint:empty { display: none; }
+.session-picker-create-hint.err { color: var(--crit); }
 .session-picker-kill {
   flex: 0 0 auto; font-family: var(--face); font-size: 12px; line-height: 1;
   padding: 4px 6px; background: none; border: 0; border-radius: 4px;

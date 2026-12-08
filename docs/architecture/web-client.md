@@ -27,7 +27,12 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
   session/window targets, a session row's chip the worst of its agents and a window row's the
   worst in that window; `targets: null` in phone mode), `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
-  never rebuilds while a row is armed; consumers **must** call `destroy()`), `paneLifecycle.ts`
+  never rebuilds while a row is armed or while the create row's name field is open: a refresh
+  that arrives meanwhile is held and applied after; the field's keys stop at the field, so the
+  popup's arrow, Home and End handling never takes the caret's, and a create in flight makes the
+  field `readOnly`, not disabled, so focus and a second Enter stay with it; `sessionNameProblem`
+  judges a typed name trimmed and refuses an empty one; consumers **must** call `destroy()`),
+  `paneLifecycle.ts`
   (Proxmox power caps: word face, one-family Nerd Font mark under 560px, CSS decides),
   `duplicateSession.ts` + `freshProbe.ts` (duplicate panes adopt a free live session, else create
   `<configured>-2`…, after a fresh probe), `statusDot.ts`. Picking a different session in a pane
@@ -151,6 +156,16 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   a picker is reached for, and `startWorker` starts the worker and switches the pane through
   `switchPaneSession`. No start rows in phone mode or on the Host Shell. Tests:
   `test/agentWorkersView.test.js`, `test/sessionPicker.test.js`, `test/e2e/agentWorkers.spec.ts`.
+  The pane picker's **+ New session…** row is the one `SessionTarget` of kind `create`
+  (`createTarget()` in `paneHeader.ts`: `value` `create:`, `session: ''`), under the same rule:
+  every consumer of a pick or a kill handles the kind itself. `paneHeaderModel` appends it after
+  the session and window rows wherever it offers a picker, so `main.ts`'s start rows follow it;
+  `sessionTargets` never emits it, so the Edit Box modal keeps its own Create New Session… row.
+  The picker renders it only when given `onCreate`, and its pick opens the name field instead of
+  selecting. `createPaneSession` in `main.ts` calls `POST /api/boxes/:id/sessions` and only then
+  `switchPaneSession`: the terminal never creates a session it does not own, so a switch first
+  would close the pane with `4005`. Tests: `test/paneHeader.test.js`,
+  `test/sessionPicker.test.js`, `test/e2e/paneSessionCreate.spec.ts`.
 - **Dashboard** — `dashboard.ts` (standby dashboard when no pane is docked; polls only while
   mounted; AGENTS board `dash-board`, columns in precedence order, one card per agent pane named by
   its row name, a click jumps to that pane (`onOpenAgent`); fleet cards are a spec sheet with one
