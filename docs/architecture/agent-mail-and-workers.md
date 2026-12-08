@@ -17,7 +17,8 @@ the worker store and starter below are built either way, and the hub gets them, 
 `panesOf`, `sessionsOf` (session rows with `attached`), `listingSeq` (the poller's per-box count
 of applied reads), `onWorkerClosed` (best-effort `probeOne` then `refreshAgents`) and
 `mailInstalled` only when messaging is on; the starter's `mailNames` is late-bound to
-`hub.openWorkerNames`, `[]` with no hub); calls `forward.sync` and `hub.boxChanged` from
+`hub.openWorkerNames`, `[]` with no hub, and its `onStarted` to `hub.workerStarted`, nothing with
+no hub); calls `forward.sync` and `hub.boxChanged` from
 `onCycle` and `hub.boxChanged` from `onAgents`; runs `hub.prune()` daily (the hub prunes once itself when it is created, which is boot); tells
 the forward `markInstalled(box.id)` when the `agent-mail` setup phase reports `ok`; and on
 shutdown stops the forward (closing every listener) **before** flushing the mail store, so
@@ -74,7 +75,11 @@ listener.
   marks `removed: missing` and returns the orphans; `noteFetch` logs a fetch, onto a removed
   entry too (a download granted before the removal had the file open, so its bytes went out). The
   files object never mints an id a catalogue entry still names, removed ones included (`idTaken`,
-  wired in `index.js`).
+  wired in `index.js`). A thread's side is `{ boxId, session }` and may carry `gone: true`:
+  `sideGone(threadId, side)` sets it (false, and nothing written, for an unknown thread, a word
+  that is not a side, or a side already gone), a thread file whose `gone` is anything but `true`
+  is quarantined, and nothing else copies or clears the flag. The store only keeps it; what it
+  means is the hub's (`sideOf`).
   Test: `test/agentMailStore.test.js`.
 - `agentMailFiles.js` — `data/agent-mail/files/`: the bytes of attached files, one file per id
   (`0o600`, folder `0o700`), and the short-lived **staged** uploads that precede a send. Knows
@@ -135,8 +140,8 @@ listener.
   agent there). An unknown kind throws. Test: `test/agentMailText.test.js`.
 - `agentMailHub.js` — the delivery engine and the box-side operations (`who`, `send`, `reply`,
   `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `boxChanged`,
-  `openWorkerNames`, `policyChanged`, `boxRemoved`, `boxReaddressed`, `closeThread`, `prune`,
-  `threadStatus`). Mail is addressed to
+  `openWorkerNames`, `workerStarted`, `policyChanged`, `boxRemoved`, `boxReaddressed`, `closeThread`,
+  `prune`, `threadStatus`). Mail is addressed to
   `box/session`; agent state is per
   pane (`paneMarksOf`, the poller snapshot's `paneMarks`, `{}` for a reachable box with none, null
   for an unreachable one). A session "runs an agent" when any pane mark names it, and where it
@@ -229,7 +234,17 @@ listener.
   the session, or at a `closed`); anything else does nothing. When no close answers `closed`, the
   session is pumped so what queued during the close is delivered. `openWorkerNames(boxId)`: the
   worker-shaped sessions a LIVE thread names (`liveFor`: open, or closed with entries still
-  deliverable to that session), which the starter treats as taken. `boxReaddressed(boxId)` (the box
+  deliverable to that session), which the starter treats as taken. `workerStarted(boxId, session)`
+  (the starter's `onStarted`: it just started that worker name, having found no session under it):
+  the session now under the name is no side of the threads that named its earlier holder. Each
+  thread naming it that is still live for it ends as a gone worker's (`workerGone`), each side
+  naming it is marked gone in the store (`sideGone`), and the thread leaves the name's `naming`
+  and `pending` entries; the name's `quietSince`, `notMail`, `attachedAt`, `closeFailed` entries
+  and its gone hold are dropped. `sideOf` never answers with a side marked gone (so `read`,
+  `reply`, `fetchFile`, `waitReplies`, `inbox` and delivery treat the new holder as a stranger)
+  and `indexNaming` leaves it out, also at boot. Synchronous, never throws; a name that is not a
+  worker's does nothing. Not covered: a name handed out while messaging is off, a worker session
+  made by hand. `boxReaddressed(boxId)` (the box
   PATCH, on a change of `host`, `user`, `port` or `proxyJump`, before the forward kick) forgets
   what the hub observed of the old machine: the box's looks, gone holds, `quietSince`, `notMail`,
   `attachedAt`, `closeFailed` and `closing`; threads, indexes and policy stay. **Files** (read the header's Files block before changing them):
@@ -256,7 +271,9 @@ listener.
   reload, every case that is not noted, a gone worker's thread closing with its note and kept
   report), `test/agentMailHubWorkers.test.js` (also the idle close: every condition blocks on its
   own, attach restarts the clock, the role-worded closes, `openWorkerNames`, mail during a close,
-  the close-failed retry, `boxReaddressed`), `test/agentMailHubFiles.test.js` (also the fetch after
+  the close-failed retry, `boxReaddressed`; and a name handed out again: `workerStarted` called
+  directly and through the real starter, after a restart, with a thread still open, and the old
+  thread not counting as the new worker's mail), `test/agentMailHubFiles.test.js` (also the fetch after
   a worker close).
 - `agentMailWatch.js` — pure rules for judging a silent or absent receiver; no I/O, no clock of its
   own, imports nothing from the hub (which imports it). `watchedMessage(thread, now)` (the newest
@@ -436,12 +453,15 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   status reads have been applied (`listingSeq`), so a killed worker stops counting once the list
   shows it gone. Names a live mail thread still holds (injected `mailNames(boxId)`, the hub's
   `openWorkerNames`) count as taken, never as running, so a new worker never inherits an old
-  thread's mail; a throw or a non-array is no names. `close(box, session)` → `{ ok: true }` or
+  thread's mail; a throw or a non-array is no names. Each start whose script answered `started`
+  is reported once, synchronously and before `start` answers, to the injected
+  `onStarted(boxId, session)` (the hub's `workerStarted`); a throw from it is logged and never
+  fails the start, and an `exists` or a failed start reports nothing. `close(box, session)` → `{ ok: true }` or
   `{ ok: false, code }` (`bad-session` before anything runs, `setup-running`, a `CLOSE_CODES`
   entry, `close-failed`), on the same per-box chain as `start` (`CLOSE_TIMEOUT_MS` 12 s), never
   throws; it decides nothing about idleness (the hub does). Read its header before touching it.
   Tests: `test/agentWorkers.test.js` (origin, close codes, `worker-api-1` vs `worker-api-10`, the
-  shared chain, `mailNames`), `test/agentWorkerScript.integration.test.js` (the mark and the close
+  shared chain, `mailNames`, `onStarted`), `test/agentWorkerScript.integration.test.js` (the mark and the close
   script on a real tmux), `test/agentWorkerTrust.integration.test.js`,
   `test/agentWorkers.integration.test.js` (start and close over real ssh; a real private tmux
   through `test/helpers/workerBench.js`, never the default tmux server).

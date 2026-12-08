@@ -830,6 +830,14 @@ the first worker takes it, its name stays taken: a new worker in its project get
 ends too, or is closed for sitting idle, before taking it, what was kept for it is dropped and the
 name is free again.
 
+Once a worker's name is free, the next worker in that project gets it, and for mail that session
+is a different agent. When Tmuxifier starts a worker under a name that was used before, the new
+worker is no part of the earlier one's threads: `tmx read` of such a thread and `tmx fetch` of
+its files are refused with `refused: this session is not part of that thread`, as for any
+stranger. Nothing changes for the other side of those threads: the agent that gave the earlier
+worker its work still reads the closed thread and fetches that worker's files. In the Messages
+drawer the old threads look as they did.
+
 #### After a worker close, its files
 
 After either worker close (`closed: the worker has ended`, `closed: the worker was closed after
@@ -1429,6 +1437,11 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   not been checked on a real OpenCode. If OpenCode can confirm a message it still holds queued, an
   OpenCode receiver that reads idle could draw an "ended its turn" note about a message it has not
   started on.
+- **A reused worker name** is kept apart from the earlier worker's threads only when Tmuxifier
+  itself starts the new worker while messaging is on. A worker started while messaging was
+  switched off, and a `worker-<project>-<n>` session you make by hand, are not seen: such a
+  session can still read an earlier worker's closed threads by their ids. A file an earlier worker
+  uploaded with `--attach` and never sent stays usable under the name for its ten minutes.
 - **Idle close**: only workers a message started, never while anyone is attached, and the quiet
   clock lives in memory (a restart delays a close). A worker waiting longer than the idle time for
   an answer, or for a background command, is closed; a worker whose note is never taken is never
