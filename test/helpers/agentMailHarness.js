@@ -175,6 +175,8 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
       // The names a mail thread still holds, from the hub as index.js wires it (ruling R10): read
       // at call time, so a test that replaces `h.hub` is asked through the new one.
       mailNames: (id) => h.hub?.openWorkerNames(id) ?? [],
+      // Each name handed out goes to the hub, as index.js wires it (issue #44); read at call time too.
+      onStarted: (id, session) => h.hub?.workerStarted?.(id, session),
       now: () => h.clock,
     });
   }

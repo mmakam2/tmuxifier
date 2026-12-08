@@ -319,6 +319,9 @@ try {
     // Worker names a live mail thread still names: a new worker must not inherit that thread's
     // mail. Late-bound: the hub is built below, and only when messaging is on.
     mailNames: (id) => (agentMail ? agentMail.hub.openWorkerNames(id) : []),
+    // A worker name just handed out: the session under it is no side of the threads that named
+    // its earlier holder. Late-bound like mailNames; with messaging off there is no hub to tell.
+    onStarted: (id, session) => { agentMail?.hub.workerStarted(id, session); },
   });
   agentWorkers = { store: workerStore, starter };
 } catch (err) {

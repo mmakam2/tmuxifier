@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { resolveTarget, WORKER_FAIL_MS, WORKER_STUCK_MS, ATTACHED_RETRY_MS, CLOSE_RETRY_MS } from '../src/server/agentMailHub.js';
 import { WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from '../src/server/agentMailStore.js';
-import { refusalText, wakeText, renderWho, statusPhrase, noteWake, WORKER_FRESH_ADVICE } from '../src/server/agentMailText.js';
+import { refusalText, wakeText, renderWho, statusPhrase, noteWake, noteText, WORKER_FRESH_ADVICE } from '../src/server/agentMailText.js';
 import { createMailHarness, O, B, mark, paneMark, paneRow } from './helpers/agentMailHarness.js';
 
 // Which session a send to a bare box name reaches (agent workers spec 5.3): the configured
@@ -1844,6 +1844,368 @@ describe('agentMailHub: openWorkerNames', () => {
       ac.abort();
       await h.cleanup();
     }
+  });
+});
+
+// A worker's name is handed out again (issue #44). The starter says so (`onStarted`), and the hub
+// stops reading the session now under that name as a side of the threads that named the earlier
+// holder: `workerStarted`. These call it directly, on threads addressed by name; the last block runs
+// it through the real starter.
+describe('agentMailHub: a worker name handed out again', () => {
+  const W = { boxId: 'b', session: 'worker-api-1' };
+  const W2 = { boxId: 'b', session: 'worker-api-2' };
+  const NOT_MINE = { ok: false, text: refusalText('not-a-participant') };
+  const REPORT = Buffer.from('the report\n');
+  const thread = (t) => store.thread(t);
+  let ac;
+
+  beforeEach(async () => {
+    ac = new AbortController();
+    // box b's agents may also start threads (to their own box: no list entry is needed)
+    await h.setPolicy('b', { send: true, receive: true, receiveFrom: ['o'] });
+    h.marks.b = { main: mark('working'), 'worker-api-1': mark('working'), 'worker-api-2': mark('working') };
+  });
+  afterEach(() => ac.abort());
+
+  // `from` gives `to` a task, `to` reports with a file and `from` takes the report: everything
+  // delivered. Returns the thread id and the report's file id.
+  async function reported(from, target, to) {
+    const s = await hub.send(from, target, 'build the api');
+    expect(s.ok, s.text).toBe(true);
+    expect(thread(s.threadId)).toMatchObject({ starter: from, peer: to });
+    await hub.read(to, s.threadId);
+    const file = await h.stage(to, 'report.txt', REPORT);
+    const rep = await hub.reply(to, s.threadId, 'done', { files: [file] });
+    expect(rep.ok, rep.text).toBe(true);
+    await hub.read(from, s.threadId);
+    expect(thread(s.threadId).messages.every((m) => m.state === 'delivered')).toBe(true);
+    return { t: s.threadId, file };
+  }
+
+  test('the old worker was the peer: the new holder reads nothing of the thread, its lead still reads it and fetches the report', async () => {
+    const { t, file } = await reported(O, 'billing/worker-api-1', W);
+    expect(await hub.closeThread(t, WORKER_ENDED_REASON)).toBe(true);
+    // until the name is handed out, the session under it is the thread's peer
+    expect((await hub.read(W, t)).ok).toBe(true);
+
+    hub.workerStarted('b', 'worker-api-1');
+
+    expect(thread(t).peer).toEqual({ ...W, gone: true });
+    expect(thread(t).starter).toEqual(O);
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    expect(await hub.read(W, t)).toEqual(NOT_MINE);
+    expect(await hub.fetchFile(W, file)).toEqual(NOT_MINE);
+    expect(await hub.reply(W, t, 'hello?')).toEqual(NOT_MINE);
+    expect(await hub.waitReplies(W, [t], 1000, ac.signal)).toEqual({ got: false, text: NOT_MINE.text });
+    expect((await hub.inbox(W)).text).toBe('inbox empty');
+    // the lead's side is as it was
+    expect((await hub.read(O, t)).ok).toBe(true);
+    expect(await hub.fetchFile(O, file)).toMatchObject({ ok: true, name: 'report.txt', path: h.files.pathOf(file) });
+  });
+
+  test('the old worker started the thread: the new holder cannot fetch the other side\'s file, which it could by name alone', async () => {
+    const { t, file } = await reported(W, './main', B);
+    expect(await hub.closeThread(t, WORKER_ENDED_REASON)).toBe(true);
+    // the closed-thread exception gives a worker close's starter the peer's files
+    expect(await hub.fetchFile(W, file)).toMatchObject({ ok: true, name: 'report.txt' });
+
+    hub.workerStarted('b', 'worker-api-1');
+
+    expect(thread(t).starter).toEqual({ ...W, gone: true });
+    expect(thread(t).peer).toEqual(B);
+    expect(await hub.fetchFile(W, file)).toEqual(NOT_MINE);
+    expect(await hub.read(W, t)).toEqual(NOT_MINE);
+    expect((await hub.read(B, t)).ok).toBe(true);
+  });
+
+  test('a hub built again on the same store (a restart) refuses the new holder too, and holds no name for the thread', async () => {
+    const { t, file } = await reported(W, './main', B);
+    await hub.closeThread(t, WORKER_ENDED_REASON);
+    hub.workerStarted('b', 'worker-api-1');
+    await store.whenIdle();
+    const hub2 = h.makeHub();
+    h.hub = hub2;
+    expect(await hub2.read(W, t)).toEqual(NOT_MINE);
+    expect(await hub2.fetchFile(W, file)).toEqual(NOT_MINE);
+    expect((await hub2.read(B, t)).ok).toBe(true);
+    expect(hub2.openWorkerNames('b')).toEqual([]);
+  });
+
+  test('a thread made for the new holder is its own: delivered to it and read by it, the old one still refused', async () => {
+    const { t } = await reported(O, 'billing/worker-api-1', W);
+    await hub.closeThread(t, WORKER_ENDED_REASON);
+    hub.workerStarted('b', 'worker-api-1');
+    h.marks.b['worker-api-1'] = mark('ready', 'start');
+    const wake = hub.waitMail(W, '%7', ac.signal);
+    const s = await hub.send(O, 'billing/worker-api-1', 'a second task');
+    expect(s.ok, s.text).toBe(true);
+    expect(thread(s.threadId).peer).toEqual(W);
+    const got = await wake;
+    expect(got.messageId).toBe(thread(s.threadId).messages[0].id);
+    expect(await hub.ack(W, got.messageId)).toBe(true);
+    expect((await hub.read(W, s.threadId)).ok).toBe(true);
+    expect((await hub.reply(W, s.threadId, 'on it')).ok).toBe(true);
+    expect(await hub.read(W, t)).toEqual(NOT_MINE);
+  });
+
+  test('a thread closed by the operator while the worker lived is the new holder\'s no more than any other', async () => {
+    const { t } = await reported(O, 'billing/worker-api-1', W);
+    expect(await hub.closeThread(t)).toBe(true);
+    hub.workerStarted('b', 'worker-api-1');
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: 'operator', peer: { ...W, gone: true } });
+    expect(await hub.read(W, t)).toEqual(NOT_MINE);
+  });
+
+  test('a thread still open to the name at the hand-out ends as a gone worker\'s: closed worker ended, the lead noted, nothing for the new holder', async () => {
+    h.marks.b['worker-api-1'] = mark('working'); // no waiter: the task stays queued
+    const s = await hub.send(O, 'billing/worker-api-1', 'build the api');
+    expect(thread(s.threadId).messages[0].state).toBe('queued');
+
+    hub.workerStarted('b', 'worker-api-1');
+
+    expect(thread(s.threadId)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON, peer: { ...W, gone: true } });
+    expect(thread(s.threadId).messages.map((m) => [m.kind, m.state])).toEqual([['task', 'dropped'], ['note', 'queued']]);
+    // the new holder listens and is handed nothing
+    h.marks.b['worker-api-1'] = mark('ready', 'start');
+    const wake = watch(hub.waitMail(W, '%7', ac.signal));
+    h.look('b');
+    await new Promise((r) => setImmediate(r));
+    expect(wake.done).toBe(false);
+    expect((await hub.inbox(W)).text).toBe('inbox empty');
+    // the lead takes the note that says its message was not delivered
+    expect((await hub.inbox(O)).text).toBe(noteText({ note: 'agent-gone', who: 'billing/worker-api-1', threadId: s.threadId, delivered: false, worker: true }));
+    expect(hub.openWorkerNames('b')).toEqual([]);
+  });
+
+  test('an open thread the old worker started closes too, and what was queued for it is dropped', async () => {
+    const s = await hub.send(W, './main', 'a question');
+    expect(s.ok, s.text).toBe(true);
+    await hub.read(B, s.threadId);
+    expect((await hub.reply(B, s.threadId, 'the answer')).ok).toBe(true);
+
+    hub.workerStarted('b', 'worker-api-1');
+
+    expect(thread(s.threadId)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON, starter: { ...W, gone: true }, peer: B });
+    expect(thread(s.threadId).messages.map((m) => m.state)).toEqual(['delivered', 'dropped']);
+    expect((await hub.inbox(W)).text).toBe('inbox empty');
+    expect(await hub.read(W, s.threadId)).toEqual(NOT_MINE);
+  });
+
+  test('two workers of one box in a thread: only the side whose name was handed out goes', async () => {
+    const { t, file } = await reported(W, './worker-api-2', W2);
+    await hub.closeThread(t, WORKER_ENDED_REASON);
+    hub.workerStarted('b', 'worker-api-1');
+    expect(thread(t).starter).toEqual({ ...W, gone: true });
+    expect(thread(t).peer).toEqual(W2);
+    expect(await hub.read(W, t)).toEqual(NOT_MINE);
+    expect((await hub.read(W2, t)).ok).toBe(true);
+    // then the other name
+    hub.workerStarted('b', 'worker-api-2');
+    expect(thread(t).peer).toEqual({ ...W2, gone: true });
+    expect(await hub.read(W2, t)).toEqual(NOT_MINE);
+    expect(await hub.fetchFile(W2, file)).toEqual(NOT_MINE);
+  });
+
+  test('a name that is not a worker\'s, another box, or garbage changes nothing and never throws', async () => {
+    const { t } = await reported(O, 'billing/worker-api-1', W);
+    await hub.closeThread(t, WORKER_ENDED_REASON);
+    const main = await hub.send(O, 'billing', 'ping');
+    await store.whenIdle();
+    const before = [thread(t), thread(main.threadId)];
+    for (const args of [['b', 'main'], ['o', 'worker-api-1'], ['nope', 'worker-api-1'], ['b', 'worker-api-10'], ['b', 'worker-'], ['b', ['worker-api-1']], ['b'], [], [null, null], [{}, 5]]) {
+      expect(() => hub.workerStarted(...args), JSON.stringify(args)).not.toThrow();
+    }
+    expect([thread(t), thread(main.threadId)]).toEqual(before);
+    expect((await hub.read(W, t)).ok).toBe(true);
+    expect((await hub.read(B, main.threadId)).ok).toBe(true);
+  });
+
+  test('a store that fails on one thread is logged and the other threads of the name are still marked', async () => {
+    const one = await reported(O, 'billing/worker-api-1', W);
+    const two = await reported(O, 'billing/worker-api-1', W);
+    await hub.closeThread(one.t, WORKER_ENDED_REASON);
+    await hub.closeThread(two.t, WORKER_ENDED_REASON);
+    const real = store.sideGone;
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      store.sideGone = (id, side) => { if (id === one.t) throw new Error('disk full'); return real(id, side); };
+      expect(() => hub.workerStarted('b', 'worker-api-1')).not.toThrow();
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(String(logged.mock.calls[0][0])).toContain('disk full');
+    } finally {
+      store.sideGone = real;
+      logged.mockRestore();
+    }
+    expect(thread(two.t).peer).toEqual({ ...W, gone: true });
+    expect(await hub.read(W, two.t)).toEqual(NOT_MINE);
+  });
+});
+
+// The same through the real starter (the harness wires `onStarted` to the hub as index.js does).
+describe('agentMailHub: the starter hands a worker name out again', () => {
+  let w; let ac;
+  const MIN = 60_000;
+  const W = { boxId: 'b', session: 'worker-api-1' };
+  const RECORD = { projects: [{ name: 'api' }], mailStart: true, max: 3, closeIdleMin: 5 };
+  const NOT_MINE = { ok: false, text: refusalText('not-a-participant') };
+  const thread = (t) => w.store.thread(t);
+  const listed = () => [pane('main', 'zsh'), pane('worker-api-1', 'claude')];
+  const benchHas = (name) => {
+    try {
+      w.bench.tmux('has-session', '-t', `=${name}`);
+      return true;
+    } catch { return false; }
+  };
+  async function settle() {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  }
+  const look = async () => { w.look('b'); await settle(); };
+
+  beforeEach(async () => {
+    w = await createMailHarness({ holdMs: 600_000 }, { workers: { b: RECORD }, installed: ['b'], sessions: { b: [pane('main', 'zsh')] } });
+    w.marks.b = {};
+    ac = new AbortController();
+  });
+  afterEach(async () => { ac.abort(); await w.cleanup(); });
+
+  // O sends a fresh worker a task; it comes up as worker-api-1, takes the task on `pane` and works.
+  async function freshWorker(pane_ = '%3') {
+    const r = await w.hub.send(O, 'billing', 'build the api', { fresh: '' });
+    expect(r.ok, r.text).toBe(true);
+    expect(thread(r.threadId).peer).toEqual(W);
+    expect(benchHas('worker-api-1')).toBe(true);
+    w.sessions.b = listed();
+    w.marks.b = { 'worker-api-1': mark('ready', 'start') };
+    const got = await w.hub.waitMail(W, pane_, ac.signal);
+    expect(got.messageId).toBe(thread(r.threadId).messages[0].id);
+    expect(await w.hub.ack(W, got.messageId)).toBe(true);
+    w.marks.b['worker-api-1'] = mark('working');
+    await look();
+    return r.threadId;
+  }
+
+  test('a second fresh send that gets worker-api-1 again: the new worker is no side of the first one\'s thread, and is one of its own', async () => {
+    const t = await freshWorker();
+    const fid = await w.stage(W, 'fix.patch', Buffer.from('diff --git a/x b/x\n'));
+    expect((await w.hub.reply(W, t, 'done, patch attached', { files: [fid] })).ok).toBe(true);
+    await w.hub.read(O, t);
+    // the worker ends on the box, and is judged gone
+    w.bench.tmux('kill-session', '-t', '=worker-api-1');
+    w.sessions.b = [pane('main', 'zsh')];
+    w.marks.b = {};
+    await look();
+    w.clock += 2 * MIN;
+    await look();
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON, peer: W });
+    expect(w.hub.openWorkerNames('b')).toEqual([]);
+
+    const t2 = await freshWorker('%4');
+
+    expect(t2).not.toBe(t);
+    expect(thread(t).peer).toEqual({ ...W, gone: true });
+    expect(thread(t2).peer).toEqual(W);
+    expect(await w.hub.read(W, t)).toEqual(NOT_MINE);
+    expect(await w.hub.fetchFile(W, fid)).toEqual(NOT_MINE);
+    expect((await w.hub.read(W, t2)).ok).toBe(true);
+    expect(await w.hub.fetchFile(O, fid)).toMatchObject({ ok: true, name: 'fix.patch' });
+  });
+
+  // The old thread no longer names the new worker, so nothing that happens on it is the new worker's
+  // mail: the lead taking the old worker's report must not restart the new worker's idle time.
+  test.each([['the same hub', false], ['a hub built again on the same store', true]])('the lead reading the old worker\'s thread does not delay the new worker\'s idle close (%s)', async (_, restart) => {
+    const t = await freshWorker();
+    expect((await w.hub.reply(W, t, 'done: the first build')).ok).toBe(true);
+    // the worker ends with its report not yet taken: the thread closes and keeps it for the lead
+    w.bench.tmux('kill-session', '-t', '=worker-api-1');
+    w.sessions.b = [pane('main', 'zsh')];
+    w.marks.b = {};
+    await look();
+    w.clock += 2 * MIN;
+    await look();
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    expect(thread(t).messages[1]).toMatchObject({ from: 'peer', state: 'queued' });
+
+    const t2 = await freshWorker('%4');
+    expect(thread(t).peer).toEqual({ ...W, gone: true });
+    if (restart) {
+      await w.store.whenIdle();
+      w.hub = w.makeHub();
+    }
+    // the new worker reports and goes quiet; the lead takes that report at once
+    expect((await w.hub.reply(W, t2, 'done: the second build')).ok).toBe(true);
+    w.marks.b['worker-api-1'] = mark('ready');
+    await look();
+    await w.hub.read(O, t2);
+    // four minutes on, the lead reads the OLD thread
+    w.clock += 4 * MIN;
+    expect((await w.hub.read(O, t)).ok).toBe(true);
+    expect(thread(t).messages[1]).toMatchObject({ state: 'delivered', deliveredAt: w.clock });
+    await look();
+    expect(benchHas('worker-api-1')).toBe(true);
+    w.clock += MIN;
+    await look();
+    expect(benchHas('worker-api-1')).toBe(false);
+    expect(thread(t2)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
+  });
+
+  test('the operator\'s own start hands the name out too', async () => {
+    const t = await freshWorker();
+    await w.hub.read(O, t);
+    expect(await w.hub.closeThread(t)).toBe(true);
+    w.bench.tmux('kill-session', '-t', '=worker-api-1');
+    w.sessions.b = [pane('main', 'zsh')];
+    w.marks.b = {};
+    await look();
+    w.clock += 2 * MIN;
+    await look();
+    const box = w.boxes.find((b) => b.id === 'b');
+    expect(await w.workers.start(box, { project: 'api' })).toMatchObject({ ok: true, session: 'worker-api-1' });
+    expect(thread(t).peer).toEqual({ ...W, gone: true });
+    w.marks.b = { 'worker-api-1': mark('ready', 'start') };
+    expect(await w.hub.read(W, t)).toEqual(NOT_MINE);
+  });
+
+  test('what the hub remembered about the name is not the new worker\'s: a not-mail answer to the old one does not keep the new one open', async () => {
+    const answers = [];
+    const c = { start: (...a) => w.workers.start(...a), close: (...a) => { const p = w.workers.close(...a); p.then((res) => answers.push(res)); return p; } };
+    w.hub = w.makeHub({ workers: c });
+    // the operator's own worker-api-1: quiet for five minutes, asked to close, answers not-mail
+    const box = w.boxes.find((b) => b.id === 'b');
+    expect(await w.workers.start(box, { project: 'api' })).toMatchObject({ ok: true, session: 'worker-api-1' });
+    w.sessions.b = listed();
+    w.marks.b = { 'worker-api-1': mark('ready') };
+    await look();
+    w.clock += 5 * MIN;
+    await look();
+    expect(answers).toEqual([{ ok: false, code: 'not-mail' }]);
+    // it ends; the hub's next looks see no complete listing, so they prune nothing
+    w.bench.tmux('kill-session', '-t', '=worker-api-1');
+    w.marks.b = {};
+    w.sessions.b = [pane('main', 'zsh')];
+    w.panes.b = null;
+    w.clock += 2 * MIN;
+    await look();
+    // a message starts the next worker under the same name
+    const t = await (async () => {
+      const r = await w.hub.send(O, 'billing', 'build the api', { fresh: '' });
+      expect(r.ok, r.text).toBe(true);
+      expect(thread(r.threadId).peer).toEqual(W);
+      return r.threadId;
+    })();
+    delete w.panes.b;
+    w.sessions.b = listed();
+    w.marks.b = { 'worker-api-1': mark('ready', 'start') };
+    const got = await w.hub.waitMail(W, '%3', ac.signal);
+    expect(await w.hub.ack(W, got.messageId)).toBe(true);
+    expect((await w.hub.reply(W, t, 'done')).ok).toBe(true);
+    w.marks.b['worker-api-1'] = mark('ready');
+    await look();
+    await w.hub.read(O, t);
+    w.clock += 5 * MIN;
+    await look();
+    expect(answers).toEqual([{ ok: false, code: 'not-mail' }, { ok: true }]);
+    expect(benchHas('worker-api-1')).toBe(false);
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
   });
 });
 

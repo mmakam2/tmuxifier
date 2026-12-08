@@ -47,6 +47,9 @@ import {
 //   openWorkerNames(boxId)         the worker names of the box a live thread still names (open, or
 //                                  closed and holding something kept for that name as starter), which
 //                                  a new worker must not take (Idle workers, below)
+//   workerStarted(boxId, session)  the starter handed that worker name out: the session now under it
+//                                  is no side of the threads that named the earlier holder (A worker
+//                                  name handed out again, below)
 //   policyChanged()                closes every open thread whose permission is gone; drops what a
 //                                  closed thread kept for a starter whose box is no longer listed
 //   boxRemoved(boxId)              closes the box's threads, drops what closed threads kept for its
@@ -414,6 +417,28 @@ import {
 // mail is addressed by name: until the old thread closes (worker ended, worker closed, the operator)
 // and nothing it kept for that name is left (taken, or dropped once the name's session is judged gone
 // or idle-closed), a new session under that name would inherit its mail.
+//
+// A worker name handed out again (issue #44; docs/superpowers/specs/2026-12-08-worker-name-reuse-design.md).
+// The reservation above keeps mail and notes from the next holder of a name, but a thread records
+// its sides by box and session name only, so once the name is free the next worker under it would
+// still be, by name, a side of every old thread: `read` would show it the text and, where the
+// earlier worker started the thread, `fetchFile` the other side's files. The starter says when it
+// hands a name out (`onStarted`, wired to `workerStarted(boxId, session)` in index.js), and it does
+// so only after its script found no session of that name: the earlier holder is gone at that
+// moment. `workerStarted` then, for each thread naming the name: ends it as a gone worker's
+// (`workerGone`) if it is still live for the name (`liveFor`; the reservation's read is best-effort,
+// so this is the backstop: an open thread closes `worker ended` with its note, a closed one drops
+// what it kept for the name); marks each side naming it gone in the store (`sideGone`); and takes
+// the thread out of the name's `naming` and `pending` entries. `sideOf` never answers with a side
+// marked gone, so every call that asks whose thread it is refuses the new holder as a stranger
+// (`not-a-participant`), and `indexNaming` leaves such a side out, so after a restart the thread
+// neither holds the name nor counts in the new worker's idle test. The other side is untouched: a
+// lead still reads its closed thread and fetches its worker's files. The name's observations go
+// with the old holder as well: its quiet time, its `not-mail`, `attached` and failed-close
+// memories (otherwise pruned only by a complete listing that no longer shows the name) and its gone
+// hold. It runs before the hub's own send makes the new worker's thread (the starter calls it
+// before it answers), so that thread is never touched. Not covered: a name handed out while
+// messaging is off (no hub to tell), and a `worker-…` session made by hand (no starter).
 //
 // Files (attachments design 5.3, 5.4). A message may carry up to MAX_FILES_PER_MESSAGE files that
 // rest on the host: `files` (agentMailFiles.js) holds the bytes and what is staged, and the store's
@@ -805,11 +830,12 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   // ---- threads ----
 
-  // 'starter' | 'peer' | null
+  // 'starter' | 'peer' | null. A side marked gone is nobody's: the session now under that name is
+  // another worker (header: A worker name handed out again).
   function sideOf(thread, me) {
     if (!thread) return null;
     for (const side of SIDES) {
-      if (thread[side].boxId === me.boxId && thread[side].session === me.session) return side;
+      if (thread[side].gone !== true && thread[side].boxId === me.boxId && thread[side].session === me.session) return side;
     }
     return null;
   }
@@ -1078,9 +1104,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return out;
   }
 
-  // A thread the hub made, or found in the store at boot, goes into `naming` under both its sides.
+  // A thread the hub made, or found in the store at boot, goes into `naming` under both its sides,
+  // a side marked gone left out: the thread no longer names the session under that name.
   function indexNaming(thread) {
-    for (const side of SIDES) naming.add(thread[side].boxId, thread[side].session, thread.id);
+    for (const side of SIDES) if (thread[side].gone !== true) naming.add(thread[side].boxId, thread[side].session, thread.id);
   }
 
   // The threads, open or closed, that name `me` ({ boxId, session }) on either side, each read
@@ -1225,7 +1252,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // The indexes, from the store as loaded.
   for (const t of store.threads()) {
     indexNaming(t);
-    for (const side of SIDES) if (deliverable(t, side).length > 0) pending.add(t[side].boxId, t[side].session, t.id);
+    for (const side of SIDES) if (t[side].gone !== true && deliverable(t, side).length > 0) pending.add(t[side].boxId, t[side].session, t.id);
     if (watchedMessage(t, now()) !== null) watching.add(t.peer.boxId, t.peer.session, t.id);
   }
 
@@ -1940,6 +1967,39 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
+  // The starter just started `session` on `boxId` (agentWorkers.js `onStarted`): no session of that
+  // name existed a moment before, so whoever the threads naming it were with is gone, and the session
+  // now under the name is another worker (header: A worker name handed out again). A thread still
+  // live for the name ends first as a gone worker's does; then each side naming it is marked gone,
+  // and the thread leaves the name's indexes. What the hub observed of the name goes too. Synchronous;
+  // never throws: a throw about one thread is logged and the others are still done.
+  function workerStarted(boxId, session) {
+    try {
+      if (typeof boxId !== 'string' || boxId === '' || !isWorkerSession(session)) return;
+      const me = { boxId, session };
+      const at = now();
+      for (const t of threadsNaming(me)) {
+        try {
+          if (liveFor(t, me)) workerGone(t, me, at);
+          for (const side of SIDES) {
+            if (t[side].boxId === boxId && t[side].session === session) store.sideGone(t.id, side);
+          }
+          naming.delete(boxId, session, t.id);
+          pending.delete(boxId, session, t.id);
+        } catch (e) {
+          console.error(`[tmuxifier] agent mail: taking thread ${t.id} from the reused name ${session} failed: ${e?.message ?? e}`);
+        }
+      }
+      held.clear(goneKey(boxId, session));
+      quietSince.get(boxId)?.delete(session);
+      notMail.get(boxId)?.delete(session);
+      attachedAt.get(boxId)?.delete(session);
+      closeFailed.get(boxId)?.delete(session);
+    } catch (e) {
+      console.error(`[tmuxifier] agent mail: handling the start of ${String(session)} failed: ${e?.message ?? e}`);
+    }
+  }
+
   // The worker-shaped sessions of `boxId` that a thread live for them (`liveFor`) still names, either
   // side: a new worker must not take such a name (header: Idle workers). Never throws.
   function openWorkerNames(boxId) {
@@ -2050,5 +2110,6 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     who, send, reply, read, inbox, stageFile, fetchFile,
     waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, boxReaddressed, closeThread, listening, threadStatus, prune,
     openWorkerNames,
+    workerStarted,
   };
 }
