@@ -584,20 +584,23 @@ describe('agentMailHub files: after a worker close', () => {
     expect(await hub.fetchFile(O, withdrawn.report)).toEqual({ ok: false, text: closedBy('closed-withdrawn') });
   });
 
-  test('a report the worker close dropped (still queued at the close): its file is refused as any dropped message\'s', async () => {
+  // Either worker close keeps a report its lead had not taken (issue #43 for the idle close), so its
+  // file is the starter's to fetch, as a delivered report's is.
+  test.each([WORKER_CLOSED_REASON, WORKER_ENDED_REASON])('closed "%s" with the report still queued: it is kept, and the starter fetches its file', async (reason) => {
     const { t, report } = await reported(false);
-    expect(await hub.closeThread(t, WORKER_CLOSED_REASON)).toBe(true);
-    expect(store.findFile(report).state).toBe('dropped');
-    expect(await hub.fetchFile(O, report)).toEqual({ ok: false, text: OUTSIDE });
+    expect(await hub.closeThread(t, reason)).toBe(true);
+    expect(store.findFile(report).state).toBe('queued');
+    expect(await hub.fetchFile(O, report)).toMatchObject({ ok: true, name: 'shot.png', size: PNG.length });
+    expect(await hub.fetchFile(B, report)).toEqual({ ok: false, text: agentStatusPhrase(ROLE_KIND[reason], { role: 'peer' }) });
   });
 
-  test('a kept report whose permission is gone: refused as the close reads, and nothing about the thread changes', async () => {
+  test.each([WORKER_CLOSED_REASON, WORKER_ENDED_REASON])('closed "%s", a kept report whose permission is gone: refused as the close reads, and nothing about the thread changes', async (reason) => {
     const { t, report } = await reported(false);
-    expect(await hub.closeThread(t, WORKER_ENDED_REASON)).toBe(true);
+    expect(await hub.closeThread(t, reason)).toBe(true);
     expect(store.findFile(report).state).toBe('queued');
     await h.setPolicy('b', { receive: false, receiveFrom: ['o'] });
-    expect(await hub.fetchFile(O, report)).toEqual({ ok: false, text: agentStatusPhrase('closed-worker-ended', { role: 'starter' }) });
-    expect(store.thread(t)).toMatchObject({ state: 'closed', reason: WORKER_ENDED_REASON });
+    expect(await hub.fetchFile(O, report)).toEqual({ ok: false, text: agentStatusPhrase(ROLE_KIND[reason], { role: 'starter' }) });
+    expect(store.thread(t)).toMatchObject({ state: 'closed', reason });
     expect(store.findFile(report).state).toBe('queued');
   });
 

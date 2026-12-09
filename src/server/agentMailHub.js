@@ -3,7 +3,7 @@ import { mayStart } from './agentMailPolicy.js';
 import { STORAGE_REASON, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from './agentMailStore.js';
 import { agentKindOf } from './agentKind.js';
 import {
-  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, NOTE_ENDED_MS, NOTE_GONE_MS,
+  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, NOTE_ENDED_MS, NOTE_GONE_MS, NOTE_WATCH_MS,
 } from './agentMailWatch.js';
 import { isWorkerSession, workerQuiet, CLOSE_IDLE_MIN, CLOSE_IDLE_MAX } from './agentWorkerRules.js';
 import { START_CODES, MAIL_ORIGIN } from './agentWorkers.js';
@@ -289,6 +289,20 @@ import {
 // or the starter's newest message is another one), so no hand-off or ack can deliver it afterwards;
 // a note already delivered stays, and keeps that silence noted.
 //
+// A note nobody takes expires (issue #43). A note says what a session was doing at one moment, and it
+// waits for its thread's starter like mail: with no end to that wait, a lead whose session was gone
+// for good held its worker open for ever (an undelivered entry keeps a worker from the idle close),
+// and a new conversation in that session days later was handed a note about a thread it had never
+// seen. So an undelivered note (`queued` or `handed`) is `dropped` once it is NOTE_WATCH_MS (24 h)
+// old, the same day a message is watched for: `expireNotes`, at every `boxChanged`, over the box's
+// `pending` threads, before anything of the look is handed, and once when the hub is built, for a day
+// that passed while Tmuxifier was down. An undelivered note is always in `pending` under its thread's
+// starter, so the look at the STARTER's box is the one that is sure to find it (`pending` is a
+// superset: a look at the other box may hold the thread too, and drops the note as well).
+// Open or closed alike: the note a `worker ended` close kept goes the same way. Only notes expire: a
+// message an agent wrote waits as before. The silence earns no second note, since its message is no
+// longer watched by then, and the status line falls back to what the receiver is doing now.
+//
 // A worker that is gone (worker status notes spec 7.4, 11a). A worker's session
 // (`isWorkerSession`: `worker-<project>-<n>`) is never put back, but its name is handed out again:
 // the next worker of that project may be `worker-api-1` too. An open thread to the old one would
@@ -315,7 +329,8 @@ import {
 //     thread's status line and the refusal of its next reply.
 // The only things a closed thread still gives (the closed-thread exception): deliverable entries, and
 // files of the worker's non-dropped messages, to the starter only. The entries (`deliverable`): on a
-// `worker ended` close, what the worker's side had already sent and Tmuxifier's own note. The files:
+// worker close (`worker ended`; `worker closed` too, Idle workers below), what the worker's side had
+// already sent and Tmuxifier's own note. The files:
 // after either worker close (`worker closed`, `worker ended`), see Files below. The thread
 // cannot stay open, since the name is handed out again, but the lead must still get a finished
 // worker's report and learn that the worker ended. `pending` keeps such a thread for the starter
@@ -355,10 +370,19 @@ import {
 //     the mail says nothing about a turn the operator started by typing, or about a worker that ended
 //     its turn to wait for a background command; and a restart starts the clock again, which only
 //     ever delays a close;
-//   - its MAIL is idle: no open thread naming it (either side) holds a `queued` or `handed` entry,
-//     whichever way it goes and notes included (a report must reach its lead first), and no closed
-//     thread is still live for it (`liveFor`: a `worker ended` close kept an entry for it as
-//     starter, which the close would drop); across every
+//   - its MAIL is idle: no open thread naming it (either side) holds a `queued` or `handed` entry
+//     that still holds it (`holdsWorker`), and no closed thread is still live for it (`liveFor`: a
+//     worker close kept an entry for it as starter, which the close would drop). An entry addressed
+//     to the worker always holds it, and so does a note (it expires by itself, above). A message the
+//     worker itself sent, its report above all, holds it only while its addressee can still be
+//     expected to take it (issue #43; before, a lead that never came back held its worker open for
+//     ever): not once that session has run no agent for the box's N minutes (`awayFor`), nor once the
+//     message is REPORT_HOLD_MS (24 h) old. "Runs no agent" is `receiverState` `absent`, kept per box
+//     in `awaySince` by `trackAway` at every `boxChanged`, for the sessions mail waits for
+//     (`pending`): the time and the listing clock of the first look that saw it so, lost at any look
+//     that does not (a marker, an agent pane, an unreachable box, no pane listing), and judged only
+//     across a newer read of that box, as every held state is. The report is not lost: the close
+//     keeps it for its lead (`closed`, below). Across every
 //     thread naming it, open or closed, the newest activity (`activeAt`: the newest entry, a note
 //     included, or the close; and every entry's `deliveredAt`) is at least N minutes old, a session
 //     no thread names being idle; and it is not waiting for another agent (`waitingOnOther`, the
@@ -389,7 +413,13 @@ import {
 //               message from its starter (it arrived during the close, and nothing was handed)
 //               ends as a gone worker's does (`workerGone`): the `agent-gone` note, which then reads
 //               "was not delivered", and the `worker ended` close. Every other one closes `worker
-//               closed` through `endThread`, which drops what is undelivered; no note is added and
+//               closed` through `endThread`, after its undelivered notes are dropped (out of date:
+//               the close says what became of the worker). That close drops the starter's
+//               undelivered messages and keeps what the peer's side had sent (agentMailStore.js):
+//               where the session is the PEER, that is its own report, which its lead had not taken
+//               (the lead gone, or the report a day old), and it stays deliverable to the lead
+//               (`deliverable`, `pending`, a `pump`); where it is the STARTER, it is mail for a
+//               session that is gone, dropped at once (`dropLeft`). No note is added and
 //               nothing is logged under Refused (the thread was idle). A closed thread still live
 //               for the session (it kept an entry for it as starter: its peer ended during the
 //               close) drops what it kept (`dropLeft`), so nothing reaches the next holder of the
@@ -410,8 +440,8 @@ import {
 //               line) and goes once it does not, or when a close of the session answers `closed`
 //   anything else (gone, setup-running, busy)   nothing: the next look asks again
 // On every answer but `closed` the record is dropped and the session's mail is offered (`pump`): what
-// queued while nothing was handed to it goes now. `boxRemoved` drops the box's quiet times, the three
-// memories and its record, and so does `boxReaddressed` (the box is another machine: what was seen of
+// queued while nothing was handed to it goes now. `boxRemoved` drops the box's quiet times, its
+// `awaySince`, the three memories and its record, and so does `boxReaddressed` (the box is another machine: what was seen of
 // the old one says nothing about the new), which keeps the threads. The close script's own checks are the
 // last word on the box (agentWorkers.js). Accepted limits (spec 8.3, 10): a worker that asked its
 // lead a question and waits longer than N minutes for the answer is closed (a question and a final
@@ -519,6 +549,9 @@ const CLOSED_KIND = Object.assign(Object.create(null), {
 // The closes an agent reads by its side of the thread (agentStatusPhrase needs the role for them).
 const WORKER_CLOSES = [WORKER_CLOSED_REASON, WORKER_ENDED_REASON];
 const UNDELIVERED = ['queued', 'handed'];
+// How long a message a worker sent, and nobody took, keeps that worker from the idle close (header:
+// Idle workers): the day a message is watched for.
+export const REPORT_HOLD_MS = NOTE_WATCH_MS;
 // What a recipient sees in place of a message that was dropped before it reached it.
 const NOT_DELIVERED = '[not delivered]';
 const SIDES = ['starter', 'peer'];
@@ -1024,11 +1057,12 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const undeliveredFor = (thread, side) => thread.messages.filter((m) => m.from !== side && UNDELIVERED.includes(m.state));
 
   // What `thread` may still deliver to the participant on `side`: everything undelivered of an open
-  // thread; of a closed one only what a `worker ended` close kept for its starter, the worker's side's
-  // undelivered entries (header: A worker that is gone), and nothing else.
+  // thread; of a closed one only what a worker close (`worker ended`, `worker closed`) kept for its
+  // starter, the worker's side's undelivered entries (header: A worker that is gone, Idle workers),
+  // and nothing else.
   function deliverable(thread, side) {
     if (thread.state === 'open') return undeliveredFor(thread, side);
-    if (thread.reason !== WORKER_ENDED_REASON || side !== 'starter') return [];
+    if (!WORKER_CLOSES.includes(thread.reason) || side !== 'starter') return [];
     return undeliveredFor(thread, side);
   }
 
@@ -1059,6 +1093,36 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   function markDelivered(threadId, messageId) {
     store.setMessageState(threadId, messageId, 'delivered', { deliveredAt: now() });
+  }
+
+  // Drops the notes of `thread` nobody took within NOTE_WATCH_MS (header: A note nobody takes
+  // expires). True when it dropped one: the caller's copy of the thread is then out of date.
+  function expireNotes(thread, at) {
+    let dropped = false;
+    for (const n of thread.messages) {
+      if (n.kind !== 'note' || !UNDELIVERED.includes(n.state) || !(at - n.at >= NOTE_WATCH_MS)) continue;
+      store.setMessageState(thread.id, n.id, 'dropped');
+      dropped = true;
+    }
+    return dropped;
+  }
+
+  // The same for every thread that may hold mail for a session of `boxId` (`pending`). A throw about
+  // one thread is logged and the others are still looked at.
+  function expireStep(boxId) {
+    const sessions = pending.box(boxId);
+    if (!sessions) return;
+    const at = now();
+    for (const ids of [...sessions.values()]) {
+      for (const id of [...ids]) {
+        try {
+          const t = store.thread(id);
+          if (t) expireNotes(t, at);
+        } catch (e) {
+          console.error(`[tmuxifier] agent mail: expiring the notes of thread ${id} failed: ${e.message}`);
+        }
+      }
+    }
   }
 
   // Was the starter's message a note is about (the newest one before the note) delivered?
@@ -1263,7 +1327,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   prune();
 
   // The indexes, from the store as loaded.
-  for (const t of store.threads()) {
+  for (const loaded of store.threads()) {
+    // A note that went stale while Tmuxifier was down is never indexed as mail (header).
+    const t = expireNotes(loaded, now()) ? store.thread(loaded.id) : loaded;
     indexNaming(t);
     for (const side of SIDES) if (t[side].gone !== true && deliverable(t, side).length > 0) pending.add(t[side].boxId, t[side].session, t.id);
     if (watchedMessage(t, now()) !== null) watching.add(t.peer.boxId, t.peer.session, t.id);
@@ -1781,6 +1847,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   const notMail = new Map(); // box id -> Set of sessions the close answered `not-mail`
   const attachedAt = new Map(); // box id -> Map(session -> when the close answered `attached` or `shared`)
   const closeFailed = new Map(); // box id -> Map(session -> when the close last failed)
+  const awaySince = new Map(); // box id -> Map(session -> { since, seq }): first seen running no agent
 
   // What this look shows about the box's worker sessions: each one `workerQuiet` keeps its quiet
   // time (set at its first quiet look), every other one loses it; an unreachable box or an
@@ -1833,6 +1900,49 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // close) and every entry's delivery.
   const lastActivity = (t) => t.messages.reduce((n, m) => (Number.isFinite(m.deliveredAt) ? Math.max(n, m.deliveredAt) : n), t.activeAt);
 
+  // What this look shows about the sessions of `boxId` that mail waits for (`pending`): one that runs
+  // no agent (`receiverState` `absent`: a reachable box, a pane listing, no mark naming it, no agent
+  // pane of it) keeps the time and the listing clock of the first look that saw it so; every other
+  // one loses its entry, and an unreachable box or one with no pane listing clears them all (header:
+  // Idle workers, "A report its lead does not take").
+  function trackAway(boxId, at) {
+    const sessions = pending.box(boxId);
+    const marks = marksOf(boxId);
+    const panes = panesOf(boxId);
+    if (!sessions || marks === null || !Array.isArray(panes)) {
+      awaySince.delete(boxId);
+      return;
+    }
+    const before = awaySince.get(boxId);
+    const next = new Map();
+    for (const session of sessions.keys()) {
+      if (receiverState({ marks, panes, session }) !== 'absent') continue;
+      next.set(session, before?.get(session) ?? { since: at, seq: seqOf(boxId) });
+    }
+    if (next.size > 0) awaySince.set(boxId, next);
+    else awaySince.delete(boxId);
+  }
+
+  // Has `other` ({ boxId, session }) run no agent for `ms`, as seen at looks at its box across a newer
+  // read of it (with no listing clock, time alone judges, as for every held state)?
+  function awayFor(other, ms, at) {
+    const first = awaySince.get(other.boxId)?.get(other.session);
+    if (!first || !(at - first.since >= ms)) return false;
+    const seq = seqOf(other.boxId);
+    return seq === null || first.seq === null || seq > first.seq;
+  }
+
+  // Does the undelivered entry `m` of open thread `t` still keep worker `me` from the idle close?
+  // Anything addressed to the worker does, and so does a note (it expires by itself). A message the
+  // worker itself sent holds only while its addressee can still be expected to take it: not once that
+  // session has run no agent for the box's idle time, nor once the message is REPORT_HOLD_MS old.
+  function holdsWorker(t, me, m, idleMs, at) {
+    const mine = sideOf(t, me);
+    if (mine === null || m.kind === 'note' || m.from !== mine) return true;
+    if (at - m.at >= REPORT_HOLD_MS) return false;
+    return !awayFor(t[otherSide(mine)], idleMs, at);
+  }
+
   // May worker session `session` of `boxId`, quiet since `since`, be closed for `idleMs` of idleness
   // at `at`? The cheap tests first; the threads are read last (header: Idle workers).
   function idleSession(boxId, session, since, idleMs, at) {
@@ -1847,9 +1957,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const me = { boxId, session };
     const threads = threadsNaming(me);
     // Either direction on an open thread: nothing for it, nor anything of its own (its report, a note)
-    // for the other side. A closed thread still live for it holds an entry kept for it as starter: that
-    // is undelivered mail too, and the close would drop it.
-    if (threads.some((t) => (t.state === 'open' ? t.messages.some((m) => UNDELIVERED.includes(m.state)) : liveFor(t, me)))) return false;
+    // for the other side that still holds it (`holdsWorker`). A closed thread still live for it holds
+    // an entry kept for it as starter: that is undelivered mail too, and the close would drop it.
+    if (threads.some((t) => (t.state === 'open' ? t.messages.some((m) => UNDELIVERED.includes(m.state) && holdsWorker(t, me, m, idleMs, at)) : liveFor(t, me)))) return false;
     if (threads.some((t) => !(at - lastActivity(t) >= idleMs))) return false;
     return !waitingOnOther(threads, me, at);
   }
@@ -1959,13 +2069,27 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
           if (liveFor(t, me)) dropLeft(t);
           continue;
         }
-        if (sideOf(t, me) === 'peer' && t.messages.some((m) => m.from === 'starter' && UNDELIVERED.includes(m.state))) {
+        const side = sideOf(t, me);
+        if (side === 'peer' && t.messages.some((m) => m.from === 'starter' && UNDELIVERED.includes(m.state))) {
           workerGone(t, me, at);
           continue;
+        }
+        // A note not yet taken is out of date: the close says what became of the worker.
+        for (const n of t.messages) {
+          if (n.kind === 'note' && UNDELIVERED.includes(n.state)) store.setMessageState(t.id, n.id, 'dropped');
         }
         endThread(t.id, WORKER_CLOSED_REASON);
         watching.delete(t.peer.boxId, t.peer.session, t.id);
         forget(t.id);
+        // The close kept what the peer's side had sent. Where the worker is the starter that is mail
+        // for a session that is gone, and its name is handed out again: dropped. Where it is the peer,
+        // it is its own report, which its lead had not taken: still for the lead.
+        const closed = store.thread(t.id);
+        if (side === 'starter') dropLeft(closed);
+        else if (deliverable(closed, 'starter').length > 0) {
+          pending.add(closed.starter.boxId, closed.starter.session, closed.id);
+          void pump(closed.starter);
+        }
       } catch (e) {
         console.error(`[tmuxifier] agent mail: closing thread ${t.id} of an idle worker failed: ${e.message}`);
       }
@@ -2034,6 +2158,16 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   function boxChanged(boxId) {
     checkStarts(boxId);
     try {
+      expireStep(boxId);
+    } catch (e) {
+      console.error(`[tmuxifier] agent mail: expiring the notes of a box failed: ${e.message}`);
+    }
+    try {
+      trackAway(boxId, now());
+    } catch (e) {
+      console.error(`[tmuxifier] agent mail: reading which sessions of a box run no agent failed: ${e.message}`);
+    }
+    try {
       judge(boxId);
     } catch (e) {
       console.error(`[tmuxifier] agent mail: judging the threads of a box failed: ${e.message}`);
@@ -2076,6 +2210,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const ids of watching.box(boxId)?.values() ?? []) for (const id of ids) forget(id);
     for (const session of naming.box(boxId)?.keys() ?? []) held.clear(goneKey(boxId, session));
     quietSince.delete(boxId);
+    awaySince.delete(boxId);
     notMail.delete(boxId);
     attachedAt.delete(boxId);
     closeFailed.delete(boxId);
@@ -2099,6 +2234,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     watching.dropBox(boxId);
     for (const session of naming.box(boxId)?.keys() ?? []) held.clear(goneKey(boxId, session));
     quietSince.delete(boxId);
+    awaySince.delete(boxId);
     notMail.delete(boxId);
     attachedAt.delete(boxId);
     closeFailed.delete(boxId);

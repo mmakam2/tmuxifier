@@ -61,13 +61,14 @@ import { validUploadName } from './uploads.js';
 //     `addMessage` does. It takes no caller's words, and `addMessage` cannot write a note. The store does not
 //     refuse a note on an empty thread, but its owner only notes a message it is waiting on, so a note is
 //     never a thread's first entry and `addMessage`'s first-message rule (`task`, then `reply`) is unchanged.
-//   - A close drops what was not delivered, a note included, except for the reason WORKER_ENDED_REASON: the
-//     worker a thread was addressed to has ended, the starter's own undelivered messages are dropped, and
-//     every undelivered entry from the peer's side stays queued (or handed) on the closed thread: what the
-//     worker had already sent (its report, with its files) and the note that says it ended, because they are
-//     for the starter, which must still get a finished worker's report. Whoever closes a thread whose STARTER
-//     is the worker that ended drops those itself (the hub does). WORKER_CLOSED_REASON (a worker closed for
-//     idleness) has no such exception.
+//   - A close drops what was not delivered, a note included, except for the two worker closes,
+//     WORKER_ENDED_REASON and WORKER_CLOSED_REASON: the worker a thread was addressed to has ended, or was
+//     closed for sitting idle; the starter's own undelivered messages are dropped, and every undelivered entry
+//     from the peer's side stays queued (or handed) on the closed thread: what the worker had already sent (its
+//     report, with its files) and a note for the starter, because they are for the starter, which must still
+//     get a finished worker's report (an idle close keeps one since issue #43: a report its lead had not taken
+//     no longer holds the worker open for ever). Whoever closes a thread whose STARTER is the worker that went
+//     drops those itself (the hub does).
 //
 // A side that is gone. A thread names each side by box and session, and a worker's session name is handed out
 // again. When it is, the session now under that name is not the one the thread was with, so the thread's owner
@@ -366,9 +367,9 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     if (t.state === 'closed') return true; // idempotent: the first reason stands
     t.state = 'closed';
     t.reason = reason;
-    // A worker that ended leaves what its side had sent, the note included, deliverable to the starter (see
-    // the header); everything else undelivered goes.
-    const keepPeer = reason === WORKER_ENDED_REASON;
+    // A worker that ended or was closed leaves what its side had sent, a note included, deliverable to the
+    // starter (see the header); everything else undelivered goes.
+    const keepPeer = reason === WORKER_ENDED_REASON || reason === WORKER_CLOSED_REASON;
     for (const m of t.messages) {
       if (keepPeer && m.from === 'peer') continue;
       if (m.state === 'queued' || m.state === 'handed') m.state = 'dropped';

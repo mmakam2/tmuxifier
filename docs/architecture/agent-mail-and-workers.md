@@ -61,7 +61,7 @@ listener.
   validated exactly on load (a note names a known kind, is from `peer`, has an empty body; no other
   message has a `note` key), appended only by `addNote` on an open thread (queued, trimmed and
   `activeAt` as `addMessage`; `addMessage` cannot write one). A close drops everything undelivered,
-  notes included, except `worker ended`, which drops the starter's undelivered messages and keeps
+  notes included, except the two worker closes (`worker ended`, `worker closed`), which drop the starter's undelivered messages and keep
   every undelivered entry of the peer's side (the worker's report, the note) for the starter; the
   hub drops those itself when the worker was the thread's starter. Not a debounced store: flushed
   through its own `whenIdle()`. **Files**: the store is the catalogue and holds no bytes. A message may carry
@@ -199,7 +199,12 @@ listener.
   `noteAllowed` (once per silence, any kind, derived from the thread). A note is delivered as a
   peer message to the starter (`pending`, an open `tmx wait`, a ready waiter, `tmx inbox`/`read`),
   worded through `entryText` → `noteWake`/`noteText`; the peer's `viewFor` leaves notes out; before
-  `reply` adds a message from either side, every undelivered note of the thread is dropped. **A
+  `reply` adds a message from either side, every undelivered note of the thread is dropped. An
+  undelivered note also expires: `expireNotes` drops one `NOTE_WATCH_MS` (24 h) old at every
+  `boxChanged` over the box's `pending` threads (the starter's box is the one sure to hold it),
+  before anything is handed, and once when the hub is built; open or closed threads alike, notes
+  only, never an agent's message (issue #43: an untaken note held its worker open for ever and
+  reached a later conversation of the lead's session). **A
   worker that is gone** (`judgeWorkers`, before the notes): a worker-shaped session that `naming`
   lists, `absent` with no `starts` entry and a live thread, held 120 s under `gone:<box>:<session>`,
   ends every live thread naming it (`workerGone`; a thread is live while open or while it still
@@ -207,7 +212,7 @@ listener.
   (worker wording) when the worker is the peer and the starter's message is unanswered, whatever
   `noteAllowed` says, then `endThread(…, 'worker ended')`; when the worker is the starter, what the
   close kept is dropped (`dropLeft`). A closed thread delivers only that (`deliverable`): on a
-  `worker ended` close, the worker side's undelivered entries and the note, to the starter, in
+  worker close (`worker ended` or `worker closed`), the worker side's undelivered entries and the note, to the starter, in
   thread order; a kept message keeps the permission re-check at hand-off, the note has none.
   `workerGone` is synchronous but not atomic: if `addNote` throws, the stale notes stay dropped
   and the thread stays open, and a fresh hold judges it again. **Idle workers** (read the header's
@@ -226,8 +231,17 @@ listener.
   took away (or replaced) makes the answer write nothing back. `closed` ends every open thread
   naming the session: one where the session is the peer and a starter's message is still queued or
   handed ends as a gone worker's (`workerGone`, note and `worker ended`), every other `worker
-  closed` (no note, nothing logged); a closed thread still keeping entries for the session has them
-  dropped (`dropLeft`); then `onWorkerClosed`. `not-mail` is remembered until a complete listing no
+  closed` (no note, nothing logged; its undelivered notes dropped first). A `worker closed` close
+  keeps what the peer's side had sent, as `worker ended` does: where the session is the peer that
+  is its own untaken report, which stays deliverable to the thread's starter (`deliverable`,
+  `pending`); where it is the starter it is dropped at once (`dropLeft`). A closed thread still
+  keeping entries for the session has them dropped (`dropLeft`); then `onWorkerClosed`. **A report
+  its lead does not take** (issue #43): an undelivered message the worker itself sent keeps it from
+  the close (`holdsWorker`) only while its addressee has not been `absent` for the box's idle
+  minutes (`awaySince`/`trackAway`/`awayFor`: per box, for the sessions in `pending`, first seen
+  time and listing clock, cleared by any look that is not `absent`, by an unreachable box, and by
+  `boxRemoved`/`boxReaddressed`) and the message is under `REPORT_HOLD_MS` (24 h) old; an entry
+  addressed to the worker and a note always hold. `not-mail` is remembered until a complete listing no
   longer shows the session, `attached` and `shared` for `ATTACHED_RETRY_MS` (5 min); `close-failed`, `no-tmux`
   or a throw from `workers.close` is remembered (`closeFailed`) and asked again after
   `CLOSE_RETRY_MS`, logged once per session (the entry goes when a complete listing no longer shows

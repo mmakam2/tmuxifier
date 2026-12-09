@@ -205,8 +205,11 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   `tmx send` waits begins no script and answers `busy` too. A thread
   to a worker closes when the worker is gone, because its name is handed out again; no name is
   handed out while a thread naming it is open or, closed, still keeps something for it, and on a
-  `worker ended` close only what the worker's side had already sent and Tmuxifier's own note stay
-  deliverable, to the thread's starter only. When the starter hands a name out again, the session
+  worker close (`worker ended`, or `worker closed` for idleness) only what the worker's side had
+  already sent and Tmuxifier's own note stay deliverable, to the thread's starter only. A note
+  nobody takes is dropped after 24 h; a report its lead has not taken holds the worker open only
+  while that lead's session still runs an agent and the report is under 24 h old, and the idle
+  close then keeps the report for the lead, never drops it. When the starter hands a name out again, the session
   now under it is no side of the threads that named its earlier holder: that side is marked gone
   on the thread itself (`sideGone`), always after the thread is closed, and `sideOf` never answers
   with it. Whatever a closed thread can still give asks `sideOf`, never a name compared by hand.

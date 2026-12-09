@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { noteWake, noteText, noteLine, renderInbox, wakeText, WORKER_ENDED_ADVICE, WORKER_PEER_ADVICE } from '../src/server/agentMailText.js';
 import { createAgentMailStore } from '../src/server/agentMailStore.js';
 import { createMailHarness, O, B, mark, paneRow } from './helpers/agentMailHarness.js';
+import { NOTE_WATCH_MS } from '../src/server/agentMailWatch.js';
 
 // The hub judging a delivered, unanswered message and telling the thread's starter once (worker
 // status notes spec 7.2, 7.3, 11a). `h.look(id)` is one applied read of a box; a bare
@@ -400,6 +401,91 @@ describe('agentMailHub notes: what keeps a note back', () => {
   });
 });
 
+// Issue #43: a note is about a silence, and goes stale. One nobody took is dropped once it is 24 h
+// old (NOTE_WATCH_MS, the same day a message is watched for), at the next look at its lead's box.
+describe('agentMailHub notes: a note nobody takes expires', () => {
+  const DAY = 86_400_000;
+
+  test('the length of a note\'s life is the watch\'s', () => {
+    expect(NOTE_WATCH_MS).toBe(DAY);
+  });
+
+  test('a queued note one second short of 24 h is still handed', async () => {
+    const { t, n } = await queuedNote();
+    h.clock = n.at + DAY - 1000;
+    h.look('o');
+    expect(liveNotes(t)[0].state).toBe('queued');
+    h.marks.o.main = mark('ready');
+    const got = await h.hub.waitMail(O, '%1', ac.signal);
+    expect(got.messageId).toBe(n.id);
+  });
+
+  test('at 24 h it is dropped at the next look at the lead\'s box, and a lead that comes back is handed nothing', async () => {
+    const { t, n } = await queuedNote();
+    h.clock = n.at + DAY;
+    h.look('o');
+    expect(allNotes(t)).toHaveLength(1);
+    expect(allNotes(t)[0].state).toBe('dropped');
+    h.marks.o.main = mark('ready');
+    const wake = watch(h.hub.waitMail(O, '%1', ac.signal));
+    h.look('o');
+    await flush();
+    expect(wake.done).toBe(false);
+    expect((await h.hub.inbox(O)).text).not.toContain('Tmuxifier');
+    // and the day-old silence earns no second note
+    for (let i = 0; i < 3; i++) { h.clock += ENDED; h.look('b'); h.look('o'); }
+    expect(allNotes(t)).toHaveLength(1);
+  });
+
+  test('a note handed and never confirmed expires too, and its late ack confirms nothing', async () => {
+    const { t, m } = await deliverTask();
+    h.marks.b.main = mark('ready');
+    h.look('b');
+    h.clock += ENDED;
+    const wake = h.hub.waitMail(O, '%1', ac.signal);
+    h.marks.o.main = mark('ready');
+    h.look('b');
+    const got = await wake;
+    const [n] = liveNotes(t);
+    expect(n).toMatchObject({ id: got.messageId, state: 'handed' });
+    h.marks.o.main = mark('working');
+    h.clock = n.at + DAY;
+    h.look('o');
+    expect(allNotes(t)[0].state).toBe('dropped');
+    expect(await h.hub.ack(O, n.id)).toBe(false);
+    expect(allNotes(t)[0].state).toBe('dropped');
+    expect(entries(t).find((x) => x.id === m.id).state).toBe('delivered');
+  });
+
+  test('only notes expire: a reply waiting just as long is still delivered', async () => {
+    const { t } = await deliverTask();
+    expect((await h.hub.reply(B, t, 'the totals are right')).ok).toBe(true);
+    h.clock += 3 * DAY;
+    h.look('o');
+    h.look('b');
+    const reply = entries(t).find((x) => x.from === 'peer');
+    expect(reply.state).toBe('queued');
+    h.marks.o.main = mark('ready');
+    expect((await h.hub.waitMail(O, '%1', ac.signal)).messageId).toBe(reply.id);
+  });
+
+  test('a note that passed 24 h while Tmuxifier was down is dropped when the hub is built', async () => {
+    const { t, n } = await queuedNote();
+    await h.store.whenIdle();
+    h.clock = n.at + DAY;
+    const reloaded = createAgentMailStore({ dataDir: h.dir, now: () => h.clock });
+    await reloaded.load();
+    h.store = reloaded;
+    h.hub = h.makeHub({ store: reloaded });
+    expect(allNotes(t)[0].state).toBe('dropped');
+    h.marks.o.main = mark('ready');
+    const wake = watch(h.hub.waitMail(O, '%1', ac.signal));
+    await flush();
+    expect(wake.done).toBe(false);
+    await reloaded.whenIdle();
+  });
+});
+
 describe('agentMailHub notes: a restart', () => {
   test('a handed note is offered again after a reload, handed once, and no second note follows', async () => {
     const { t, n } = await queuedNote();
@@ -650,6 +736,23 @@ describe('agentMailHub notes: a worker that is gone', () => {
     expect(await h.hub.waitMail(O, '%1', ac.signal)).toEqual({ messageId: n.id, text: noteWake({ messageId: n.id, ...workerNote(t, true) }) });
     expect(await h.hub.ack(O, n.id)).toBe(true);
     await reloaded.whenIdle();
+  });
+
+  test('the note a worker-ended close kept for the lead expires after 24 h too', async () => {
+    const { t } = await deliverWorkerTask();
+    workerEnds();
+    lookGone();
+    const [n] = allNotes(t);
+    expect(n.state).toBe('queued');
+    h.clock = n.at + 86_400_000;
+    h.look('o');
+    expect(allNotes(t)[0].state).toBe('dropped');
+    h.marks.o.main = mark('ready');
+    const wake = watch(h.hub.waitMail(O, '%1', ac.signal));
+    await flush();
+    expect(wake.done).toBe(false);
+    // the lead still learns it from the closed thread
+    expect((await h.hub.read(O, t)).text).toContain('closed: worker ended');
   });
 
   test('billing/main gone: its thread stays open and its note is not a worker\'s', async () => {

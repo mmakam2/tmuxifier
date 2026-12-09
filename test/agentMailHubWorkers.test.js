@@ -1136,7 +1136,7 @@ describe('agentMailHub: closing an idle worker', () => {
     notClosed(t);
   });
 
-  test('its own report, not yet taken by its lead, prevents it', async () => {
+  test('its own report, not yet taken by a lead that still runs an agent, prevents it', async () => {
     const t = await startWorker();
     expect((await w.hub.reply(W, t, 'done: the api is built')).ok).toBe(true);
     w.marks.b['worker-api-1'] = mark('ready');
@@ -1145,6 +1145,153 @@ describe('agentMailHub: closing an idle worker', () => {
     await look();
     notClosed(t);
     expect(thread(t).messages.at(-1).state).toBe('queued');
+  });
+
+  // Issue #43, the report half. A report the worker sent holds it open only while its lead can still
+  // be expected to take it: the lead's session runs an agent, and the report is under 24 h old. Then
+  // the worker closes like any idle one, and the close keeps the report for the lead.
+  const DAY = 24 * 60 * MIN;
+  const report = (t) => thread(t).messages.find((m) => m.from === 'peer' && m.kind !== 'note');
+  // The worker reports and goes quiet; nobody takes the report. Returns when.
+  async function reported(t, files = []) {
+    const rep = await w.hub.reply(W, t, 'done: the api is built', { files });
+    expect(rep.ok, rep.text).toBe(true);
+    w.marks.b['worker-api-1'] = mark('ready');
+    await look();
+    return w.clock;
+  }
+  // The lead's session (orders/main) runs no agent any more: no marker names it, its pane is a shell.
+  const leadGone = () => { w.marks.o = {}; w.panes.o = [paneRow('main', '%1', 'zsh')]; };
+  const leadBack = (state = 'working') => { w.marks.o = { main: mark(state) }; delete w.panes.o; };
+  const closedKeepingTheReport = (t) => {
+    expect(c.closes).toEqual(['worker-api-1']);
+    expect(benchHas('worker-api-1')).toBe(false);
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
+    expect(report(t).state).toBe('queued');
+  };
+
+  test('the lead gone for the box\'s idle minutes: the worker closes, the report is kept, and the lead is handed it when its session runs an agent again', async () => {
+    const t = await startWorker();
+    const from = await reported(t);
+    w.clock = from + MIN;
+    leadGone();
+    w.look('o'); // first seen gone, one minute after the report
+    w.clock = from + 6 * MIN - 1000;
+    w.look('o');
+    await look();
+    notClosed(t);
+    w.clock = from + 6 * MIN;
+    w.look('o');
+    await look();
+    closedKeepingTheReport(t);
+    expect(w.closedWorkers).toEqual(['b']);
+    expect(w.hub.openWorkerNames('b')).toEqual([]);
+
+    leadBack('ready');
+    const got = await w.hub.waitMail(O, '%1', ac.signal);
+    expect(got.messageId).toBe(report(t).id);
+    expect(got.text).toContain('done: the api is built');
+    expect(await w.hub.ack(O, got.messageId)).toBe(true);
+    expect(report(t).state).toBe('delivered');
+    const read = (await w.hub.read(O, t)).text;
+    expect(read).toContain('done: the api is built');
+    expect(read).toContain('closed: worker closed');
+    expect(w.hub.threadStatus(thread(t), 'starter')).toContain('closed: the worker was closed after sitting idle');
+  });
+
+  test('a lead back inside those minutes starts the count over', async () => {
+    const t = await startWorker();
+    const from = await reported(t);
+    leadGone();
+    w.look('o');
+    w.clock = from + 3 * MIN;
+    leadBack();
+    w.look('o');
+    w.clock = from + 4 * MIN;
+    leadGone();
+    w.look('o');
+    w.clock = from + 8 * MIN;
+    w.look('o');
+    await look();
+    notClosed(t);
+    w.clock = from + 9 * MIN;
+    w.look('o');
+    await look();
+    closedKeepingTheReport(t);
+  });
+
+  test('looks at one read of the lead\'s box judge nothing: it takes a newer read', async () => {
+    const t = await startWorker();
+    const from = await reported(t);
+    leadGone();
+    w.look('o');
+    w.clock = from + 10 * MIN;
+    w.hub.boxChanged('o'); // the same read, looked at again
+    await look();
+    notClosed(t);
+    w.look('o');
+    await look();
+    closedKeepingTheReport(t);
+  });
+
+  test('an unreachable lead box, or a lead still starting (an agent pane, no marker yet), is not gone', async () => {
+    const t = await startWorker();
+    const from = await reported(t);
+    delete w.marks.o; // unreachable
+    w.look('o');
+    w.clock = from + 10 * MIN;
+    w.look('o');
+    await look();
+    notClosed(t);
+    w.marks.o = {};
+    w.panes.o = [paneRow('main', '%1', 'claude')];
+    w.look('o');
+    w.clock = from + 20 * MIN;
+    w.look('o');
+    await look();
+    notClosed(t);
+  });
+
+  test('a lead that still runs an agent and never takes the report: held for 24 h, then closed, the report and its file kept', async () => {
+    const t = await startWorker();
+    const fid = await w.stage(W, 'api.patch', Buffer.from('diff --git a/x b/x\n'));
+    const from = await reported(t, [fid]);
+    w.clock = from + DAY - 1000;
+    w.look('o');
+    await look();
+    notClosed(t);
+    w.clock = from + DAY;
+    await look();
+    closedKeepingTheReport(t);
+    expect(await w.hub.fetchFile(O, fid)).toMatchObject({ ok: true, name: 'api.patch' });
+    w.marks.o.main = mark('ready');
+    expect((await w.hub.waitMail(O, '%1', ac.signal)).messageId).toBe(report(t).id);
+  });
+
+  test('the name handed out again while the report waits: the lead still gets the old worker\'s report, the new worker none of it', async () => {
+    const t = await startWorker();
+    const from = await reported(t);
+    leadGone();
+    w.look('o');
+    w.clock = from + 5 * MIN;
+    w.look('o');
+    await look();
+    closedKeepingTheReport(t);
+    w.sessions.b = [pane('main', 'zsh')];
+    w.marks.b = {};
+    await look();
+    leadBack();
+    const r = await w.hub.send(O, 'billing', 'the next task', { fresh: '' });
+    expect(r.ok, r.text).toBe(true);
+    expect(thread(r.threadId).peer).toEqual(W);
+    expect(thread(t).peer).toEqual({ ...W, gone: true });
+    expect(report(t).state).toBe('queued');
+    w.sessions.b = listed();
+    w.marks.b = { 'worker-api-1': mark('ready', 'start') };
+    expect((await w.hub.read(W, t)).ok).toBe(false);
+    expect((await w.hub.waitMail(W, '%4', ac.signal)).messageId).toBe(thread(r.threadId).messages[0].id);
+    w.marks.o.main = mark('ready');
+    expect((await w.hub.waitMail(O, '%1', ac.signal)).messageId).toBe(report(t).id);
   });
 
   test('the thread\'s last delivery 4 minutes ago prevents it; a minute later it closes', async () => {
@@ -1205,6 +1352,36 @@ describe('agentMailHub: closing an idle worker', () => {
     await look();
     expect(fake).toBe(true);
     notClosed(t);
+  });
+
+  // Issue #43: an undelivered note used to hold its worker open for good when the lead's session
+  // never took it. A note expires after 24 h (agentMailHub.js, "A note nobody takes expires").
+  test('a silent worker whose lead never takes the note: held while the note waits, closed once the note has expired', async () => {
+    const DAY = 24 * 60 * MIN;
+    const t = await startWorker();
+    w.marks.b['worker-api-1'] = mark('ready');
+    await look();
+    w.clock += MIN;
+    await look();
+    const note = () => thread(t).messages.find((m) => m.kind === 'note');
+    expect(note()).toMatchObject({ note: 'turn-ended', state: 'queued' });
+    const noted = note().at;
+    w.clock = noted + DAY - 1000;
+    w.look('o');
+    await look();
+    notClosed(t);
+    expect(note().state).toBe('queued');
+    w.clock = noted + DAY;
+    w.look('o'); // the lead's box: the note is dropped there
+    expect(note().state).toBe('dropped');
+    await look();
+    expect(c.closes).toEqual(['worker-api-1']);
+    expect(benchHas('worker-api-1')).toBe(false);
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
+    // the lead, should it come back, is handed nothing and reads the close
+    w.marks.o.main = mark('ready');
+    expect((await w.hub.inbox(O)).text).not.toContain('Tmuxifier');
+    expect(w.hub.threadStatus(thread(t), 'starter')).toContain('closed: the worker was closed after sitting idle');
   });
 
   test('a turn longer than N that ends silently: no close at its first quiet look, the note at one minute, the close N minutes after the lead got it', async () => {
@@ -1828,6 +2005,28 @@ describe('agentMailHub: closing an idle worker', () => {
     k.release();
     await settle();
     expect(k.answers).toEqual([{ ok: true }]);
+    expect(late().state).toBe('dropped');
+    expect(w.hub.openWorkerNames('b')).toEqual([]);
+  });
+
+  // A worker close keeps what the worker's side had sent, for the thread's starter. Where the worker
+  // closed IS the starter, nothing may be kept: it would be for the next holder of its name.
+  test('a reply to a thread the worker itself started, arriving during its close, is dropped with the close', async () => {
+    const k = gated();
+    const t = await startWorker();
+    const sub = await delegate();
+    await w.hub.read(P, sub);
+    expect((await w.hub.reply(P, sub, 'the tests are written')).ok).toBe(true);
+    await w.hub.read(W, sub);
+    const from = await answered(t);
+    await closeUnderWay(k, from);
+    expect((await w.hub.reply(P, sub, 'one more thing')).ok).toBe(true);
+    const late = () => thread(sub).messages.at(-1);
+    expect(late()).toMatchObject({ from: 'peer', state: 'queued' });
+    k.release();
+    await settle();
+    expect(k.answers).toEqual([{ ok: true }]);
+    expect(thread(sub)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
     expect(late().state).toBe('dropped');
     expect(w.hub.openWorkerNames('b')).toEqual([]);
   });

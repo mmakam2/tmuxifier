@@ -335,6 +335,13 @@ never repeats a note. The skill tells the agent that a note is not from the othe
 an instruction and needs no acknowledgement, so two agents are never woken back and forth by
 notes.
 
+**A note nobody takes lasts a day.** A note says what a session was doing at one moment. When the
+agent that started the thread has not taken it 24 hours after it was written, because its session
+is gone, or runs no agent any more, the note is dropped: it shows as `dropped` in the Messages
+drawer and is never handed to anyone. A new conversation started in that session days later is
+therefore not woken with a note about a thread it never saw; the thread's status still says where
+its message stands. Only notes go this way: a message an agent wrote waits until it is taken.
+
 ### What is not noted
 
 - **A prompt.** A receiving session waiting on its operator wakes nobody: you get the "blocked"
@@ -890,10 +897,11 @@ mark could not be set are never closed automatically. Close those by hand.
   waiting for you, or you attaching to it starts the clock again, and so does a status read that
   cannot reach the box. The clock is kept in memory: a Tmuxifier restart starts it again, which
   only ever delays a close.
-- **Its mail is quiet**: no message to or from it, in a thread still open, is waiting or handed
-  over and not yet confirmed, Tmuxifier's notes included; no closed thread still keeps a note or a
-  report for it (it gave work to another worker that has ended since, and has not taken what that
-  thread kept); the newest activity on every thread that
+- **Its mail is quiet**: no message to it, in a thread still open, is waiting or handed over and
+  not yet confirmed, and neither is a note of Tmuxifier's; no message it sent itself is still
+  waiting for an agent that can be expected to take it (see **A report nobody takes**, below); no
+  closed thread still keeps a note or a report for it (it gave work to another worker that has
+  ended since, and has not taken what that thread kept); the newest activity on every thread that
   names it, open or closed (a message, a note, a delivery, a close), is at least that many minutes
   old; and it is not waiting for another agent, that is, it did not hand part of its work on in a
   thread of its own that still waits for a reply (for up to 24 hours).
@@ -906,7 +914,8 @@ named exactly that, its mark reading `mail`, no client attached, and no window o
 another session. A session marked otherwise is not asked about again until it leaves the box; one
 with a client attached, or with such a window, is not asked about again for five minutes. Then the
 session is killed, and every open thread that names it closes with
-`closed: the worker was closed after sitting idle`, dropping whatever was not delivered. No note is
+`closed: the worker was closed after sitting idle`. What was waiting for the worker is dropped;
+a report the worker had sent and its lead had not taken is kept for that lead. No note is
 sent and nothing is listed under **Refused**: the thread was idle. The files of the worker's
 messages stay fetchable by the agent that gave it the work (see
 [After a worker close, its files](#after-a-worker-close-its-files)). The box is read again at once,
@@ -955,8 +964,30 @@ mattered, tell your operator.`
 How it meets the notes: a worker that ends its turn without replying earns an "ended its turn"
 note after a minute, long before it can be closed. The note counts as mail activity, and once the
 agent that gave the work takes it, that agent has the full idle time to ask again, which starts the
-clock over. A note that is never taken, because that agent's session is gone for good, keeps the
-worker from being closed automatically; close it by hand.
+clock over. A note that is never taken, because that agent's session is gone for good, holds the
+worker open only as long as the note lasts: after 24 hours the note is dropped (see
+[When the other agent goes quiet](#when-the-other-agent-goes-quiet)), and the worker is closed
+like any other idle one.
+
+**A report nobody takes.** A worker that has finished and replied is not closed while its report
+still waits for the agent that gave it the work: the report has to reach that agent first. That
+holds only while the agent can be expected to take it. The report stops keeping the worker open
+once either of these is true:
+
+- **The other session runs no agent any more**, and has not for the idle minutes you set: on a
+  box Tmuxifier can reach, no agent state is reported for that session and none of its panes
+  runs an agent (the session was closed, its Claude Code exited, the box rebooted). An agent
+  that comes back in that time starts the count over. A box that cannot be reached, or an agent
+  still at a start-up prompt, does not count as gone.
+- **The report is 24 hours old**, whatever the other session is doing: an agent stuck at a
+  prompt for a day, or one that never takes mail.
+
+The worker is then closed like any other idle one, and its report is not lost. The thread reads
+`closed: the worker was closed after sitting idle`, the report stays in it, shown as `waiting` in
+the Messages drawer, and it is handed over as soon as an agent in that session takes mail again;
+its files can be fetched as before. That agent may be a new conversation that never saw the
+thread: it reads the report as a report on work its session asked for, not as an instruction.
+Before this, such a worker stayed until you closed it with the **×**.
 
 Two cases close a worker that would have gone on. Choose the minutes with them in mind:
 
