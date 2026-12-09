@@ -80,6 +80,12 @@ files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
   the box.
 - Seeding a box with `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and/or `~/.codex/auth.json` hands it your
   subscription identity — seed only boxes you trust.
+- The browser writes whatever an OSC 52 from a terminal carries to the operator's clipboard, and
+  never answers an OSC 52 query, so a box can set the clipboard and cannot read it. Whether a
+  program in a pane can do that is tmux's `set-clipboard`: the Oh My Tmux config setup ships states
+  `on` (any program in a pane can set it by printing the sequence; without the line, only tmux
+  itself). An operator's own `set-clipboard` line is never rewritten. `docs/terminal.md` states
+  the trade and the way back.
 
 **The server sandbox.** `deploy/tmuxifier.service` runs the server as a dedicated non-root user
 under a systemd sandbox (`ProtectSystem=strict`; writable are `data/`, `vendor/whisper` when it

@@ -17,6 +17,12 @@ with one, Oh My Tmux), and **Agents** shows `edited` when its settings were chan
 is refused, its tab is brought back with the message under it. Saving an existing box always runs
 its setup job again, ticked or not, which the Setup tab says in its first line.
 
+With **Oh My Tmux** ticked, setup installs it when it is not there yet, turns a `set -g mouse on`
+line in its `~/.tmux.conf.local` off, and adds `set -s set-clipboard on` there unless the file
+already has a `set-clipboard` line of yours, so that a copy made inside an app in the terminal
+reaches your clipboard (see [Copying out of a terminal](terminal.md#in-app-copy-and-tmux), which
+also says what that setting allows).
+
 Each terminal runs `ssh -tt <box> "tmux -u new-session -A -s <session>"` (`-u` forces UTF-8
 output so glyphs survive a C/POSIX locale). `<session>` is the box's tmux session
 name — set per box in the Add/Edit dialog's **tmux session** dropdown, or with the star in a

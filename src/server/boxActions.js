@@ -344,6 +344,19 @@ export function buildFrameworkUpdateClamps() {
   ].join('\n');
 }
 
+// The one line setup adds to the tmux config it ships (Oh My Tmux's
+// .tmux.conf.local). tmux's own default, `external`, drops an OSC 52 printed by
+// a program in a pane, and that is how Claude Code copies a selection whenever
+// it cannot see $TMUX: under `sudo`, which strips it, the copy went nowhere
+// (found on the Host Shell, 2026-12-09). `on` takes the sequence and passes it
+// to the attached terminal, where the browser's OSC 52 handler (clipboard.ts)
+// writes the clipboard. The cost, stated in docs/terminal.md: any program in a
+// pane can then SET the clipboard by printing that sequence. It cannot read
+// it: the browser's handler answers no OSC 52 query. Only the config is
+// written, never a running server: a tmux already up keeps its setting until
+// it is restarted or its config reloaded.
+export const TMUX_CLIPBOARD_LINE = 'set -s set-clipboard on';
+
 export function buildEnsureTmuxRemote(session, startupCommand, options = {}) {
   const sess = shSingleQuote(sanitizeSession(session));
   // '=' forces an exact -t match: bare targets prefix-match when no exact name
@@ -368,6 +381,11 @@ export function buildEnsureTmuxRemote(session, startupCommand, options = {}) {
     // Always clamp mouse to off — the last setting in .tmux.conf.local wins.
     'if [ -f .tmux.conf.local ]; then',
     "  sed -i 's/^set -g mouse on/set -g mouse off/' .tmux.conf.local",
+    // A default, not a clamp: any set-clipboard line of the operator's own
+    // (on, off or external; a commented-out one does not count) is left as it
+    // is. The leading newline keeps the line off a last line that has no
+    // newline of its own.
+    `  grep -Eq '^[[:space:]]*set(-option)?[[:space:]].*set-clipboard' .tmux.conf.local || printf '\\n%s\\n' '${TMUX_CLIPBOARD_LINE}' >> .tmux.conf.local`,
     'fi',
   ] : [];
   const ohMyZsh = options.installOhMyZsh ? [

@@ -36,7 +36,10 @@ a change to a module updates its entry here in the same commit.
   `sshRunStdin`, `sshPipe`.
 - `boxActions.js` — per-box ops over the ControlMaster: tmux/framework/tool install
   (`TOOL_IDS`/`resolveTools`, mirrored by `provisionTools.ts` and the MCP `SETUP_TOOLS` enum,
-  pinned by tests), `execCommand` for Fleet, master liveness/stale-socket reaping, and the
+  pinned by tests; the Oh My Tmux step also clamps the mouse off and adds `TMUX_CLIPBOARD_LINE`,
+  `set -s set-clipboard on`, to `.tmux.conf.local` unless the file has a `set-clipboard` line of
+  the operator's own: a default, written to the config only, never to a running server; pinned
+  against a real tmux by `test/tmuxClipboardDefault.integration.test.js`), `execCommand` for Fleet, master liveness/stale-socket reaping, and the
   exact-target remotes (`buildEnsureSessionRemote`, `buildSelectWindowRemote`,
   `buildSelectPaneRemote`, `buildKillSessionRemote`/`buildKillWindowRemote`). `buildKillTmuxRemote` is the separate
   best-effort teardown for box removal (sanitizes, `|| true`) — don't widen it.

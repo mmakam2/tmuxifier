@@ -217,6 +217,29 @@ copy-mode — a plain drag goes to the app instead of selecting: either hold
 copy — Tmuxifier understands OSC 52, so in-app copies (a tmux copy-mode yank,
 Claude Code's selection copy) land on your system clipboard too.
 
+<a id="in-app-copy-and-tmux"></a>
+An in-app copy passes through the box's tmux, and tmux decides whether it gets out. Its own
+default, `set-clipboard external`, lets tmux itself set the clipboard (a copy-mode yank) and
+drops the sequence when a program in a pane prints it. Claude Code normally hands its copy to
+tmux, so that works; started under `sudo`, which hides tmux from it, it prints the sequence
+itself and the copy goes nowhere. The tmux configuration setup installs (Oh My Tmux) therefore
+carries `set -s set-clipboard on` in `~/.tmux.conf.local`, which lets the sequence through. Three
+things to know:
+
+- Setup adds the line only where that file has no `set-clipboard` line of your own; yours stays,
+  whatever it says. A box set up before v1.24.127 gets the line the next time its setup runs
+  with Oh My Tmux ticked.
+- Only the file is written. A tmux that is already running keeps its setting until it is
+  restarted or its configuration is reloaded (`tmux source ~/.tmux.conf`), or you set it at once
+  with `tmux set -s set-clipboard on`.
+- With `on`, any program in a pane can put text on your clipboard by printing that sequence, for
+  example a file you `cat`. It cannot read your clipboard. If you would rather not allow that,
+  put `set -s set-clipboard external` in the file, and copy with Shift+drag where an app's own
+  copy does not arrive.
+
+On a box without Oh My Tmux, Tmuxifier writes no tmux configuration at all; add the line to your
+own `~/.tmux.conf` if you want it.
+
 ## Agent switcher and hotkeys
 
 Jump to whichever agent needs you without reaching for the sidebar. **Hold Ctrl+Shift and tap

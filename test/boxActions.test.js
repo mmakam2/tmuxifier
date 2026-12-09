@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildEnsureTmuxRemote, buildEnsureSessionRemote, buildKillTmuxRemote, buildFrameworkUpdateClamps, createBoxActions, resolveTools, TOOL_IDS, NODE_MAJOR } from '../src/server/boxActions.js';
+import { buildEnsureTmuxRemote, buildEnsureSessionRemote, buildKillTmuxRemote, buildFrameworkUpdateClamps, createBoxActions, resolveTools, TOOL_IDS, NODE_MAJOR, TMUX_CLIPBOARD_LINE } from '../src/server/boxActions.js';
 
 // The generated script uses sed and grep (framework rc edits, and the always-on
 // update clamps). The fake-PATH harnesses below are deliberately hermetic — no
@@ -214,6 +214,64 @@ ${buildEnsureTmuxRemote('web', undefined, { installOhMyTmux: true })}`, {
 
   expect(res.code).toBe(0);
   await expect(fs.stat(gitLog)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+// --- the shipped tmux config lets a pane's program set the clipboard ---------
+// tmux's default `set-clipboard external` drops an OSC 52 that a program in a
+// pane prints, which is how Claude Code copies a selection when it cannot see
+// $TMUX (under sudo). The Oh My Tmux step states `on` in the config it ships.
+async function ohMyTmuxHome(localConf) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-clipboard-'));
+  await fs.mkdir(path.join(dir, '.tmux'));
+  await fs.writeFile(path.join(dir, '.tmux', '.tmux.conf'), '# existing\n');
+  await fs.writeFile(path.join(dir, '.tmux.conf.local'), localConf);
+  await fs.writeFile(path.join(dir, 'tmux'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await fs.writeFile(path.join(dir, 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await linkCoreutils(dir);
+  const setup = async () => {
+    const res = await runShell(`cd ${JSON.stringify(dir)}
+${buildEnsureTmuxRemote('web', undefined, { installOhMyTmux: true })}`, { HOME: dir, PATH: dir });
+    expect(res.code).toBe(0);
+    return (await fs.readFile(path.join(dir, '.tmux.conf.local'), 'utf8')).split('\n');
+  };
+  return { dir, setup };
+}
+const clipboardLines = (lines) => lines.filter((l) => /set-clipboard/.test(l));
+
+test('the Oh My Tmux step turns set-clipboard on in .tmux.conf.local, once however often setup runs', async () => {
+  // No trailing newline on purpose: the line must not be glued onto the last one.
+  const { setup } = await ohMyTmuxHome('set -g mouse on\ntmux_conf_copy_to_os_clipboard=true\n# EOF');
+  expect(TMUX_CLIPBOARD_LINE).toBe('set -s set-clipboard on');
+  const first = await setup();
+  expect(clipboardLines(first)).toEqual([TMUX_CLIPBOARD_LINE]);
+  expect(first).toContain('# EOF');
+  const second = await setup();
+  expect(clipboardLines(second)).toEqual([TMUX_CLIPBOARD_LINE]);
+  expect(second).toEqual(first);
+});
+
+test('an operator\'s own set-clipboard line is left alone, whatever it says', async () => {
+  for (const own of ['set -s set-clipboard off', '  set-option -g set-clipboard external', 'set -sg set-clipboard on']) {
+    const { setup } = await ohMyTmuxHome(`set -g mouse off\n${own}\n`);
+    expect(clipboardLines(await setup())).toEqual([own]);
+  }
+});
+
+test('a commented-out set-clipboard line is not the operator\'s setting', async () => {
+  const { setup } = await ohMyTmuxHome('#set -s set-clipboard off\n# about set-clipboard\n');
+  expect(clipboardLines(await setup())).toEqual(['#set -s set-clipboard off', '# about set-clipboard', TMUX_CLIPBOARD_LINE]);
+});
+
+test('without Oh My Tmux nothing is written to a tmux config', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-clipboard-'));
+  await fs.writeFile(path.join(dir, '.tmux.conf.local'), 'set -g mouse on\n');
+  await fs.writeFile(path.join(dir, '.tmux.conf'), 'set -g mouse on\n');
+  await fs.writeFile(path.join(dir, 'tmux'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await linkCoreutils(dir);
+  const res = await runShell(`cd ${JSON.stringify(dir)}\n${buildEnsureTmuxRemote('web', undefined, {})}`, { HOME: dir, PATH: dir });
+  expect(res.code).toBe(0);
+  expect(await fs.readFile(path.join(dir, '.tmux.conf.local'), 'utf8')).toBe('set -g mouse on\n');
+  expect(await fs.readFile(path.join(dir, '.tmux.conf'), 'utf8')).toBe('set -g mouse on\n');
 });
 
 test('buildKillTmuxRemote ignores absent tmux sessions', () => {
