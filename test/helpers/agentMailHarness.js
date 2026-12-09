@@ -48,6 +48,9 @@ export const paneRow = (session, pane, cmd, extra = {}) => ({ session, windowId:
 // `h.hub.openWorkerNames`, as index.js wires the two. A project with no `dir`
 // gets `<bench home>/<project name>`, created here. The starter reads the same listings as
 // the hub, so a test that starts a worker must give the box a listing (possibly `[]`).
+// `h.beforeExec` (unset by default) is awaited with the script text before each script the starter
+// runs: a test that has to hold a start or a close open sets it (a close script holds the text
+// `WORKER-CLOSE:`).
 // `world.installed` (box ids, mutable as the Set `h.installed`) is what `mailInstalled` reports.
 //
 // Attached files: `h.files` is a real files object (agentMailFiles.js) on the same temp dir, with a
@@ -167,7 +170,10 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
       await h.workerStore.set(id, { ...raw, projects });
     }
     h.workers = createAgentWorkers({
-      execCommand: async (box, remote) => ({ ...h.bench.run('sh', remote), stderr: '' }),
+      execCommand: async (box, remote) => {
+        if (typeof h.beforeExec === 'function') await h.beforeExec(remote);
+        return { ...h.bench.run('sh', remote), stderr: '' };
+      },
       workerStore: h.workerStore,
       setupRunning: () => false,
       sessionsOf: h.sessionsOf,

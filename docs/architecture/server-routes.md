@@ -125,7 +125,7 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   reading as the rules' default (an omitted `closeIdleMin` is off), a rule failure is 400 with the
   rule's message; `GET` also
   answers `mail`, whether messaging is on) and `POST /api/boxes/:id/workers/start` `{ project? }`
-  (the starter, `mailStart` not applied; 409 setup-running/worker-cap, 400 no-project, else 502,
+  (the starter, `mailStart` not applied; 409 setup-running/worker-cap/busy, 400 no-project, else 502,
   each `{ error, code }`; a success awaits a best-effort `probeOne`, then `refreshAgents`). Browser session only, as
   the mail routes; they work with messaging off, 503 only when the worker store or starter
   could not be built. Test: `test/agentWorkerRoutes.test.js`.

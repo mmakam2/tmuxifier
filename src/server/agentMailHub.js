@@ -101,7 +101,9 @@ import {
 // worker with no waiter hook could never take the message; no room in the store is
 // `store-full`, asked before the start so a refusal starts nothing; then the starter
 // (agentWorkers.js), whose refusals each have their own wording (`bad-mode` and anything unknown
-// read `start-failed`). The refusals of this paragraph name the box by its label, not by what
+// read `start-failed`; `busy` is a start the starter did not begin because it could no longer
+// answer inside the 30 s the lead's `tmx send` waits, so nothing was started and the lead may
+// send again). The refusals of this paragraph name the box by its label, not by what
 // the caller typed (a `.` would read as "."); the refusal log keeps what was typed. After the
 // start the store is asked for room again, right before the thread is made; a `store-full` then
 // leaves the worker up (the operator sees it). The message is queued for the worker and reaches
@@ -373,8 +375,10 @@ import {
 // synchronous and never throws for it. `closeIdle` reads the record and the box list, picks again on
 // what holds NOW (the first session that passes), names that session in the record, and calls
 // `workers.close(box, session)`: one close per box at a time, so at most one per look. The close
-// queues on the starter's per-box chain behind any start, so the answer can take 20 s or more, and
-// the session must not take mail meanwhile: from the moment the record names it until the answer,
+// never waits behind a start (agentWorkers.js, "A close never waits": the starter answers `busy` at
+// once while a start of the box is queued or running, issues #45 and #49), so it begins the moment
+// it is asked, about the session just picked, and answers within one run of its script (up to 12 s).
+// The session must not take mail meanwhile: from the moment the record names it until the answer,
 // nothing is handed to it (`mayHand`, asked by `canTake`, `deliverTo`, `giveLeftNote`, and by
 // `waitReplies`, `inbox` and `read`, which show what they show but take nothing), and a bare send
 // never picks it (`mailSessions`). A box removed or re-addressed meanwhile is left alone:
@@ -404,7 +408,7 @@ import {
 //               (box label, session, the code or what the throw said), later ones are not. The entry
 //               stays while a complete listing shows the session (that is what keeps the log to one
 //               line) and goes once it does not, or when a close of the session answers `closed`
-//   anything else (gone, setup-running)   nothing: the next look asks again
+//   anything else (gone, setup-running, busy)   nothing: the next look asks again
 // On every answer but `closed` the record is dropped and the session's mail is offered (`pump`): what
 // queued while nothing was handed to it goes now. `boxRemoved` drops the box's quiet times, the three
 // memories and its record, and so does `boxReaddressed` (the box is another machine: what was seen of

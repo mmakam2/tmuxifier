@@ -2308,6 +2308,8 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   const WORKER_START_FAILURES = Object.freeze(Object.assign(Object.create(null), {
     'setup-running': [409, 'box setup is still running'],
     'worker-cap': [409, 'this box already runs as many started agents as its limit allows'],
+    // The starter began no script: the box's queue of starts and closes was too slow to answer in time.
+    busy: [409, 'the box is busy starting or closing another agent; nothing was started, try again shortly'],
     'no-project': [400, 'no such project'],
     'no-dir': [502, 'the project directory does not exist on the box'],
     'no-agent-binary': [502, 'Claude Code is not installed on the box'],

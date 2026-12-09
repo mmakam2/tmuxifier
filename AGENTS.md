@@ -198,7 +198,11 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   running `claude`); the starter's 60 s memory of its own starts is the only addition (read its header).
   The session's `@tmuxifier-worker` option is the only record of who started it; only the one close
   script ends a worker automatically, and only one that reads `mail`, unattached, with no window
-  another session also holds (there the kill would not end the agent), and idle. A thread
+  another session also holds (there the kill would not end the agent), and idle. A close names
+  its worker by session name only, so it never waits on the box's chain behind a start: asked
+  while one is queued or running it answers `busy` and runs nothing, because that start could put
+  a new worker under the name. A start that could no longer answer inside the 30 s a lead's
+  `tmx send` waits begins no script and answers `busy` too. A thread
   to a worker closes when the worker is gone, because its name is handed out again; no name is
   handed out while a thread naming it is open or, closed, still keeps something for it, and on a
   `worker ended` close only what the worker's side had already sent and Tmuxifier's own note stay

@@ -744,9 +744,18 @@ default 30 s status poll: the first failing look lands 30 to 60 seconds after th
 close 60 to 90 seconds after it. A start that cannot even
 begin is refused straight away, and the refusal is under **Refused** too: the folder is missing
 on the box (`the project directory is missing`), Claude Code or tmux is not installed on it, the
-box's setup job is running, the box is at its limit, the box is unreachable, or the start itself
-failed. See
+box's setup job is running, the box is at its limit, the box is unreachable, the box is busy, or
+the start itself failed. See
 [Refusals](#refusals). While a setup job runs on a box, no worker starts there.
+
+**A box that is busy.** Starts and closes of one box run one at a time, and `tmx send` waits 30
+seconds for its answer. A start that had to wait so long for its turn (a slow box, several starts
+at once) that it could no longer answer in that time is not begun: the send is refused with
+`billing is busy starting or closing another agent, so no agent was started; try again shortly`,
+and the agent can send again at once. Without this, a send whose 30 seconds ran out would still
+start its worker and hand it the task, while the agent that sent it, told only that its message
+may or may not have gone, would send it again to a second worker. In the picker, **Start** shows
+`the box is busy starting or closing another agent; nothing was started, try again shortly`.
 
 A start can take a few seconds, so Tmuxifier checks again afterwards that the target box still
 exists and that the thread is still allowed. When you removed the box or withdrew the permission
@@ -912,8 +921,13 @@ as another session holds one of its windows. Once that session ends or the windo
 is closed like any other. Panes that Tmuxifier opens (the browser, the phone app, the Host Shell)
 attach to the worker's session itself and are counted as attached.
 
-**A message that arrives during a close.** The close waits its turn on the box behind any worker
-start there, which can take 20 seconds or more. From the moment Tmuxifier picks the worker until
+**A close never waits behind a start.** While a worker is being started on the box, no idle
+worker of that box is closed: the close is put off to the next look at the box, 30 seconds later
+by default. A worker's name is given to the next worker once it is gone, and a close left waiting
+behind a start could otherwise end the worker that start had just put under the same name.
+
+**A message that arrives during a close.** A close takes as long as its script on the box, a
+second or so and at most 12 seconds. From the moment Tmuxifier picks the worker until
 the box answers, nothing is handed to it, and a send to the bare box name does not pick it. A
 follow-up the agent that gave the work sends meanwhile reads `queued` and waits. If the session is
 then killed, that thread does not close silently: it ends as a gone worker's does, with the note
@@ -1624,6 +1638,7 @@ What the agent is told, and what to change:
 | `refused: Claude Code is not installed on billing; tell your operator` | Tick **Claude Code** in the box's setup, or install it |
 | `refused: tmux is not installed on billing; tell your operator` | Install tmux on the box |
 | `billing is being set up right now; try again shortly` | The box's setup job is running; no worker starts until it ends |
+| `billing is busy starting or closing another agent, so no agent was started; try again shortly` | The start waited too long behind other starts or a close on that box to answer in time, so it was not begun. Nothing was started: the agent sends again. See [A start that is stuck or fails](#a-start-that-is-stuck-or-fails) |
 | `starting an agent on billing failed; try again shortly, then tell your operator` | The start did not complete: the box answered nothing usable, or another start took the name first. Look at the box, then try again |
 | `tmx: --fresh takes a box name, not box/session` | `--fresh` with `billing/main` or `./main`. `tmx` refuses it itself (exit 2) and makes no request |
 | `refused: the message is empty`, `refused: the message is larger than 65536 bytes` | The text |

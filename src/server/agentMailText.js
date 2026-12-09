@@ -308,11 +308,14 @@ const REFUSAL = Object.assign(Object.create(null), {
   'unreachable': ({ target } = {}) => `${target ?? 'the target box'} is unreachable right now; try again shortly`,
   'closed': () => `refused: this thread is closed. ${CLOSED_ADVICE}`,
   'not-a-participant': () => 'refused: this session is not part of that thread',
-  // Starting an agent on request (agent workers). `setup-running` and `start-failed` are the two
-  // that read as "try again", so they carry no "refused:".
+  // Starting an agent on request (agent workers). `setup-running`, `busy` and `start-failed` are
+  // the three that read as "try again", so they carry no "refused:". `busy` says outright that
+  // nothing was started: the starter answers it only before a script runs (agentWorkers.js), so
+  // sending again cannot make a second agent.
   'workers-off': ({ target } = {}) => `refused: ${target ?? 'the target box'} does not start agents on request`,
   'mail-not-set-up': ({ target } = {}) => `refused: agent messaging is not set up on ${target ?? 'the target box'}; tell your operator`,
   'setup-running': ({ target } = {}) => `${target ?? 'the target box'} is being set up right now; try again shortly`,
+  'busy': ({ target } = {}) => `${target ?? 'the target box'} is busy starting or closing another agent, so no agent was started; try again shortly`,
   'no-project': ({ target, project } = {}) => `refused: ${target ?? 'the target box'} has no project named "${project ?? ''}"; run "tmx who"`,
   'worker-cap': ({ target } = {}) => `refused: ${target ?? 'the target box'} already runs as many started agents as its operator allows`,
   'no-dir': ({ target } = {}) => `refused: the project directory is missing on ${target ?? 'the target box'}; tell your operator`,

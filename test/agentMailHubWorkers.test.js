@@ -281,6 +281,23 @@ describe('agentMailHub: a send starts a worker', () => {
     expect(benchSessions()).toEqual([]);
   });
 
+  // Issue #45: a start that could not answer inside the 30 s a lead waits starts nothing.
+  test('the starter answers busy: refused in the try-again wording, no thread, and a second send starts the one worker', async () => {
+    await world();
+    let busy = true;
+    w.hub = w.makeHub({ workers: { start: (...a) => (busy ? Promise.resolve({ ok: false, code: 'busy' }) : w.workers.start(...a)) } });
+    const text = 'billing is busy starting or closing another agent, so no agent was started; try again shortly';
+    expect(refusalText('busy', { target: 'billing' })).toBe(text);
+    expect(await w.hub.send(O, 'billing', 'build it', { fresh: '' })).toEqual({ ok: false, text });
+    expect(w.store.threads()).toEqual([]);
+    expect(benchSessions()).toEqual([]);
+    busy = false;
+    const r = await w.hub.send(O, 'billing', 'build it', { fresh: '' });
+    expect(r.ok, r.text).toBe(true);
+    expect(benchSessions()).toEqual(['worker-api-1']);
+    expect(w.store.threads()).toHaveLength(1);
+  });
+
   test('the starter has no listing of the box: refused unreachable, in the existing wording', async () => {
     await world();
     delete w.sessions.b;
@@ -965,6 +982,12 @@ describe('agentMailHub: closing an idle worker', () => {
     return quietFrom;
   }
 
+  // Asked, and the worker was left as it is.
+  const notClosedYet = (t) => {
+    expect(benchHas('worker-api-1')).toBe(true);
+    expect(thread(t).state).toBe('open');
+    expect(w.closedWorkers).toEqual([]);
+  };
   const notClosed = (t) => {
     expect(c.closes).toEqual([]);
     expect(benchHas('worker-api-1')).toBe(true);
@@ -990,6 +1013,82 @@ describe('agentMailHub: closing an idle worker', () => {
     expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
     expect(w.closedWorkers).toEqual(['b']);
     expect(w.hub.threadStatus(thread(t), 'operator')).toBe('closed: the worker was closed after sitting idle');
+  });
+
+  // Issues #45 and #49: a close never waits behind a start (agentWorkers.js). `held()` makes every
+  // start script wait until its `release()`; closes run as they come.
+  function held() {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    w.beforeExec = (remote) => (remote.includes('WORKER-CLOSE:') ? undefined : gate);
+    return () => { w.beforeExec = null; release(); };
+  }
+  const box = () => w.boxes.find((b) => b.id === 'b');
+  // A second project, for a start that is not the worker under test.
+  async function withWeb() {
+    const record = await w.workerStore.get('b');
+    const dir = path.join(w.bench.home, 'web');
+    fs.mkdirSync(dir, { recursive: true });
+    await w.workerStore.set('b', { ...record, projects: [...record.projects, { name: 'web', dir }] });
+  }
+
+  test('a close asked while a start of the box runs is busy: the worker stays, takes mail again, and the next look closes it', async () => {
+    await withWeb();
+    const t = await startWorker();
+    const from = await answered(t);
+    w.clock = from + 5 * MIN;
+    const release = held();
+    const opStart = w.workers.start(box(), { project: 'web' });
+    await settle();
+    await look();
+    expect(c.closes).toEqual(['worker-api-1']);
+    expect(c.answers).toEqual([{ ok: false, code: 'busy' }]);
+    notClosedYet(t);
+    release();
+    expect(await opStart).toMatchObject({ ok: true, session: 'worker-web-1' });
+    w.clock += 30_000;
+    await look();
+    expect(c.answers).toEqual([{ ok: false, code: 'busy' }, { ok: true }]);
+    expect(benchHas('worker-api-1')).toBe(false);
+    expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
+  });
+
+  // The whole of issue #49: the old worker-api-1 sits idle with its thread closed by the operator,
+  // so nothing reserves the name. A fresh send waits behind an operator's start; the look that finds
+  // the old worker idle asks for its close; the old worker ends by itself; the send's start then
+  // puts a new worker under the name. The close must not reach that one.
+  test('a close asked for a name that a start ahead of it then hands out again never closes the new worker', async () => {
+    await withWeb();
+    const t = await startWorker();
+    const from = await answered(t);
+    expect(await w.hub.closeThread(t)).toBe(true);
+    expect(w.hub.openWorkerNames('b')).toEqual([]);
+    w.clock = from + 5 * MIN;
+
+    const release = held();
+    const opStart = w.workers.start(box(), { project: 'web' });
+    const sent = w.hub.send(O, 'billing', 'the second task', { fresh: '' });
+    await settle();
+    await look(); // the listing still shows the old worker, idle five minutes
+    expect(c.closes).toEqual(['worker-api-1']);
+    // it ends by itself, and the read that shows so is applied before the hub looks again
+    w.bench.tmux('kill-session', '-t', '=worker-api-1');
+    w.sessions.b = [pane('main', 'zsh')];
+    w.marks.b = {};
+    release();
+    expect(await opStart).toMatchObject({ ok: true, session: 'worker-web-1' });
+    const r = await sent;
+    await settle();
+
+    expect(r.ok, r.text).toBe(true);
+    expect(thread(r.threadId)).toMatchObject({ state: 'open', peer: W });
+    expect(benchHas('worker-api-1')).toBe(true);
+    expect(c.answers).toEqual([{ ok: false, code: 'busy' }]);
+    // the new worker comes up and takes the task
+    w.sessions.b = [pane('main', 'zsh'), pane('worker-api-1', 'claude'), pane('worker-web-1', 'claude')];
+    w.marks.b = { 'worker-api-1': mark('ready', 'start') };
+    const got = await w.hub.waitMail(W, '%4', ac.signal);
+    expect(got.messageId).toBe(thread(r.threadId).messages[0].id);
   });
 
   test('the setting off (null) prevents it', async () => {

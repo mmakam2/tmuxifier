@@ -363,6 +363,19 @@ export function parseWorkerCloseResult(stdout) {
 // Calls for one box run one after another on a per-box chain, so two sends arriving together
 // never race for one name, and a close never interleaves with a start of the same box.
 //
+// A start that could not answer in time starts nothing (issue #45). A lead's `tmx send` waits
+// 30 s for its answer, a limit that lives on the boxes and changes only with a setup rerun, and
+// the hub goes on with a send whose caller gave up: the worker would start and take the task
+// while the lead, told only that its message may or may not have been sent, sends it again to a
+// second worker. So `start` notes when it was asked, and a script run is begun only if it can
+// still END within START_ANSWER_MS of that moment, that is within START_ANSWER_MS -
+// START_TIMEOUT_MS (14 s) of it. Later than that, at the first run (the start waited on the
+// chain behind a running close or other starts) or at the retry after `exists`, the answer is
+// `busy` and nothing more reaches the box: `busy` always means no worker was started, so the
+// lead may simply send again. The checks that reach nothing (bad-mode to worker-cap) still come
+// first, whatever the wait. With no wait both runs fit: 2 x START_TIMEOUT_MS is inside
+// START_ANSWER_MS.
+//
 // Names a mail thread still holds (`mailNames(boxId)`, injected: the worker session names a
 // mail thread on the box still names while it is live for them, open or closed holding something
 // kept for that name; agentMailHub.js `openWorkerNames`). A worker's name `worker-<p>-<n>` is
@@ -384,11 +397,23 @@ export function parseWorkerCloseResult(stdout) {
 //
 //   close(box, session) -> { ok: true } | { ok: false, code }
 //
-// code: `bad-session` (the name fails isWorkerSession; nothing runs), `setup-running` (the box's
-// setup job runs; nothing reaches the box), a CLOSE_CODES entry other than `closed`, or
-// `close-failed` (a non-zero exit, a timeout, no allowlisted result line, any throw on the way).
-// On the same per-box chain as `start`; never throws. The starter's own memory of its starts is
-// left as it is: a closed name it still remembers only stays taken a little longer.
+// code: `bad-session` (the name fails isWorkerSession; nothing runs), `busy` (below),
+// `setup-running` (the box's setup job runs; nothing reaches the box), a CLOSE_CODES entry other
+// than `closed`, or `close-failed` (a non-zero exit, a timeout, no allowlisted result line, any
+// throw on the way). On the same per-box chain as `start`; never throws. The starter's own
+// memory of its starts is left as it is: a closed name it still remembers only stays taken a
+// little longer.
+//
+// A close never waits (issues #45, #49). It names its worker by session name only, and a name is
+// handed out again once its session is gone: a close left waiting behind a start would run after
+// that start, and if the start had just put a new worker under the name, the close would find a
+// `mail` session nobody is attached to and kill it, taking a task its lead had just sent. So
+// `close` asked while anything of the box is on the chain, queued or running (a start, another
+// close), answers `busy` at once and nothing reaches the box; the caller asks again later (the
+// mail hub at its next look). A close therefore begins the moment it is asked, about the session
+// the caller had just judged, and a start asked meanwhile waits for it: no start can run
+// between the ask and the kill. It also never stands in front of a start for longer than its
+// own run (CLOSE_TIMEOUT_MS).
 //
 // Idle workers (design 8.3). `close` decides nothing about idleness: its one caller is the mail
 // hub (agentMailHub.js, "Idle workers"), which keeps how long each worker has looked quiet, reads
@@ -425,13 +450,17 @@ export function parseWorkerCloseResult(stdout) {
 // only count, which is what the design asks for.
 
 export const START_CODES = Object.freeze([
-  'bad-mode', 'setup-running', 'unreachable', 'no-project', 'worker-cap',
+  'bad-mode', 'setup-running', 'unreachable', 'no-project', 'worker-cap', 'busy',
   'no-tmux', 'no-dir', 'no-agent-binary', 'start-failed',
 ]);
 // One run of the start script over ssh. A start may run it twice (an `exists` retry), and both
 // runs must fit inside the 30 s a lead's `tmx send` waits for its answer (`request POST
 // /v1/threads 30` in tmuxifier-mail.sh), with room left for the hub's own reads: 2 x 12 s.
 export const START_TIMEOUT_MS = 12000;
+// From the moment `start` is asked, the time by which its last script run must have ended (see
+// "A start that could not answer in time" above): the 30 s of `tmx send`, less 4 s for the
+// hub's own reads on both sides of the start and the answer's way back to the box.
+export const START_ANSWER_MS = 26000;
 export const START_MEMORY_MS = 60000;
 export const START_SETTLE_MS = 15000;
 // One run of the close script over ssh, the same budget as one start run.
@@ -509,7 +538,10 @@ export function createAgentWorkers({
     return { code: parseWorkerResult(res.stdout), stdout: res.stdout };
   }
 
-  async function startNow(box, { project, mode = 'interactive', origin = 'operator' } = {}) {
+  // May a script run still begin for a start asked at `asked`? Only while it could end in time.
+  const inTime = (asked) => !(now() - asked > START_ANSWER_MS - START_TIMEOUT_MS);
+
+  async function startNow(box, asked, { project, mode = 'interactive', origin = 'operator' } = {}) {
     if (!WORKER_MODES.includes(mode)) return fail('bad-mode');
     if (setupRunning(box.id)) return fail('setup-running');
     // The clock dates this listing: read in the same synchronous step, before any await.
@@ -532,6 +564,7 @@ export function createAgentWorkers({
     // Names a mail thread still holds are taken here, and only here: they are not in `running`.
     const taken = [...listed.map((s) => s.name), ...held, ...mailHeldNames(box.id)];
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (!inTime(asked)) return fail('busy');
       const session = workerSessionName(proj.name, taken);
       const { code, stdout } = await runScript(box, session, proj, origin);
       if (code === 'started') {
@@ -565,10 +598,15 @@ export function createAgentWorkers({
   }
 
   function start(box, opts) {
-    return onChain(box, () => startNow(box, opts), 'start-failed');
+    let asked;
+    try { asked = now(); } catch { return Promise.resolve(fail('start-failed')); }
+    return onChain(box, () => startNow(box, asked, opts), 'start-failed');
   }
 
+  // Never queued behind anything of the box (see the header): `busy` instead.
   function close(box, session) {
+    if (!isWorkerSession(session)) return Promise.resolve(fail('bad-session'));
+    if (chains.has(box?.id)) return Promise.resolve(fail('busy'));
     return onChain(box, () => closeNow(box, session), 'close-failed');
   }
 

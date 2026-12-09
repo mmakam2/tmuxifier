@@ -1,11 +1,11 @@
 import { test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createWorkerBench } from './helpers/workerBench.js';
 import { createAgentWorkerStore } from '../src/server/agentWorkerStore.js';
-import { createAgentWorkers, START_SETTLE_MS } from '../src/server/agentWorkers.js';
+import { createAgentWorkers, START_ANSWER_MS, START_SETTLE_MS, START_TIMEOUT_MS } from '../src/server/agentWorkers.js';
 
 // The starter (design section 5.2) over the real start script: `execCommand` runs each remote
 // through the worker bench (test/helpers/workerBench.js: a private tmux server on its own -L
@@ -477,30 +477,181 @@ test('a non-zero exit, an unparseable result, a failed transport or a timeout ar
   expect(await starter().close(null, 'worker-api-1')).toEqual({ ok: false, code: 'close-failed' });
 });
 
-test('a close and a start of one box run one after the other, on one chain', async () => {
-  await saveDefault();
+// Starts and closes of one box share one chain, and a close never waits on it (issues #45, #49).
+
+// An execCommand over the bench that records each script's begin and end, and holds the kind in
+// `held` ('start' or 'close') until `release()`.
+function gated(held) {
   let release;
   const gate = new Promise((r) => { release = r; });
   const order = [];
-  const workers = starter({
-    execCommand: async (box, remote, opts) => {
-      const kind = remote.includes('WORKER-CLOSE:') ? 'close' : 'start';
-      order.push(`${kind}:begin`);
-      if (kind === 'start') await gate;
-      const r = await benchExec(box, remote, opts);
-      order.push(`${kind}:end`);
-      return r;
-    },
-  });
+  const execCommand = async (box, remote, opts) => {
+    const kind = remote.includes('WORKER-CLOSE:') ? 'close' : 'start';
+    order.push(`${kind}:begin`);
+    if (kind === held) await gate;
+    const r = await benchExec(box, remote, opts);
+    order.push(`${kind}:end`);
+    return r;
+  };
+  return { execCommand, order, release };
+}
+const tick = () => new Promise((r) => setTimeout(r, 100));
+
+test('a start waits for a close that is running', async () => {
+  await saveDefault();
+  const g = gated('close');
+  const workers = starter({ execCommand: g.execCommand });
+  handMade('worker-api-7', 'mail');
+  const closed = workers.close(BOX, 'worker-api-7');
+  const started = workers.start(BOX);
+  await tick();
+  expect(g.order).toEqual(['close:begin']);
+  g.release();
+  expect(await closed).toEqual({ ok: true });
+  expect(await started).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(g.order).toEqual(['close:begin', 'close:end', 'start:begin', 'start:end']);
+});
+
+test('a close asked while a start runs is busy at once: nothing reaches the box for it', async () => {
+  await saveDefault();
+  const g = gated('start');
+  const workers = starter({ execCommand: g.execCommand });
   handMade('worker-api-7', 'mail');
   const started = workers.start(BOX);
-  const closed = workers.close(BOX, 'worker-api-7');
-  await new Promise((r) => setTimeout(r, 100));
-  expect(order).toEqual(['start:begin']);
-  release();
+  await tick();
+  expect(await workers.close(BOX, 'worker-api-7')).toEqual({ ok: false, code: 'busy' });
+  expect(g.order).toEqual(['start:begin']);
+  g.release();
   expect(await started).toMatchObject({ ok: true, session: 'worker-api-1' });
-  expect(await closed).toEqual({ ok: true });
-  expect(order).toEqual(['start:begin', 'start:end', 'close:begin', 'close:end']);
+  expect(g.order).toEqual(['start:begin', 'start:end']);
+  expect(hasSession('worker-api-7')).toBe(true);
+  // with nothing under way the same close runs
+  expect(await workers.close(BOX, 'worker-api-7')).toEqual({ ok: true });
+  expect(hasSession('worker-api-7')).toBe(false);
+});
+
+// Issue #49: the name a close was asked for is handed out again by a start that was ahead of it.
+test('a close asked while a start is queued never closes the worker that start then puts under its name', async () => {
+  await saveDefault();
+  const g = gated('start');
+  const workers = starter({ execCommand: g.execCommand });
+  const first = workers.start(BOX, { project: 'web' });
+  const second = workers.start(BOX, { origin: 'mail' });
+  await tick();
+  // asked for the earlier holder of worker-api-1, which has just ended
+  expect(await workers.close(BOX, 'worker-api-1')).toEqual({ ok: false, code: 'busy' });
+  g.release();
+  expect(await first).toMatchObject({ ok: true, session: 'worker-web-1' });
+  expect(await second).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(hasSession('worker-api-1')).toBe(true);
+  expect(g.order.filter((o) => o.startsWith('close'))).toEqual([]);
+});
+
+test('a close asked while another close runs is busy', async () => {
+  const g = gated('close');
+  const workers = starter({ execCommand: g.execCommand });
+  handMade('worker-api-1', 'mail');
+  handMade('worker-api-2', 'mail');
+  const one = workers.close(BOX, 'worker-api-1');
+  await tick();
+  expect(await workers.close(BOX, 'worker-api-2')).toEqual({ ok: false, code: 'busy' });
+  g.release();
+  expect(await one).toEqual({ ok: true });
+  expect(hasSession('worker-api-2')).toBe(true);
+});
+
+test('a busy box does not hide a bad name, and another box is not busy', async () => {
+  await saveDefault();
+  const g = gated('start');
+  const workers = starter({ execCommand: g.execCommand });
+  const started = workers.start(BOX);
+  await tick();
+  expect(await workers.close(BOX, 'web')).toEqual({ ok: false, code: 'bad-session' });
+  expect(await workers.close({ id: 'b2', host: 'box2.example.com' }, 'worker-api-1')).toEqual({ ok: false, code: 'gone' });
+  g.release();
+  await started;
+});
+
+// A lead's `tmx send` waits 30 s for its answer. A start that could not answer inside that time
+// starts nothing (issue #45): the clock here is the test's, and each script takes what it adds.
+test('START_ANSWER_MS is 26 s: two script runs fit in it, and it is inside the 30 s tmx waits for a send', () => {
+  expect(START_ANSWER_MS).toBe(26000);
+  expect(START_ANSWER_MS).toBeGreaterThanOrEqual(2 * START_TIMEOUT_MS);
+  const tmx = readFileSync(new URL('../src/server/assets/tmuxifier-mail.sh', import.meta.url), 'utf8');
+  expect(tmx).toContain('request POST /v1/threads 30 "$@"');
+});
+
+function clocked(take) {
+  const c = { t: 1_000_000, ran: [] };
+  c.now = () => c.t;
+  c.execCommand = async (box, remote, opts) => {
+    const kind = remote.includes('WORKER-CLOSE:') ? 'close' : 'start';
+    c.ran.push(kind);
+    c.t += take(kind, c.ran.length);
+    return benchExec(box, remote, opts);
+  };
+  return c;
+}
+
+test('a start whose turn comes within 14 s of being asked runs', async () => {
+  await saveDefault();
+  const c = clocked((kind) => (kind === 'close' ? 14000 : 1000));
+  const workers = starter({ execCommand: c.execCommand, now: c.now });
+  const closed = workers.close(BOX, 'worker-api-9');
+  const started = workers.start(BOX);
+  expect(await closed).toEqual({ ok: false, code: 'gone' });
+  expect(await started).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(c.ran).toEqual(['close', 'start']);
+});
+
+test('a start whose turn comes later than that is busy: no script runs and nothing is started', async () => {
+  await saveDefault();
+  const c = clocked((kind) => (kind === 'close' ? 14001 : 1000));
+  const reported = [];
+  const workers = starter({ execCommand: c.execCommand, now: c.now, onStarted: (...a) => reported.push(a) });
+  const closed = workers.close(BOX, 'worker-api-9');
+  const started = workers.start(BOX);
+  await closed;
+  expect(await started).toEqual({ ok: false, code: 'busy' });
+  expect(c.ran).toEqual(['close']);
+  expect(hasSession('worker-api-1')).toBe(false);
+  expect(reported).toEqual([]);
+  // nothing is held against the box: the next start, asked now, runs
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-1' });
+});
+
+test('starts queued behind slow starts: each is judged from when it was asked', async () => {
+  await saveDefault();
+  const c = clocked(() => 8000);
+  const workers = starter({ execCommand: c.execCommand, now: c.now });
+  const [a, b, d] = await Promise.all([workers.start(BOX), workers.start(BOX), workers.start(BOX)]);
+  expect(a).toMatchObject({ ok: true, session: 'worker-api-1' });
+  expect(b).toMatchObject({ ok: true, session: 'worker-api-2' }); // waited 8 s
+  expect(d).toEqual({ ok: false, code: 'busy' }); // waited 16 s
+  expect(c.ran).toEqual(['start', 'start']);
+});
+
+test('after an exists answer the second run is not begun when it could no longer end in time', async () => {
+  await saveDefault();
+  handMade('worker-api-1'); // a session the listing does not show
+  const c = clocked((kind) => (kind === 'close' ? 5000 : 10000));
+  const workers = starter({ execCommand: c.execCommand, now: c.now });
+  const closed = workers.close(BOX, 'worker-api-9');
+  const started = workers.start(BOX);
+  await closed;
+  // 5 s waiting and 10 s for the run that answered `exists`: 15 s, past 14
+  expect(await started).toEqual({ ok: false, code: 'busy' });
+  expect(c.ran).toEqual(['close', 'start']);
+  expect(hasSession('worker-api-2')).toBe(false);
+});
+
+test('with no wait the retry after exists still runs, as before', async () => {
+  await saveDefault();
+  handMade('worker-api-1');
+  const c = clocked(() => 12000);
+  const workers = starter({ execCommand: c.execCommand, now: c.now });
+  expect(await workers.start(BOX)).toMatchObject({ ok: true, session: 'worker-api-2' });
+  expect(c.ran).toEqual(['start', 'start']);
 });
 
 test('a failed close does not hold the box: the next start runs', async () => {

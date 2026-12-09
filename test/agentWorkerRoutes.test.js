@@ -331,6 +331,13 @@ test('every start failure answers its status, the operator\'s wording and the co
   expect(refreshes).toEqual([]);
 });
 
+test('a busy starter is 409, saying nothing was started', async () => {
+  const { orders } = await boot({ starter: { start: async () => ({ ok: false, code: 'busy' }) } });
+  const res = await route('POST', `/api/boxes/${orders.id}/workers/start`, { payload: {} });
+  expect(res.statusCode).toBe(409);
+  expect(res.json()).toEqual({ error: 'the box is busy starting or closing another agent; nothing was started, try again shortly', code: 'busy' });
+});
+
 test('a code the route has no wording for (bad-mode, or one added later) is 502 starting the agent failed', async () => {
   for (const code of ['bad-mode', 'something-new']) {
     const { orders } = await boot({ starter: { start: async () => ({ ok: false, code }) } });
@@ -341,7 +348,7 @@ test('a code the route has no wording for (bad-mode, or one added later) is 502 
     await fs.rm(dir, { recursive: true, force: true });
   }
   // every code the starter can answer is one the tests above or here map
-  expect([...START_CODES].sort()).toEqual(['bad-mode', 'no-agent-binary', 'no-dir', 'no-project', 'no-tmux', 'setup-running', 'start-failed', 'unreachable', 'worker-cap']);
+  expect([...START_CODES].sort()).toEqual(['bad-mode', 'busy', 'no-agent-binary', 'no-dir', 'no-project', 'no-tmux', 'setup-running', 'start-failed', 'unreachable', 'worker-cap']);
 });
 
 test('every worker route: 401 anonymous, 403 for a device token, 404 for an unknown box, 503 when not built', async () => {

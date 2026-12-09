@@ -169,6 +169,8 @@ describe('statusPhrase / refusalText', () => {
     expect(refusalText('workers-off', r)).toBe('refused: billing does not start agents on request');
     expect(refusalText('mail-not-set-up', r)).toBe('refused: agent messaging is not set up on billing; tell your operator');
     expect(refusalText('setup-running', r)).toBe('billing is being set up right now; try again shortly');
+    expect(refusalText('busy', r)).toBe('billing is busy starting or closing another agent, so no agent was started; try again shortly');
+    expect(refusalText('busy')).toBe('the target box is busy starting or closing another agent, so no agent was started; try again shortly');
     expect(refusalText('no-project', r)).toBe('refused: billing has no project named "api"; run "tmx who"');
     expect(refusalText('worker-cap', r)).toBe('refused: billing already runs as many started agents as its operator allows');
     expect(refusalText('no-dir', r)).toBe('refused: the project directory is missing on billing; tell your operator');
@@ -184,7 +186,7 @@ describe('statusPhrase / refusalText', () => {
       expect(STATUS_KINDS).toContain(k);
       expect(agentStatusPhrase(k, ctx)).toBe(statusPhrase(k, ctx));
     }
-    for (const c of ['workers-off', 'mail-not-set-up', 'setup-running', 'no-project', 'worker-cap', 'no-dir', 'no-agent-binary', 'no-tmux', 'start-failed', 'several-agents', 'fresh-needs-box', 'no-other-agent']) {
+    for (const c of ['workers-off', 'mail-not-set-up', 'setup-running', 'busy', 'no-project', 'worker-cap', 'no-dir', 'no-agent-binary', 'no-tmux', 'start-failed', 'several-agents', 'fresh-needs-box', 'no-other-agent']) {
       expect(REFUSAL_CODES).toContain(c);
     }
   });

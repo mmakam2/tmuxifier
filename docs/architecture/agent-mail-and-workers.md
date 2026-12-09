@@ -231,7 +231,9 @@ listener.
   longer shows the session, `attached` and `shared` for `ATTACHED_RETRY_MS` (5 min); `close-failed`, `no-tmux`
   or a throw from `workers.close` is remembered (`closeFailed`) and asked again after
   `CLOSE_RETRY_MS`, logged once per session (the entry goes when a complete listing no longer shows
-  the session, or at a `closed`); anything else does nothing. When no close answers `closed`, the
+  the session, or at a `closed`); anything else (`gone`, `setup-running`, and `busy`: a start of the
+  box was queued or running, so the starter ran no close) does nothing and the next look asks
+  again. When no close answers `closed`, the
   session is pumped so what queued during the close is delivered. `openWorkerNames(boxId)`: the
   worker-shaped sessions a LIVE thread names (`liveFor`: open, or closed with entries still
   deliverable to that session), which the starter treats as taken. `workerStarted(boxId, session)`
@@ -459,12 +461,19 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   thread's mail; a throw or a non-array is no names. Each start whose script answered `started`
   is reported once, synchronously and before `start` answers, to the injected
   `onStarted(boxId, session)` (the hub's `workerStarted`); a throw from it is logged and never
-  fails the start, and an `exists` or a failed start reports nothing. `close(box, session)` → `{ ok: true }` or
-  `{ ok: false, code }` (`bad-session` before anything runs, `setup-running`, a `CLOSE_CODES`
+  fails the start, and an `exists` or a failed start reports nothing. A start notes when it was
+  asked and begins a script run only if that run can still end within `START_ANSWER_MS` (26 s,
+  inside the 30 s a lead's `tmx send` waits) of that moment; otherwise it answers `busy`, which
+  always means nothing was started (issue #45: a send that timed out on the lead's side used to
+  start its worker anyway, and the repeated send a second one). `close(box, session)` → `{ ok: true }` or
+  `{ ok: false, code }` (`bad-session` before anything runs, `busy`, `setup-running`, a `CLOSE_CODES`
   entry, `close-failed`), on the same per-box chain as `start` (`CLOSE_TIMEOUT_MS` 12 s), never
-  throws; it decides nothing about idleness (the hub does). Read its header before touching it.
+  throws; it decides nothing about idleness (the hub does). A close never waits: asked while
+  anything of the box is queued or running on the chain it answers `busy` at once and nothing
+  reaches the box, because a close names its worker by session name only and a start ahead of it
+  could hand that name to a new worker (issue #49). Read its header before touching it.
   Tests: `test/agentWorkers.test.js` (origin, close codes, `worker-api-1` vs `worker-api-10`, the
-  shared chain, `mailNames`, `onStarted`), `test/agentWorkerScript.integration.test.js` (the mark and the close
+  shared chain and the `busy` close, the start's answer time, `mailNames`, `onStarted`), `test/agentWorkerScript.integration.test.js` (the mark and the close
   script on a real tmux), `test/agentWorkerTrust.integration.test.js`,
   `test/agentWorkers.integration.test.js` (start and close over real ssh; a real private tmux
   through `test/helpers/workerBench.js`, never the default tmux server).
