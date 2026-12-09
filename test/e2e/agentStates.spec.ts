@@ -424,8 +424,14 @@ async function rowsFixture(page: Page, states: [one: string, twoA: string, twoB:
   const boxId = (await row.getAttribute('data-id'))!;
   const group = page.locator(`li.box-agents[data-agents-for="${boxId}"]`);
   const agentRow = (pane: string) => group.locator(`button.box-agent[data-pane="${pane}"]`);
+  // The rows of the three panes built above, by pane id: never a count of the
+  // box's rows. The sidebar lists every pane of a box, so a session a test made
+  // (the picker test's second one) or left behind is a row too; and a count of
+  // three can be met by rows that are not this fixture's: the previous test's
+  // three, still in the series the page reads first.
+  const builtRows = group.locator([layout.one, layout.twoA, layout.twoB].map((p) => `button.box-agent[data-pane="${p.pane}"]`).join(', '));
   await reloadUntil(page, async () => {
-    await expect(group.locator('button.box-agent')).toHaveCount(3, { timeout: 5000 });
+    await expect(builtRows).toHaveCount(3, { timeout: 5000 });
     await expect(agentRow(layout.twoB.pane)).toHaveAttribute('data-state', states[2], { timeout: 5000 });
   });
   return { layout, t0, seenPosts, windowPosts, moreReads, agentRow, boxId };
