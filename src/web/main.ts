@@ -3962,7 +3962,7 @@ function buildBoxDialog(box?: Box) {
   // teardownWorkspace() calls closeAllModals() before renderLogin() replaces
   // #app, so this modal's close() — and therefore picker.destroy() — now runs
   // on that path too.
-  const { close } = openModal({ modal: form, mount: app, onClose: () => { unregister(); picker.destroy(); } });
+  const { close } = openModal({ modal: form, mount: app, onClose: () => { unregister(); picker.destroy(); proxmoxAssociation.destroy(); } });
   const unregister = registerModal(close);
   fields.host.focus();
   cancel.addEventListener('click', close);

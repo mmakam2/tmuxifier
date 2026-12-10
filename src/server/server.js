@@ -2010,6 +2010,25 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     } catch (error) { return serviceFailure(reply, error); }
   });
 
+  // The Edit Box modal's read of one box's link (issue #25). The box list
+  // carries the link as stored, and the store learns that a guest moved only
+  // when the inventory next looks, so a modal built from the list alone named
+  // the node a migrated guest had left. This asks the cluster now, through the
+  // same refresh the sweep runs (it follows the guest under the same guards),
+  // and answers the link as it stands afterwards with the cluster's reading of
+  // the guest. A cluster that cannot be read is a 200 whose guest says why:
+  // the stored link is still the answer.
+  app.get('/api/boxes/:id/proxmox', { preHandler: requireAuth }, async (req, reply) => {
+    const box = await store.getBox(req.params.id);
+    if (!box) return reply.code(404).send({ error: 'box not found' });
+    if (!box.proxmox) return reply.code(409).send({ error: 'box is not linked to Proxmox' });
+    let guest;
+    try { guest = await proxmoxInventory.refreshBox(box); }
+    catch (error) { return serviceFailure(reply, error, 502); }
+    const fresh = await store.getBox(box.id);
+    return { link: fresh?.proxmox ?? null, guest };
+  });
+
   // Read-only view of a linked container's live interface for the re-address
   // dialog. The parsed net0 is the only truth about which VLAN/address the
   // container is on — boxes.json stores neither. Containers only: the

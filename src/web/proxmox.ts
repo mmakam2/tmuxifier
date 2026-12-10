@@ -1,4 +1,4 @@
-import type { SetupOptions } from './api';
+import type { PveBoxLink, SetupOptions } from './api';
 
 export interface PveHost {
   id: string; name: string; endpoint: string; tokenId: string; hasToken: boolean;
@@ -45,6 +45,10 @@ export type PveGuestState = 'running' | 'stopped' | 'missing' | 'unknown' | 'mis
 export type LifecycleAction = 'start' | 'shutdown' | 'stop' | 'reboot' | 'deprovision' | 'readdress';
 export type LifecycleStatus = 'running' | 'done' | 'error' | 'interrupted';
 export interface PveLinkedGuest { boxId: string; boxLabel: string; hostId: string; hostName: string | null; node: string; vmid: number; kind: PveGuestKind; containerName: string | null; state: PveGuestState; fetchedAt: number; error: string | null; activeJob: LifecycleJobSummary | null; template: boolean; }
+// GET /api/boxes/:id/proxmox: the stored link after the server followed the
+// guest, and the cluster's reading of it. `link` is null only when the box was
+// unlinked while the read ran.
+export interface PveBoxGuest { link: PveBoxLink | null; guest: Omit<PveLinkedGuest, 'activeJob'>; }
 export interface PveNodeGuest { hostId: string; node: string; kind: PveGuestKind; vmid: number; name: string; state: PveGuestState; linkedBoxId: string | null; template: boolean; }
 // A linked container's live net0 as GET /api/boxes/:id/proxmox/net reports
 // it — the truth about which VLAN/address it is on. `ip` is null for dhcp.
@@ -91,6 +95,7 @@ export const pve = {
   linkedGuests() { return jr<PveLinkedGuest[]>('/api/proxmox/guests'); },
   clusterNodes() { return jr<PveClusterNode[]>('/api/proxmox/nodes'); },
   nodeGuests(hostId: string, node: string) { return jr<PveNodeGuest[]>(`/api/proxmox/hosts/${hostId}/nodes/${encodeURIComponent(node)}/guests`); },
+  boxGuest(boxId: string) { return jr<PveBoxGuest>(`/api/boxes/${boxId}/proxmox`); },
   guestNet(boxId: string) { return jr<PveGuestNet>(`/api/boxes/${boxId}/proxmox/net`); },
   createLifecycleJob(spec: { boxId: string; action: LifecycleAction; confirmName?: string; vlan?: number }) { return jr<LifecycleJobSummary>('/api/proxmox/lifecycle-jobs', post(spec)); },
   lifecycleJobs() { return jr<LifecycleJobSummary[]>('/api/proxmox/lifecycle-jobs'); },

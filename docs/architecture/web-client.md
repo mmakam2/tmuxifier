@@ -239,7 +239,13 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   the cluster no longer lists by vmid **and** name stays selected as `(saved)`; the VM spec),
   `proxmoxGuests.ts` (no lifecycle actions for `mismatch`/`unknown`/templates; readdress for
   running/stopped LXC only),
-  `proxmoxReaddress.ts`, `proxmoxActivity.ts`, `proxmoxAssociation.ts`, `lifecyclePoll.ts`,
+  `proxmoxReaddress.ts`, `proxmoxActivity.ts`, `lifecyclePoll.ts`,
+  `proxmoxAssociation.ts` (Edit Box's Proxmox section. The box's stored link is only where it
+  starts: a linked box's summary reads `GET /api/boxes/:id/proxmox` when it is built and every 10 s
+  while the summary is what the section shows, so a migrated guest's node appears without a reload,
+  and Save compares against the link as it stands. Once the picker is open or Unlink is pressed
+  nothing repaints. `destroy()` ends the reads; pure half `associationSummary`, e2e
+  `test/e2e/boxProxmoxNode.spec.ts`),
   `freshBox.ts` (Edit Box opens from a freshly fetched box — the server moves links on its own).
   e2e: `test/e2e/proxmoxVmPreset.spec.ts` against `test/helpers/fakePve.js` (template VMs, clone,
   config, resize, agent).

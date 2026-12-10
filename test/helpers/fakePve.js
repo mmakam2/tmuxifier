@@ -15,7 +15,9 @@ import { execFileSync } from 'node:child_process';
 // and bridges (`vmbr0`), /cluster/resources (the nodes, the template VMs given, and
 // every clone made), /cluster/nextid, a qemu guest's config (GET and PUT), clone,
 // resize, start, the guest agent's interfaces, and a task's status (always finished OK)
-// and log. A template is `{ vmid, name, node, config }`; a clone copies its config with
+// and log, and a node's guest lists (its VMs; it has no containers). A template is
+// `{ vmid, name, node, config }`, and `guests` takes plain VMs of the same shape plus a
+// `status`; moveGuest() puts one on another node, as a migration leaves it. A clone copies its config with
 // a fresh MAC, the cloud-init and disk volumes renamed to the new vmid and no `template`
 // line, and its agent reports the address its ipconfig0 was given. Anything else is a
 // 501 naming the path, so a route the product starts calling fails loudly instead of
@@ -30,9 +32,10 @@ import { execFileSync } from 'node:child_process';
  *   version?: string,
  *   nodes?: string[],
  *   templates?: Array<{ vmid: number, name: string, node: string, config: Record<string, string | number | undefined> }>,
+ *   guests?: Array<{ vmid: number, name: string, node: string, status?: string, config: Record<string, string | number | undefined> }>,
  * }} [options]
  */
-export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templates = [] } = {}) {
+export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templates = [], guests: plain = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-pve-'));
   const cert = path.join(dir, 'cert.pem');
   const key = path.join(dir, 'key.pem');
@@ -42,6 +45,9 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
   const guests = new Map();
   for (const t of templates) {
     guests.set(t.vmid, { vmid: t.vmid, name: t.name, node: t.node, template: 1, status: 'stopped', config: { ...t.config } });
+  }
+  for (const g of plain) {
+    guests.set(g.vmid, { vmid: g.vmid, name: g.name, node: g.node, template: 0, status: g.status || 'stopped', config: { ...g.config } });
   }
   const requests = [];
   let taskSeq = 0;
@@ -105,6 +111,10 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
     }
     if (method === 'GET' && n === 5 && at(2) === 'tasks' && at(4) === 'log') {
       return { data: Number(query.get('start') || 0) > 0 ? [] : [{ n: 1, t: 'TASK OK' }] };
+    }
+    if (method === 'GET' && n === 3 && at(2) === 'lxc') return { data: [] };
+    if (method === 'GET' && n === 3 && at(2) === 'qemu') {
+      return { data: [...guests.values()].filter((g) => g.node === node).map((g) => ({ vmid: g.vmid, name: g.name, status: g.status, template: g.template })) };
     }
     if (at(2) !== 'qemu' || n < 5) return null;
     const vmid = Number(at(3));
@@ -174,6 +184,12 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
   return {
     endpoint: `127.0.0.1:${port}`,
     requests,
+    // What a finished migration leaves: the same guest, listed on another node.
+    moveGuest(vmid, node) {
+      const guest = guests.get(vmid);
+      if (!guest || !nodes.includes(node)) throw new Error(`fake PVE cannot move ${vmid} to ${node}`);
+      guest.node = node;
+    },
     async close() {
       if (closed) return;
       closed = true;

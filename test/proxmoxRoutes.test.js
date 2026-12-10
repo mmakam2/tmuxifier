@@ -6,8 +6,9 @@ import { buildServer } from '../src/server/server.js';
 import { createStore } from '../src/server/store.js';
 import { createDeviceStore } from '../src/server/deviceStore.js';
 import { hashPassword } from '../src/server/auth.js';
+import { createProxmoxInventory } from '../src/server/proxmoxInventory.js';
 
-let app, dir, templatesCalls, pveCalls, pve;
+let app, dir, templatesCalls, pveCalls, pve, store;
 
 // What the fake cluster answers. Reset for every test; a test overrides a field
 // (or makes a method throw) to shape the cluster it asks about.
@@ -46,8 +47,10 @@ async function build(configExtra = {}) {
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
   const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const host = { id: 'h1', name: 'lab', endpoint: 'pve.example.com:8006', tokenId: 't@pam!x', tokenSecret: 's', verifyMode: 'insecure' };
   const proxmoxStore = {
-    getHost: async () => ({ id: 'h1', endpoint: 'pve.example.com:8006', tokenId: 't@pam!x', tokenSecret: 's', verifyMode: 'insecure' }),
+    getHost: async () => host,
+    listHosts: async () => [{ id: host.id, name: host.name, endpoint: host.endpoint }],
   };
   // Every method records its call before it can fail, so a test can assert that
   // PVE was never asked.
@@ -56,15 +59,20 @@ async function build(configExtra = {}) {
     if (pve.fail[name]) throw new Error(pve.fail[name]);
     return answer();
   };
+  const makeProxmoxClient = () => ({
+    templates: async (node, storage) => { templatesCalls.push([node, storage]); return []; },
+    storages: async (node) => call('storages', [node], () => pve.storages),
+    clusterResources: async () => call('clusterResources', [], () => pve.resources),
+    guestConfig: async (kind, node, vmid) => call('guestConfig', [kind, node, vmid], () => pve.configs[vmid] ?? {}),
+  });
+  store = createStore({ dataDir: dir });
   return buildServer({
-    config, store: createStore({ dataDir: dir }), sessions, statusChecker, proxmoxStore,
+    config, store, sessions, statusChecker, proxmoxStore,
     deviceStore: createDeviceStore({ dataDir: dir }),
-    makeProxmoxClient: () => ({
-      templates: async (node, storage) => { templatesCalls.push([node, storage]); return []; },
-      storages: async (node) => call('storages', [node], () => pve.storages),
-      clusterResources: async () => call('clusterResources', [], () => pve.resources),
-      guestConfig: async (kind, node, vmid) => call('guestConfig', [kind, node, vmid], () => pve.configs[vmid] ?? {}),
-    }),
+    makeProxmoxClient,
+    // The real inventory over the same fake cluster: the link route's whole point is
+    // what it writes to the store.
+    proxmoxInventory: createProxmoxInventory({ proxmoxStore, makeClient: makeProxmoxClient, boxStore: store, log: () => {} }),
   });
 }
 
@@ -247,8 +255,70 @@ test('vm-template facts: a failing config or storage read is a 502', async () =>
   expect(storage.json()).toEqual({ error: 'storage offline' });
 });
 
+// A box linked to VM 131, which the store believes is on pve-a.
+async function linkedBox({ node = 'pve-a' } = {}) {
+  const box = await store.addBox({ label: 'vm1', host: '192.168.1.10' });
+  await store.setProxmoxLink(box.id, { hostId: 'h1', node, vmid: 131, kind: 'qemu', endpoint: 'pve.example.com:8006' });
+  pve.configs[131] = { net0: 'virtio=BC:24:11:00:00:01,bridge=vmbr0' };
+  return box;
+}
+const vm131 = (fields) => ({ type: 'qemu', vmid: 131, name: 'vm1', node: 'pve-a', status: 'running', ...fields });
+
+test('a box link read follows a migrated guest at once, before any sweep has', async () => {
+  const box = await linkedBox();
+  pve.resources = [vm131({ node: 'pve-b' })];
+  // Nothing has swept: the box list still names the node the guest left.
+  expect((await store.getBox(box.id)).proxmox.node).toBe('pve-a');
+
+  const res = await get(`/api/boxes/${box.id}/proxmox`);
+  expect(res.statusCode).toBe(200);
+  expect(res.json().link).toMatchObject({ hostId: 'h1', node: 'pve-b', vmid: 131, kind: 'qemu' });
+  expect(res.json().guest).toMatchObject({
+    boxId: box.id, hostId: 'h1', hostName: 'lab', node: 'pve-b', vmid: 131, kind: 'qemu',
+    containerName: 'vm1', state: 'running', error: null,
+  });
+  expect((await store.getBox(box.id)).proxmox.node).toBe('pve-b');
+});
+
+test('a box link read with nothing moved answers the stored link and the guest as the cluster has it', async () => {
+  const box = await linkedBox();
+  pve.resources = [vm131({ status: 'stopped' })];
+  const res = await get(`/api/boxes/${box.id}/proxmox`);
+  expect(res.statusCode).toBe(200);
+  expect(res.json().link).toMatchObject({ hostId: 'h1', node: 'pve-a', vmid: 131, kind: 'qemu' });
+  expect(res.json().guest).toMatchObject({ node: 'pve-a', state: 'stopped', containerName: 'vm1' });
+});
+
+test('a box link read never follows a vmid that changed type: mismatch, and the link is left alone', async () => {
+  const box = await linkedBox();
+  pve.resources = [{ type: 'lxc', vmid: 131, name: 'stranger', node: 'pve-b', status: 'running' }];
+  const res = await get(`/api/boxes/${box.id}/proxmox`);
+  expect(res.statusCode).toBe(200);
+  expect(res.json().guest.state).toBe('mismatch');
+  expect(res.json().link).toMatchObject({ node: 'pve-a', kind: 'qemu' });
+  expect((await store.getBox(box.id)).proxmox.node).toBe('pve-a');
+});
+
+test('a box link read against a cluster that does not answer keeps the link and says why', async () => {
+  const box = await linkedBox();
+  pve.fail.clusterResources = 'connect ETIMEDOUT';
+  const res = await get(`/api/boxes/${box.id}/proxmox`);
+  expect(res.statusCode).toBe(200);
+  expect(res.json().link).toMatchObject({ node: 'pve-a' });
+  expect(res.json().guest).toMatchObject({ state: 'unknown', error: 'connect ETIMEDOUT' });
+});
+
+test('a box link read: an unknown box is a 404, an unlinked one a 409, and PVE is never asked', async () => {
+  const plain = await store.addBox({ label: 'plain', host: '192.168.1.11' });
+  expect((await get('/api/boxes/nope/proxmox')).statusCode).toBe(404);
+  const res = await get(`/api/boxes/${plain.id}/proxmox`);
+  expect(res.statusCode).toBe(409);
+  expect(res.json()).toEqual({ error: 'box is not linked to Proxmox' });
+  expect(pveCalls).toHaveLength(0);
+});
+
 test('the new routes need a session: 401 without one', async () => {
-  for (const url of ['/api/proxmox/hosts/h1/vm-templates', '/api/proxmox/hosts/h1/vm-templates/9000']) {
+  for (const url of ['/api/proxmox/hosts/h1/vm-templates', '/api/proxmox/hosts/h1/vm-templates/9000', '/api/boxes/b1/proxmox']) {
     expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(401);
   }
   expect(pveCalls).toHaveLength(0);
@@ -260,7 +330,7 @@ test('a device token cannot read vm-templates or a node\'s storages: browser ses
   const bearer = { authorization: `Bearer ${enrolled.json().token}` };
   // The token is good: an allowlisted route answers it, so the 403s below are the allowlist.
   expect((await app.inject({ method: 'GET', url: '/api/me', headers: bearer })).statusCode).toBe(200);
-  for (const url of ['/api/proxmox/hosts/h1/vm-templates', '/api/proxmox/hosts/h1/vm-templates/9000', '/api/proxmox/hosts/h1/nodes/pve-a/storage']) {
+  for (const url of ['/api/proxmox/hosts/h1/vm-templates', '/api/proxmox/hosts/h1/vm-templates/9000', '/api/proxmox/hosts/h1/nodes/pve-a/storage', '/api/boxes/b1/proxmox']) {
     const res = await app.inject({ method: 'GET', url, headers: bearer });
     expect(res.statusCode, url).toBe(403);
     expect(res.json()).toEqual({ error: 'browser session required' });

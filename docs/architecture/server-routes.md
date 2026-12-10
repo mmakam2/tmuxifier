@@ -75,6 +75,11 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   not `ANDROID_HOME` in the unit), and an unreachable manager ends the job with
   `APK_HOST_RUNNER_DOWN`, the `gradlew` line to run by hand.
 - **Proxmox.** `PUT /api/boxes/:id/proxmox` writes `kind` from what the cluster reports.
+  `GET /api/boxes/:id/proxmox` is Edit Box's read of one link: it runs the inventory's own refresh
+  of that box (`refreshBox`, so a migrated guest is followed under the sweep's guards) and answers
+  `{ link, guest }`, the stored link as it then stands and the cluster's reading of the guest. 404
+  unknown box, 409 unlinked; a cluster that cannot be read is a 200 whose `guest` is `unknown` with
+  the `error`, the link untouched. Pinned by `test/proxmoxRoutes.test.js`.
   `GET /api/boxes/:id/proxmox/net` reads a linked container's live `net0`.
   `GET /api/proxmox/hosts/:id/nodes/:node/storage` answers `rootdir`/`vztmpl`/`images` groups
   (`images` rows carry PVE's `shared`). The preset form's two template reads,

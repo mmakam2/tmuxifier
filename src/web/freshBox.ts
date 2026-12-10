@@ -6,7 +6,9 @@ import type { Box } from './api';
 // cross-cluster follow, a healed host profile). So the modal is opened from a
 // freshly fetched copy; `list` is null when that fetch failed, and a box the
 // fresh list no longer holds falls back to the cached copy as well, so opening
-// the modal never gets worse than it was.
+// the modal never gets worse than it was. The stored link can itself be behind
+// the cluster (the server follows a guest only when it next looks): the Proxmox
+// section closes that gap with its own read, see proxmoxAssociation.ts.
 export function freshBoxFrom(list: Box[] | null, cached: Box): Box {
   return list?.find((box) => box.id === cached.id) ?? cached;
 }

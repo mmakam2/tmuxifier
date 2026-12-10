@@ -1,5 +1,5 @@
 import { api, type Box, type PveBoxLink } from './api';
-import { pve, type PveGuestKind, type PveNodeGuest } from './proxmox';
+import { pve, type PveBoxGuest, type PveGuestKind, type PveNodeGuest } from './proxmox';
 import { kindLabel } from './proxmoxGuests';
 import { el, field } from './dom';
 
@@ -49,14 +49,48 @@ export function associationSectionVisible(hostCount: number, linked: boolean) {
   return linked || hostCount > 0;
 }
 
+// The summary line of a linked box. `link` is the stored link; `guest` is the
+// cluster's reading of it (absent until the server has answered). The node is
+// the reading's only for a guest read as running or stopped: that is this
+// guest, wherever it is now, even when the stored link has not been moved yet
+// (a running lifecycle job holds it). A mismatch reading describes another
+// guest wearing the vmid, and missing/unknown carry no node of their own.
+export function associationSummary(link: PveBoxLink, guest?: Pick<PveBoxGuest['guest'], 'hostName' | 'node' | 'containerName' | 'state'> | null): string {
+  const found = !!guest && (guest.state === 'running' || guest.state === 'stopped');
+  const base = `${guest?.hostName ?? link.hostId} | ${found ? guest.node : link.node} | ${kindLabel(link.kind)} | VMID ${link.vmid}`;
+  if (!guest) return base;
+  return `${base} | ${guest.containerName ?? (guest.state === 'missing' ? 'missing' : 'unknown')} | ${guest.state}`;
+}
+
+// How often an open summary asks again. A guest migrated while the modal is
+// open shows its new node within this long of the cluster reporting it.
+const REREAD_MS = 10_000;
+
 // box is null in add mode: the box doesn't exist yet, so the caller passes the
 // freshly created id to commit() after api.addBox resolves. The link/unlink
 // calls themselves are unchanged — the server validates the target either way.
+//
+// The link the box object carries is only where the section starts (issue
+// #25): the server moves a link on its own when the guest migrates, and only
+// when it next looks. So a linked box's summary asks the server for the link
+// and the guest as the cluster has them now (`pve.boxGuest`, which makes the
+// server look), and asks again every REREAD_MS for as long as the summary is
+// what the section shows. `current` follows each answer, so Save compares the
+// operator's choice with the link as it stands, never with the copy the modal
+// opened on. Once the operator has opened the picker or pressed Unlink the
+// section is theirs: an answer still updates `current`, and paints nothing.
+// The caller ends the re-reads with destroy(); a section that has left the
+// page ends them by itself.
 export function createProxmoxAssociationEditor(box: Box | null) {
-  const current = box?.proxmox;
-  let draft: Draft = current
-    ? { mode: 'linked', hostId: current.hostId, node: current.node, vmid: current.vmid, kind: current.kind }
-    : { mode: 'unlinked' };
+  let current = box?.proxmox;
+  const draftOf = (link: PveBoxLink | undefined): Draft => (link
+    ? { mode: 'linked', hostId: link.hostId, node: link.node, vmid: link.vmid, kind: link.kind }
+    : { mode: 'unlinked' });
+  let draft: Draft = draftOf(current);
+  let view: 'summary' | 'picker' | 'unlinking' = 'summary';
+  let details: HTMLElement | null = null;
+  let reading: Promise<void> | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
   const section = el('section', { class: 'box-pve-association' });
   const message = el('div', { class: 'pve-err' });
   const host = el('select') as HTMLSelectElement;
@@ -113,13 +147,25 @@ export function createProxmoxAssociationEditor(box: Box | null) {
   });
   guest.addEventListener('change', syncDraft);
 
-  async function hydrateSummary(details: HTMLElement) {
-    if (!current) return;
-    const hosts = await pve.hosts();
-    const hostName = hosts.find((item) => item.id === current.hostId)?.name ?? current.hostId;
-    const guests = await pve.nodeGuests(current.hostId, current.node);
-    const target = guests.find((item) => item.vmid === current.vmid);
-    details.textContent = `${hostName} | ${current.node} | ${kindLabel(current.kind)} | VMID ${current.vmid} | ${target?.name ?? 'missing'} | ${target?.state ?? 'missing'}`;
+  const stopRereads = () => { if (timer) { clearInterval(timer); timer = null; } };
+
+  // One read at a time: a cluster that is slow to answer is not asked again
+  // while the last question is still out.
+  function readLink(): Promise<void> {
+    if (!box || !current) return Promise.resolve();
+    reading ??= pve.boxGuest(box.id)
+      .then(({ link, guest }) => {
+        if (!link) return;
+        current = link;
+        if (view !== 'summary' || !details) return;
+        draft = draftOf(link);
+        const text = associationSummary(link, guest);
+        if (details.textContent !== text) details.textContent = text;
+        message.textContent = guest.error ?? '';
+      })
+      .catch((error) => { if (view === 'summary') showError(error); })
+      .finally(() => { reading = null; });
+    return reading;
   }
 
   function renderSummary() {
@@ -127,25 +173,41 @@ export function createProxmoxAssociationEditor(box: Box | null) {
       section.replaceChildren(el('div', { class: 'pve-eyebrow' }, ['Proxmox association']), el('div', { class: 'pve-sub' }, ['Not linked']), el('button', { type: 'button', class: 'pve-btn', onclick: () => void renderPicker() }, ['Link guest']), message);
       return;
     }
-    const details = el('div', {}, [`${current.hostId} | ${current.node} | ${kindLabel(current.kind)} | VMID ${current.vmid}`]);
+    const line = el('div', {}, [associationSummary(current)]);
+    details = line;
     section.replaceChildren(
       el('div', { class: 'pve-eyebrow' }, ['Proxmox association']),
-      details,
+      line,
       el('div', { class: 'pve-inline' }, [
         el('button', { type: 'button', class: 'pve-btn', onclick: () => void renderPicker() }, ['Change association']),
         el('button', { type: 'button', class: 'pve-btn danger', onclick: () => {
           if (confirm('Unlink this box? The Proxmox guest will not be stopped or destroyed.')) {
+            view = 'unlinking';
+            stopRereads();
             draft = { mode: 'unlinked' };
             section.replaceChildren(el('div', { class: 'pve-eyebrow' }, ['Proxmox association']), el('div', { class: 'pve-sub' }, ['Will unlink when you save']));
           }
         } }, ['Unlink']),
       ]), message,
     );
-    void hydrateSummary(details).catch(showError);
+    void readLink();
+    timer = setInterval(() => {
+      // Never built into a page, or the modal closed without destroy().
+      if (!section.isConnected) { stopRereads(); return; }
+      if (!document.hidden) void readLink();
+    }, REREAD_MS);
   }
   async function renderPicker() {
+    if (view === 'picker') return;
+    view = 'picker';
+    stopRereads();
+    // The picker opens on the link as it stands: a read still out is waited
+    // for, so it never pre-selects the node the guest has left.
+    if (reading) await reading;
+    if (view !== 'picker') return;   // Unlink was pressed while that read was out
+    message.textContent = '';
     draft = current
-      ? { mode: 'linked', hostId: current.hostId, node: current.node, vmid: current.vmid, kind: current.kind }
+      ? draftOf(current)
       : { mode: 'linked', hostId: '', node: '', vmid: 0, kind: 'lxc' };
     section.replaceChildren(
       el('div', { class: 'pve-eyebrow' }, ['Proxmox association']),
@@ -166,6 +228,7 @@ export function createProxmoxAssociationEditor(box: Box | null) {
   }
   return {
     element: section,
+    destroy: stopRereads,
     async commit(boxId: string) {
       const mutation = associationMutation(current, draft);
       if (mutation?.kind === 'link') await api.setProxmoxLink(boxId, mutation.link);
