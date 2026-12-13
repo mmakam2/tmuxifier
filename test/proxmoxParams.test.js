@@ -2,6 +2,7 @@ import { test, expect } from 'vitest';
 import {
   buildNet0, buildCreateParams, parseNet0, net0Field, describeNet0, buildNet0Readdress, normalizeMac, macOfNet0, cleanGuestName, fingerprintComplete,
   qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled, rewriteQemuNet0, buildIpconfig0, parseIpconfig0,
+  rewriteIpconfig0, describeQemuNet,
   buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac,
 } from '../src/server/proxmoxParams.js';
 
@@ -383,4 +384,33 @@ test('agentIpv4ForMac compares MACs normalized, skips every usable-looking dud, 
     { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [null, 5, { 'ip-address': 9, 'ip-address-type': 'ipv4' }, { 'ip-address': '10.0.0.9', 'ip-address-type': 'ipv4' }] }] };
   expect(agentIpv4ForMac(junk, 'BC:24:11:AA:BB:CC')).toBe('10.0.0.9');
   for (const d of [undefined, 'x', 7, [], {}, { result: null }, { result: 'x' }, { result: {} }]) expect(agentIpv4ForMac(d, 'BC:24:11:AA:BB:CC')).toBeNull();
+});
+
+test('rewriteIpconfig0 replaces only ip and gw, keeps every other key in place, and never doubles a key', () => {
+  const to = { ip: '192.168.30.7/24', gateway: '192.168.30.1' };
+  expect(rewriteIpconfig0('ip=192.168.1.10/24,gw=192.168.1.1', to)).toBe('ip=192.168.30.7/24,gw=192.168.30.1');
+  expect(rewriteIpconfig0('ip=dhcp', to)).toBe('ip=192.168.30.7/24,gw=192.168.30.1');
+  expect(rewriteIpconfig0(undefined, to)).toBe('ip=192.168.30.7/24,gw=192.168.30.1');
+  expect(rewriteIpconfig0('', to)).toBe('ip=192.168.30.7/24,gw=192.168.30.1');
+  expect(rewriteIpconfig0('ip6=auto,ip=dhcp', to)).toBe('ip6=auto,ip=192.168.30.7/24,gw=192.168.30.1');
+  expect(rewriteIpconfig0('gw=192.168.1.1,ip=192.168.1.10/24,ip6=2001:db8::5/64,gw6=2001:db8::1', to))
+    .toBe('ip=192.168.30.7/24,gw=192.168.30.1,ip6=2001:db8::5/64,gw6=2001:db8::1');
+  expect(rewriteIpconfig0('ip=192.168.1.10/24,ip=192.168.1.11/24,gw=192.168.1.1,gw=192.168.1.2', to)).toBe('ip=192.168.30.7/24,gw=192.168.30.1');
+  expect(rewriteIpconfig0('ip6=auto', to)).toBe('ip=192.168.30.7/24,gw=192.168.30.1,ip6=auto');
+});
+
+test('rewriteIpconfig0 throws on an address or gateway it would have to guess at', () => {
+  expect(() => rewriteIpconfig0('ip=dhcp', { ip: '192.168.30.7', gateway: '192.168.30.1' })).toThrow(/CIDR/);
+  expect(() => rewriteIpconfig0('ip=dhcp', { ip: '192.168.30.7/24', gateway: 'gw,ip6=auto' })).toThrow(/gateway/);
+  expect(() => rewriteIpconfig0('ip=dhcp', { ip: '192.168.30.7/24' })).toThrow(/gateway/);
+});
+
+test('describeQemuNet reads name, bridge, tag and the static IPv4 of ipconfig0; dhcp and a missing ipconfig0 read as null', () => {
+  const net0 = 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=10';
+  expect(describeQemuNet({ name: 'vm-01', net0, ipconfig0: 'ip=192.168.1.10/24,gw=192.168.1.1' }))
+    .toEqual({ hostname: 'vm-01', bridge: 'vmbr0', vlan: 10, ip: '192.168.1.10/24', gateway: '192.168.1.1' });
+  expect(describeQemuNet({ name: 'vm-01', net0, ipconfig0: 'ip=dhcp' })).toEqual({ hostname: 'vm-01', bridge: 'vmbr0', vlan: 10, ip: null, gateway: null });
+  expect(describeQemuNet({ net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0' })).toEqual({ hostname: null, bridge: 'vmbr0', vlan: null, ip: null, gateway: null });
+  expect(describeQemuNet({ name: 'x'.repeat(400), net0 }).hostname).toHaveLength(255);
+  expect(() => describeQemuNet({ name: 'vm-01' })).toThrow('VM has no net0 interface');
 });

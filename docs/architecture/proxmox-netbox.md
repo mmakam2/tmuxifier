@@ -25,6 +25,10 @@ a change to a module updates its entry here in the same commit.
   `qemuHasCloudInit`, `qemuCpuType`, `qemuAgentEnabled`, `agentIpv4ForMac`) allowlist and answer
   null; builders `buildQemuCloneParams` (always a full clone), `buildQemuConfigParams`
   (`ciupgrade: 0` always), `rewriteQemuNet0` (only `bridge`/`tag`), `buildIpconfig0`/`parseIpconfig0`.
+  `rewriteIpconfig0` rewrites only `ip`/`gw` of an `ipconfig0` (other keys keep their place,
+  no key doubles; the gateway is required). `describeQemuNet` reads a VM's hostname, bridge,
+  tag and static IPv4 from `net0` and `ipconfig0` (dhcp reads as null; no `net0` throws).
+  `QEMU_NO_CLOUDINIT` is the one refusal line for a VM with no cloud-init drive.
 - `defaultKey.js` — the host's SSH public key as the default management key
   (`TMUXIFIER_PVE_DEFAULT_PUBKEY` overrides).
 - `proxmoxProvision.js` / `provisionStore.js` — create → poll → start → discover → link → auto
