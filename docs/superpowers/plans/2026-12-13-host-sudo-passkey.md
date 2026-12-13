@@ -132,7 +132,7 @@ test('originOk allows http only for localhost', () => {
 **Interfaces:**
 - Consumes: `verifyApproval`, `PROTOCOL_VERSION` (Task 1); the wire protocol and configuration above.
 - Produces:
-  - `cleanContext(text: string, max: number): string` — drops C0/C1 controls, DEL and the Unicode bidi and line/paragraph separators (U+2028, U+2029, U+202A–202E, U+2066–2069), then truncates to `max` characters.
+  - `cleanContext(text: string, max: number): string` — drops C0/C1 controls, DEL and the Unicode bidi and line/paragraph separators (U+2028, U+2029, U+202A–202E, U+2066–2069), then, if the result is longer than `max` characters, cuts it to `max - 1` and appends `…`, so a command line that was cut never reads as complete.
   - `loadConfig(configPath: string, { euid: number }): object` — throws unless the file, its directory and the helper's own file are owned by `euid` and not writable by group or others (`mode & 0o022 === 0`), and the JSON has `version: 1` and every field above with the right type.
   - CLI: `node tmuxifier-sudo-helper.mjs auth --config <path>` → exit 0 or 1.
 
@@ -166,6 +166,8 @@ test('the waiting line is the only thing on stdout', async () => { expect((await
 test('cleanContext', () => {
   expect(cleanContext('sudo\n -i\x1b[2J‮', 256)).toBe('sudo -i[2J');
   expect(cleanContext('x'.repeat(100000), 256)).toHaveLength(256);
+  expect(cleanContext('x'.repeat(100000), 256).endsWith('…')).toBe(true);
+  expect(cleanContext('x'.repeat(256), 256)).toBe('x'.repeat(256));
 });
 ```
 
@@ -178,6 +180,7 @@ test('cleanContext', () => {
   - Display context: `command` = `/proc/<ppid>/cmdline` with NULs as spaces through `cleanContext(…, 256)`; `tty` = `cleanContext(PAM_TTY, 64)`.
   - Print `waiting for approval in Tmuxifier` to stdout only if no answer has arrived 400 ms after the request was written, so a `none` that comes back at once (no browser open) goes straight to the password prompt with no extra line.
   - If the serialized request line would exceed 4096 bytes, exit 1 without connecting.
+  - **Connect as the service user, not as root.** The socket path lies in a directory the service user owns, so it can be a symlink to any socket on the host. When `process.geteuid() === 0`, the helper remembers the gid and supplementary groups it was started with (the caller's, M7) before it sets its own to root's, and around the `net.connect` call (Node issues the `connect()` for a path synchronously) it does `setgroups(callerGroups)`, `setegid(callerGid)`, `seteuid(config.serviceUser)`, then restores `seteuid(0)`, `setegid(0)`, `setgroups([0])` at once; a failed restore ends the run with exit 1. The kernel then checks the socket's permissions as the service user. Not testable without root: Task 8 measures it.
   - One read loop with a 16384-byte cap; deadline 60 s; connect timeout 2 s. The deadline is a module constant, overridable only by the unexported-to-PAM argv flag `--deadline-ms <n>` that the tests pass (the PAM line never carries it, and argv comes from a root-owned file).
   - Parent gone: a 500 ms check that `process.ppid` is still the pid read at start; a change ends the run with exit 1. **Never use stdin for this**: under `pam_exec` stdin is at EOF from the first read (M9).
   - On success write the new sign count to `<stateDir>/counters.json` (atomic rename), append one line to `<stateDir>/approvals.log` (ISO time, credential label, tty, command), exit 0.
@@ -419,6 +422,8 @@ This is the only proof of the PAM half. It runs on a throwaway Ubuntu 26.04 gues
 | peer `silent`, Ctrl-C after 5 s | record exactly what `sudo` does; the helper is gone within 1 s and the peer saw the socket close |
 | `sudo -n true` | refused as before; the peer saw nothing (M6) |
 | another user's `sudo true` | the peer saw nothing; their password prompt is normal |
+| the config's socket path replaced by a symlink to a socket only root may connect to (a `0600` root-owned listener that records what it receives) | the listener received nothing; password prompt at once |
+| ownership of what the helper wrote in the state dir after an approval | `root:root`, modes `0600` / `0700` |
 | root's `sudo -u <test user> true` | the peer saw nothing |
 | the waiting line | record whether `[sudo] waiting for approval in Tmuxifier` appears before or only after the helper exits |
 | `Defaults:<test user> timestamp_timeout=0` via `visudo -cf` | record whether this `sudo` accepts it; if not, find and record the form that passes; with it in place two `sudo true` in a row each reach the peer |
