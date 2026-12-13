@@ -62,7 +62,17 @@ a change to a module updates its entry here in the same commit.
   NetBox records, and refuses a fingerprinted `missing` guest that might live elsewhere (checked in
   `createJob` and again in `runDeprovision`). **Readdress** (`createJob` takes a container or a
   VM): a container runs `inspect` → `allocate-ip` → `apply` → `relink` → `release` → `verify`;
-  failures before `relink` release the new allocation, a `relink` failure releases nothing. `vlan`
+  failures before `relink` release the new allocation, a `relink` failure releases nothing. A
+  stopped VM runs the same phases, with no power call and no `onContainerUp`; for now a running VM
+  is written the same way while it runs (no shutdown or start yet). A VM's `inspect` reads
+  `net0`'s bridge and tag and cloud-init's `ipconfig0` (`describeQemuNet`: `oldIp` from
+  `ipconfig0`, `hostname` from `name`; the guest agent is never asked for the old address) and
+  fails with nothing allocated when `net0` is missing, has no bridge (`VM net0 has no bridge`) or
+  the VM has no cloud-init drive (`VM has no cloud-init drive — its address cannot be changed
+  from Tmuxifier`). Its `apply` is one `setQemuConfig` with both `net0` (`rewriteQemuNet0`: only
+  bridge and tag) and `ipconfig0` (`rewriteIpconfig0`: only `ip`/`gw`, IPv6 keys kept); a task-id
+  answer is polled before the phase advances. Its `relink` failure reads `VM is now set to <new>
+  but the box still points at <old> — …`. `vlan`
   is the only client value reaching PVE/NetBox and is integer-checked before any I/O; refused while
   a setup job runs. `expectState` (`running`/`stopped`, the state the dialog chose its text from)
   is compared, never sent anywhere. It has four answers: any other value, or the key on another

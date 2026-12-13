@@ -1116,6 +1116,82 @@ test('boot reconcile releases an allocation interrupted at allocate-ip and only 
   expect(manager.getJob('C')).toMatchObject({ status: 'interrupted', netboxIpId: null });
 });
 
+// ── readdress on a stopped VM: net0 and cloud-init's ipconfig0 in one write ──
+test('readdress on a stopped VM: one config write with both keys, relink, release, no power call, no agent call', async () => {
+  const f = vmFixture('stopped');
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', phase: 'done', error: null, oldIp: '192.168.1.10/24', oldVlan: 10, oldNetboxIpId: 99, hostname: 'dev-01', ip: '192.168.30.7/24', netboxIpId: 120 });
+  expect(f.calls).toEqual([
+    'config:qemu:pve:131',
+    'prefix:30',
+    ['allocate', '192.168.30.0/24', { status: 'active', description: 'tmuxifier: dev-01', dns_name: 'dev-01.lan.example.com' }],
+    'unique:192.168.30.7:B1',
+    ['set', { net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1' }],
+    'relink:192.168.30.7:120',
+    'release:99',
+    'lookup:192.168.1.10',
+    'hook:192.168.1.10->192.168.30.7',
+  ]);
+  expect(f.forgets).toEqual([['192.168.30.7', undefined], ['192.168.1.10', undefined]]);
+});
+
+test('a dhcp VM becomes static and its old address is swept from the box host; IPv6 keys survive', async () => {
+  const f = vmFixture('stopped', { config: { ...VM_CONFIG, ipconfig0: 'ip=dhcp,ip6=auto' } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', oldIp: null });
+  expect(f.calls).toContainEqual(['set', { net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1,ip6=auto' }]);
+  expect(f.calls).toContain('lookup:192.168.1.10');
+});
+
+test('a VM without a cloud-init drive, without net0 or without a bridge fails at inspect with nothing allocated', async () => {
+  const { ide2, ...noDrive } = VM_CONFIG;
+  const cases = [[noDrive, 'VM has no cloud-init drive — its address cannot be changed from Tmuxifier'],
+    [{ ...VM_CONFIG, net0: undefined }, 'VM has no net0 interface'],
+    [{ ...VM_CONFIG, net0: 'virtio=BC:24:11:AA:BB:CC,tag=10' }, 'VM net0 has no bridge']];
+  for (const [config, error] of cases) {
+    const f = vmFixture('stopped', { config });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+    await f.manager._settled('J1');
+    expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'inspect', error });
+    expect(f.calls).toEqual(['config:qemu:pve:131']);
+  }
+});
+
+test('a config write that answers with a task id is polled before the box is relinked', async () => {
+  const order = [];
+  const f = vmFixture('stopped', { client: {
+    setQemuConfig: async () => { order.push('set'); return 'UPID:config'; },
+    taskStatus: async (node, upid) => { order.push(`task:${upid}`); return { status: 'stopped', exitstatus: 'OK' }; },
+  }, boxStore: { readdressBox: async (id, patch) => { order.push('relink'); return { ...READDRESS_VM_BOX, host: patch.host }; } } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(order).toEqual(['set', 'task:UPID:config', 'relink']);
+});
+
+test('VM apply failure releases the fresh allocation; VM relink failure releases nothing and says VM', async () => {
+  const apply = vmFixture('stopped', { client: { setQemuConfig: async () => { throw new Error('config locked'); } } });
+  await apply.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await apply.manager._settled('J1');
+  expect(apply.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', error: 'config locked', netboxIpId: null });
+  expect(apply.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  const relink = vmFixture('stopped', { boxStore: { readdressBox: async () => { throw new Error('disk write failed'); } } });
+  await relink.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await relink.manager._settled('J1');
+  const job = relink.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'relink', netboxIpId: 120 });
+  expect(job.error).toBe('VM is now set to 192.168.30.7 but the box still points at 192.168.1.10 — edit the box host by hand (disk write failed)');
+  expect(relink.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+});
+
+test('a VM handed the address it already has keeps its fresh allocation out of the old-address sweep', async () => {
+  const f = vmFixture('stopped', { config: { ...VM_CONFIG, ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1' }, netbox: { findIpsByAddress: async () => [{ id: 120, address: '192.168.30.7/24' }, { id: 55, address: '192.168.30.7/32' }] } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:99', 'release:55']);
+});
+
 // ── Deprovision guard (cross-cluster follow, spec 2026-10-05) ──────────────
 const FP_BOX = { ...BOX, proxmox: { ...BOX.proxmox, fp: { name: 'dev-01', mac: 'BC:24:11:AA:BB:CC' } } };
 

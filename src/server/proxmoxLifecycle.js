@@ -3,7 +3,10 @@ import { isIP } from 'node:net';
 import { createNetboxClient } from './netboxApi.js';
 import { newestFirst } from './jobOrder.js';
 import { pollPveTask } from './pveTask.js';
-import { parseNet0, describeNet0, buildNet0Readdress, fingerprintComplete } from './proxmoxParams.js';
+import {
+  parseNet0, describeNet0, buildNet0Readdress, fingerprintComplete,
+  describeQemuNet, qemuHasCloudInit, rewriteQemuNet0, rewriteIpconfig0, QEMU_NO_CLOUDINIT,
+} from './proxmoxParams.js';
 import { isCidr, isIp, isDnsLabel } from './proxmoxValidate.js';
 
 const ACTIONS = new Set(['start', 'shutdown', 'stop', 'reboot', 'deprovision', 'readdress']);
@@ -289,11 +292,68 @@ export function createProxmoxLifecycleManager({
     await removeLinkedBox(job.boxId);
   }
 
-  // Move the container to a new NetBox-managed VLAN/IP. Phase order is the
-  // safety argument: the new address is allocated BEFORE the old is touched,
-  // PVE is written BEFORE the box is re-pointed, and the old record is released
-  // only AFTER the box owns the new one — so a failure at any phase leaves
-  // exactly one address registered to the container, never zero.
+  // What readdress's inspect reads from each kind's config: the guest's IPv4
+  // view, its name, the "before" log text, and the one config write that moves
+  // it (answering the "applied" log text). A container's net0 carries its own
+  // address. A VM's net0 is only its interface (bridge, tag); its address is
+  // cloud-init's ipconfig0, which reaches the guest only through a cloud-init
+  // drive — without one the write would change PVE and leave the guest where
+  // it was, so inspect refuses before anything is allocated.
+  function inspectContainer(config) {
+    if (!config || typeof config.net0 !== 'string') throw new Error('container has no net0 interface');
+    const pairs = parseNet0(config.net0);
+    const { ip, vlan } = describeNet0(pairs);
+    return {
+      ip, vlan,
+      // PVE-side content, bounded before it enters the job record (served raw
+      // by GET /api/boxes/:id/proxmox/net and persisted to disk).
+      hostname: typeof config.hostname === 'string' ? config.hostname.slice(0, 255) : null,
+      before: config.net0,
+      async write(client, job, res) {
+        const net0 = buildNet0Readdress(pairs, { vlan: job.vlan, ip: res.address, gateway: res.gateway });
+        await client.setLxcConfig(job.node, job.vmid, { net0 });
+        return net0;
+      },
+    };
+  }
+
+  function inspectVm(config) {
+    // describeQemuNet's own throw (no net0, or one parseNet0 refuses) fails
+    // the job here; its hostname is config.name, already bounded.
+    const { hostname, bridge, vlan, ip } = describeQemuNet(config);
+    if (!qemuHasCloudInit(config)) throw new Error(QEMU_NO_CLOUDINIT);
+    if (!bridge) throw new Error('VM net0 has no bridge');
+    const pairs = parseNet0(config.net0);
+    const ipconfig0 = typeof config.ipconfig0 === 'string' ? config.ipconfig0 : null;
+    return {
+      ip, vlan, hostname,
+      before: `${config.net0} | ${ipconfig0 ?? '(no ipconfig0)'}`,
+      async write(client, job, res) {
+        // Both keys in one call, so PVE never holds a net0 on the new VLAN
+        // beside an ipconfig0 on the old network. Only ip/gw change: the
+        // bridge, MAC and NIC model stay, and so do ipconfig0's IPv6 keys.
+        const params = {
+          net0: rewriteQemuNet0(pairs, { bridge, vlan: job.vlan }),
+          ipconfig0: rewriteIpconfig0(ipconfig0, { ip: res.address, gateway: res.gateway }),
+        };
+        const answer = await client.setQemuConfig(job.node, job.vmid, params);
+        // Synchronous on PVE (measured); a task id is polled like any other,
+        // so the write is confirmed before the caller advances the phase.
+        if (typeof answer === 'string') {
+          appendLog(job, `# config ${answer}\n`); persist();
+          await pollTask(client, job, answer);
+        }
+        return `${params.net0} | ${params.ipconfig0}`;
+      },
+    };
+  }
+
+  // Move the guest (a container, or a VM through cloud-init) to a new
+  // NetBox-managed VLAN/IP. Phase order is the safety argument: the new address
+  // is allocated BEFORE the old is touched, PVE is written BEFORE the box is
+  // re-pointed, and the old record is released only AFTER the box owns the new
+  // one — so a failure at any phase leaves exactly one address registered to
+  // the guest, never zero.
   async function runReaddress(job) {
     const { box, client } = await resolveTarget(job);
     const current = await inventory.refreshBox(box);
@@ -307,27 +367,25 @@ export function createProxmoxLifecycleManager({
     }
 
     job.phase = 'inspect'; persist();
-    const config = await client.guestConfig('lxc', job.node, job.vmid);
-    if (!config || typeof config.net0 !== 'string') throw new Error('container has no net0 interface');
-    const pairs = parseNet0(config.net0);
-    const before = describeNet0(pairs);
+    const vm = job.kind === 'qemu';
+    const config = await client.guestConfig(job.kind, job.node, job.vmid);
+    const guest = vm ? inspectVm(config) : inspectContainer(config);
     // The address the old record is swept by and whose known_hosts entry goes:
-    // net0's own static IPv4 when it carried one (this is what inspect just
-    // read from PVE, so it's authoritative even for a hostname-addressed box),
-    // else the box's host when THAT is an IP literal (a dhcp interface has no
-    // address of its own to report) — also what deprovision uses. A
-    // hostname-addressed box is deliberately never forgotten from known_hosts
-    // here: the container's key hasn't changed, and if DNS is later
+    // the guest's own static IPv4 when its config carried one (a container's
+    // net0, a VM's ipconfig0 — what inspect just read from PVE, so it's
+    // authoritative even for a hostname-addressed box; a VM's guest agent is
+    // never asked), else the box's host when THAT is an IP literal (a dhcp
+    // interface has no address of its own to report) — also what deprovision
+    // uses. A hostname-addressed box is deliberately never forgotten from
+    // known_hosts here: the guest's key hasn't changed, and if DNS is later
     // repointed the entry stays valid — the isIP guard on the fallback keeps
     // oldAddr always an IP literal or null, never a hostname.
-    const oldAddr = before.ip ? before.ip.split('/')[0] : (isIP(String(box.host || '')) ? box.host : null);
-    job.oldIp = before.ip;
-    job.oldVlan = before.vlan;
+    const oldAddr = guest.ip ? guest.ip.split('/')[0] : (isIP(String(box.host || '')) ? box.host : null);
+    job.oldIp = guest.ip;
+    job.oldVlan = guest.vlan;
     job.oldNetboxIpId = box.proxmox.netboxIpId || null;
-    // PVE-side content, bounded before it enters the job record (served raw
-    // by GET /api/boxes/:id/proxmox/net and persisted to disk).
-    job.hostname = typeof config.hostname === 'string' ? config.hostname.slice(0, 255) : null;
-    appendLog(job, `# before: ${config.net0}\n`); persist();
+    job.hostname = guest.hostname;
+    appendLog(job, `# before: ${guest.before}\n`); persist();
 
     job.phase = 'allocate-ip'; persist();
     const settings = await requireNetboxSettings();
@@ -356,33 +414,34 @@ export function createProxmoxLifecycleManager({
     if (knownHosts) { try { await knownHosts.forget(newHost, box.port); } catch { /* best-effort */ } }
 
     job.phase = 'apply'; persist();
-    const net0 = buildNet0Readdress(pairs, { vlan: job.vlan, ip: res.address, gateway: res.gateway });
-    await client.setLxcConfig(job.node, job.vmid, { net0 });
+    const applied = await guest.write(client, job, res);
     // Advance the phase the instant PVE confirms the write, before the log
     // line: a throw between here and the box being relinked must never be
     // read by run()'s catch as "still at apply" and release an allocation
-    // the container is now actually using.
+    // the guest is now actually using.
     job.phase = 'relink'; persist();
-    appendLog(job, `# applied: ${net0}\n`); persist();
+    appendLog(job, `# applied: ${applied}\n`); persist();
     let after;
     try {
       after = await boxStore.readdressBox(job.boxId, { host: newHost, netboxIpId: res.id });
     } catch (error) {
-      // The only failure after the container has moved. Both addresses are now
-      // genuinely in use somewhere, so run() releases nothing at this phase.
-      throw new Error(`container is now at ${newHost} but the box still points at ${box.host} — edit the box host by hand (${error.message})`);
+      // The only failure after the guest has moved (a VM's config now names
+      // the new address). Both addresses are now genuinely claimed somewhere,
+      // so run() releases nothing at this phase.
+      const moved = vm ? `VM is now set to ${newHost}` : `container is now at ${newHost}`;
+      throw new Error(`${moved} but the box still points at ${box.host} — edit the box host by hand (${error.message})`);
     }
     appendLog(job, `# box ${box.label} now ${newHost}\n`); persist();
 
     job.phase = 'release'; persist();
-    // keepId guards the case NetBox hands the container its own current
-    // address (the anticipated hand-built-container path): findIpsByAddress
-    // would otherwise return this job's own fresh allocation and delete it.
+    // keepId guards the case NetBox hands the guest its own current address
+    // (the anticipated hand-built-guest path): findIpsByAddress would
+    // otherwise return this job's own fresh allocation and delete it.
     await releaseNetboxRecords(job, { ipId: job.oldNetboxIpId, hostIp: oldAddr, keepId: job.netboxIpId });
 
     job.phase = 'verify'; persist();
-    // The old address is free in NetBox now: the container's identity has
-    // verifiably left it. Best-effort.
+    // The old address is free in NetBox now: the guest's identity has
+    // verifiably left it (a stopped VM's next boot reads the new config). Best-effort.
     if (knownHosts && oldAddr) { try { await knownHosts.forget(oldAddr, box.port); } catch { /* best-effort */ } }
     if (onReaddress) { try { await Promise.resolve(onReaddress({ before: box, after })).catch(() => {}); } catch { /* best-effort */ } }
     if (current.state === 'running' && onContainerUp) {
@@ -397,10 +456,11 @@ export function createProxmoxLifecycleManager({
       else await runRoutine(job);
       job.phase = 'done'; job.status = 'done'; job.finishedAt = now(); persist();
     } catch (error) {
-      // A readdress that failed while the container was still at its old
-      // address (allocate-ip: conflict/unusable; apply: PVE refused) must not
-      // leak the reservation. A relink failure keeps it — the container is
-      // using it — and the boot reconcile applies the same phase rule.
+      // A readdress that failed while the guest was still at its old address
+      // (allocate-ip: conflict/unusable; apply: PVE refused, or its config
+      // task failed) must not leak the reservation. A relink failure keeps
+      // it — the guest is using it — and the boot reconcile applies the same
+      // phase rule.
       if (job.action === 'readdress' && (job.phase === 'allocate-ip' || job.phase === 'apply')) await releaseFreshAllocation(job);
       job.status = 'error'; job.error = error instanceof Error ? error.message : 'lifecycle action failed'; job.finishedAt = now(); persist();
     }
