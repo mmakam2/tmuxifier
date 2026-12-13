@@ -28,7 +28,8 @@
 // failed check throws, and nothing falls through to success. Error messages are
 // FIXED strings: they never carry text that was received.
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const PROTOCOL_VERSION = 1;
 export const HELPER_VERSION = 1;
@@ -138,6 +139,26 @@ export function verifyApproval({ answer, nonce, config, storedSignCount }) {
   return { credential, signCount };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+// Under `auth sufficient pam_exec.so` an exit status of 0 IS an approval, so
+// the command line must fail closed. Node gives `import.meta.url` the resolved
+// real path but leaves `process.argv[1]` as typed, so comparing them directly
+// is false for a file reached through a symlinked directory or file, which
+// would make the script do nothing and exit 0. Both sides are resolved; a path
+// that cannot be resolved is "not the main script" and the `auth` / `enroll`
+// argument still starts the run (PAM always passes `auth`). Importing the file
+// from a test or another script runs nothing and leaves `process.exitCode`
+// alone.
+function isMainScript() {
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainScript() || process.argv[2] === 'auth' || process.argv[2] === 'enroll') {
+  // Nothing below sets this to 0 unless a verified approval has been recorded
+  // (or, for `enroll`, a config written); every other way out is a refusal.
+  process.exitCode = 1;
   // The `auth` and `enroll` runs are added by later tasks.
 }
