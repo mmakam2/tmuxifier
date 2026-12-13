@@ -187,8 +187,8 @@ was sent:
    builder confirms 60 s on the guest). `none`, `denied` and a version the helper does not
    speak are exit 1.
 7. End early when the `sudo` that started it is gone. The helper has no terminal (M9), so
-   Ctrl-C reaches `sudo`, not the helper: it watches for its parent going away (its stdin pipe
-   closing, its parent pid changing) and exits, which closes the socket and the browser prompt.
+   Ctrl-C reaches `sudo`, not the helper: it watches for its parent going away (its parent pid
+   changing; not its stdin, which under `pam_exec` is a pipe already at end-of-file) and exits, which closes the socket and the browser prompt.
    What `sudo` itself does on Ctrl-C is unmeasured; the builder measures it before any wording
    promises that Ctrl-C leads to the password prompt.
 8. Verify the answer against the root-owned configuration only:

@@ -109,7 +109,7 @@ test.each([
   expect(() => verifyApproval({ answer: answerOf(makeAssertion({ authenticator, challenge: nonce, origin: ORIGIN, rpId: RP, signCount: 5, ...over })), nonce, config, storedSignCount: 4 })).toThrow();
 });
 test('refuses a credential that is not enrolled', …);        // answer.id of a second authenticator
-test('refuses malformed and oversize fields', …);            // non-string, non-base64url, clientDataJSON > 4096 chars, authenticatorData ≠ 37 bytes
+test('refuses malformed and oversize fields', …);            // non-string, non-base64url, clientDataJSON > 4096 chars, authenticatorData shorter than 37 bytes or longer than 1024
 test('a stored and reported count of 0 passes (synced passkeys)', …);
 test('originOk allows http only for localhost', () => {
   expect(originOk('http://localhost:7438', 'localhost')).toBe(true);
@@ -119,7 +119,7 @@ test('originOk allows http only for localhost', () => {
 ```
 
 - [ ] **Step 2: Run** `npx vitest run test/hostSudoHelperVerify.test.js` — FAIL (module missing).
-- [ ] **Step 3: Implement** `originOk` and `verifyApproval`. Order of checks: field shapes and caps → credential lookup by `answer.id` → `clientDataJSON` (`JSON.parse`, object, `type === 'webauthn.get'`, `challenge === nonce.toString('base64url')`, `originOk`) → authenticator data (exactly 37 bytes: `sha256(rpId)` at 0–31, flags at 32 with `0x01` and `0x04` set, count at 33) → `crypto.verify(alg === -8 ? null : 'sha256', authData ‖ sha256(clientDataJSON), createPublicKey({ key: jwk, format: 'jwk' }), signature)` → the sign-count rule of `verifyAssertion` (`webauthn.js:314`): refuse when either count is above 0 and the new one is not greater. Error messages are fixed strings; never include received text.
+- [ ] **Step 3: Implement** `originOk` and `verifyApproval`. Order of checks: field shapes and caps → credential lookup by `answer.id` → `clientDataJSON` (`JSON.parse`, object, `type === 'webauthn.get'`, `challenge === nonce.toString('base64url')`, `originOk`) → authenticator data (37 to 1024 bytes, as the login verifier accepts; `sha256(rpId)` at 0–31, flags at 32 with `0x01` and `0x04` set, count at 33; any bytes after 37 are covered by the signature and otherwise ignored) → `crypto.verify(alg === -8 ? null : 'sha256', authData ‖ sha256(clientDataJSON), createPublicKey({ key: jwk, format: 'jwk' }), signature)` → the sign-count rule of `verifyAssertion` (`webauthn.js:314`): refuse when either count is above 0 and the new one is not greater. Error messages are fixed strings; never include received text.
 - [ ] **Step 4: Run** the same command — PASS. Run `npm run typecheck` — PASS.
 - [ ] **Step 5: Commit** `feat(host-sudo): helper verifies a passkey approval against root-owned keys`.
 
@@ -136,7 +136,7 @@ test('originOk allows http only for localhost', () => {
   - `loadConfig(configPath: string, { euid: number }): object` — throws unless the file, its directory and the helper's own file are owned by `euid` and not writable by group or others (`mode & 0o022 === 0`), and the JSON has `version: 1` and every field above with the right type.
   - CLI: `node tmuxifier-sudo-helper.mjs auth --config <path>` → exit 0 or 1.
 
-- [ ] **Step 1: Write the failing tests.** Each spawns the real helper (`process.execPath`, `stdio: ['pipe','pipe','pipe']`) with `env` exactly the five `PAM_*` variables (M8) and a config in a `0700` temp dir. A `peer(handler)` helper listens on the config's socket path and hands each request object to `handler(req, reply)`. The signer is the fixture authenticator; `serviceUser` is the current user's name. Every test gets a fresh config and state dir: the once-per-`sudo` mark is keyed by the parent, and here every run's parent is the test runner.
+- [ ] **Step 1: Write the failing tests.** Each spawns the real helper (`process.execPath`, `stdio: ['pipe','pipe','ignore']`, and **`child.stdin.end()` at once**) with `env` exactly the five `PAM_*` variables (M8) and a config in a `0700` temp dir. That is how `pam_exec` runs it (M9): stdin is a pipe whose write end is already closed, so the helper reads EOF on stdin immediately and must not treat that as anything. A `peer(handler)` helper listens on the config's socket path and hands each request object to `handler(req, reply)`. The signer is the fixture authenticator; `serviceUser` is the current user's name. Every test gets a fresh config and state dir: the once-per-`sudo` mark is keyed by the parent, and here every run's parent is the test runner.
 
 ```js
 test('approves: exit 0, one request, the approval logged', async () => {
@@ -156,10 +156,13 @@ test('peer closes without an answer: exit 1 within 1 s', …);
 test('nothing listens on the socket (stale file, and no file): exit 1 within 3 s', …);
 test('a silent peer: exit 1 at the deadline', …);                // run with TMUXIFIER_SUDO_TEST_DEADLINE_MS… see Step 3
 test('a peer that sends garbage, or more than 16384 bytes with no newline: exit 1', …);
-test('exits when its stdin closes (its sudo went away)', …);      // child.stdin.end(); expect exit 1 within 1 s and the peer sees the socket close
+test('stdin at EOF from the start does not end the run', …);     // the default spawn shape above, peer answers after 1.5 s: exit 0
+test('exits when its parent goes away (its sudo died)', …);       // spawn it through a small intermediate node process that then exits; the peer sees the socket close within 1.5 s
+test('an immediate none prints nothing; a reply after 1 s prints the waiting line', …);
+test('a request that would exceed 4096 bytes is not sent: exit 1', …);   // a config with 16 very long credential ids
 test('a config writable by group, or a config dir writable by others: exit 1 and no connection', …);
 test('corrupt config JSON: exit 1', …);
-test('the waiting line is the only thing on stdout', async () => { expect((await runHelper()).stdout).toBe('waiting for approval in Tmuxifier\n'); });
+test('the waiting line is the only thing on stdout', async () => { expect((await runHelper()).stdout).toBe('waiting for approval in Tmuxifier\n'); });   // peer replies after 1 s
 test('cleanContext', () => {
   expect(cleanContext('sudo\n -i\x1b[2J‮', 256)).toBe('sudo -i[2J');
   expect(cleanContext('x'.repeat(100000), 256)).toHaveLength(256);
@@ -173,9 +176,10 @@ test('cleanContext', () => {
   - Caller check: `PAM_TYPE === 'auth'` and `PAM_USER === PAM_RUSER === config.serviceUser`.
   - Once per `sudo`: the mark is the file `<stateDir>/asked/<ppid>-<starttime>`, `starttime` being field 22 of `/proc/<ppid>/stat` (parse after the last `)`). Present → exit 1. Written whenever a run ends without approval. Marks older than 10 minutes are removed at the start of each run. (Task 8 confirms the parent pid is stable across retries; if it is not, that task changes the key.)
   - Display context: `command` = `/proc/<ppid>/cmdline` with NULs as spaces through `cleanContext(…, 256)`; `tty` = `cleanContext(PAM_TTY, 64)`.
-  - Print `waiting for approval in Tmuxifier` to stdout once the request is written.
+  - Print `waiting for approval in Tmuxifier` to stdout only if no answer has arrived 400 ms after the request was written, so a `none` that comes back at once (no browser open) goes straight to the password prompt with no extra line.
+  - If the serialized request line would exceed 4096 bytes, exit 1 without connecting.
   - One read loop with a 16384-byte cap; deadline 60 s; connect timeout 2 s. The deadline is a module constant, overridable only by the unexported-to-PAM argv flag `--deadline-ms <n>` that the tests pass (the PAM line never carries it, and argv comes from a root-owned file).
-  - Parent gone: `process.stdin.on('end')` and a 500 ms check that `process.ppid` is unchanged; either ends the run with exit 1.
+  - Parent gone: a 500 ms check that `process.ppid` is still the pid read at start; a change ends the run with exit 1. **Never use stdin for this**: under `pam_exec` stdin is at EOF from the first read (M9).
   - On success write the new sign count to `<stateDir>/counters.json` (atomic rename), append one line to `<stateDir>/approvals.log` (ISO time, credential label, tty, command), exit 0.
 - [ ] **Step 4: Run** the test file — PASS.
 - [ ] **Step 5: Commit** `feat(host-sudo): helper's auth run over the approval socket`.
@@ -201,6 +205,7 @@ test('enrolls an Ed25519 key that then verifies', …);           // COSE OKP ma
 test('enrolls an RS256 key', …);                                 // COSE RSA map {1:3, 3:-257, -1:n, -2:e}
 test('enrolling again replaces the list', …);
 test('refuses a passkeys file with no rpId or no credentials, and writes nothing', …);
+test('refuses a selection of more than 16 passkeys (the relay accepts at most 16 ids), and writes nothing', …);
 test('the written config and state dir are 0644 / 0700 and owned by the caller', …);
 test('the helper file matches the checksum recorded for its HELPER_VERSION', () => {
   const sha = createHash('sha256').update(fs.readFileSync('deploy/tmuxifier-sudo-helper.mjs')).digest('hex');
