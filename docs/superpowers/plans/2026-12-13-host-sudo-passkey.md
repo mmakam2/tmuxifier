@@ -84,7 +84,7 @@ server → helper   {"v":1,"status":"none"}
   - `PROTOCOL_VERSION = 1`, `HELPER_VERSION = 1`
   - `originOk(origin: string, rpId: string): boolean` — exactly `makeOriginCheck`'s rule in `src/server/webauthn.js:158`: hostname equals `rpId` (case-insensitive), scheme `https`, or `http` only when the hostname is `localhost`; port ignored.
   - `verifyApproval({ answer, nonce: Buffer, config, storedSignCount: number }): { credential, signCount: number }` — throws `Error` with a short fixed message on any failure. `answer` is the parsed `status:"answer"` object.
-- The file ends with a CLI guard (`if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href)`) that later tasks fill; importing it from a test runs nothing.
+- The file ends with a CLI guard that later tasks fill; importing it from a test runs nothing. **The guard must fail closed**, because under `auth sufficient pam_exec.so` exit code 0 is an approval: it treats the file as the main script when the real path of `import.meta.url` equals the real path of `process.argv[1]` (a plain URL comparison is false through a symlinked path, and the script would then run nothing and exit 0), **or** when `process.argv[2]` is `auth` or `enroll`; and the first statement of the CLI branch is `process.exitCode = 1`, set to 0 only after a verified approval has been recorded (or, for `enroll`, a written config). A process test launches the helper through a symlinked directory and through a symlinked file and expects exit 1.
 
 - [ ] **Step 1: Write the failing tests.** Use `makeAuthenticator`, `makeAssertion`, `FLAG_UP`, `FLAG_UV` from `test/helpers/webauthnFixtures.js`; build `config` with the authenticator's public key exported as JWK.
 
