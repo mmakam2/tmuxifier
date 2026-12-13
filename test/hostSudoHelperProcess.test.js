@@ -123,6 +123,12 @@ const RP = 'localhost';
 const ORIGIN = 'http://localhost';
 const SERVICE_USER = os.userInfo().username;
 const WAITING = 'waiting for approval in Tmuxifier\n';
+// Built from code points, not escapes or literals: a bidi override in a source
+// file is itself a hazard, and this file should be readable as it is.
+const chars = (...codes) => String.fromCodePoint(...codes);
+const RLO = chars(0x202e);
+// What the helper puts at the end of a command line or terminal name it cut.
+const CUT = chars(0x2026);
 const authenticator = makeAuthenticator();
 
 const cleanups = [];
@@ -241,6 +247,31 @@ function answerFor(req, { signCount = 1, auth = authenticator, ...over } = {}) {
 
 const approver = () => (req, reply) => reply(answerFor(req));
 
+// Runs the helper under a stand-in for `sudo` whose command line is
+// `<node> <script> <argument>`, so a test chooses what the helper reads from
+// /proc/<ppid>/cmdline. The stand-in starts the helper the way pam_exec does
+// and exits when it does. The peer answers `none`. Resolves once the stand-in
+// has gone: `{ p, script }`.
+async function runUnderParent(world, argument) {
+  const p = await peer(world, (req, reply) => reply({ v: 1, status: 'none' }));
+  const script = path.join(world.dir, 'p.mjs');
+  fs.writeFileSync(script, [
+    "import { spawn } from 'node:child_process';",
+    'const a = JSON.parse(process.env.SPEC);',
+    "const c = spawn(process.execPath, a.argv, { env: a.env, stdio: ['pipe', 'ignore', 'ignore'] });",
+    'c.stdin.end();',
+    "c.on('close', () => process.exit(0));",
+  ].join('\n'));
+  const spec = { argv: [world.helper, 'auth', '--config', world.configPath, '--deadline-ms', '20000'], env: pamEnv() };
+  await new Promise((resolve, reject) => {
+    const parent = spawn(process.execPath, [script, argument], { env: { SPEC: JSON.stringify(spec) }, stdio: 'ignore' });
+    const guard = setTimeout(() => { parent.kill('SIGKILL'); reject(new Error('the stand-in did not exit')); }, 30000);
+    parent.on('error', reject);
+    parent.on('exit', () => { clearTimeout(guard); resolve(); });
+  });
+  return { p, script };
+}
+
 // A refusal test: an approving peer is up, the run must still exit 1 with
 // nothing on stdout, never connect, and write nothing to the state dir.
 async function expectRefusedBeforeConnecting(world, runOpts) {
@@ -264,7 +295,7 @@ describe('the `auth` run', { timeout: 30000 }, () => {
     expect(Buffer.from(p.requests[0].nonce, 'base64url')).toHaveLength(32);
     // The command is the parent's command line (here, the test runner), cleaned.
     const parent = fs.readFileSync(`/proc/${process.pid}/cmdline`, 'utf8').replaceAll('\0', ' ').trim();
-    expect(p.requests[0].command).toBe(parent.slice(0, 256));
+    expect(p.requests[0].command).toBe(parent.length > 256 ? `${parent.slice(0, 255)}${CUT}` : parent);
     const log = fs.readFileSync(path.join(world.stateDir, 'approvals.log'), 'utf8');
     expect(log).toContain('laptop');
     expect(log).toContain('/dev/pts/9');
@@ -654,9 +685,51 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       const p = await peer(world, (req, reply) => reply({ v: 1, status: 'none' }));
       await runHelper(world, { env: pamEnv({ PAM_TTY: `/dev/pts/\x1b[2J${'x'.repeat(200)}` }) });
       expect(p.requests[0].tty).toHaveLength(64);
-      expect(p.requests[0].tty).toBe(`/dev/pts/[2J${'x'.repeat(64 - '/dev/pts/[2J'.length)}`);
+      expect(p.requests[0].tty).toBe(`/dev/pts/[2J${'x'.repeat(63 - '/dev/pts/[2J'.length)}${CUT}`);
       expect(p.requests[0].command.length).toBeLessThanOrEqual(256);
       expect(p.requests[0].command).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    });
+
+    // The operator approves what the prompt shows, so a command line the
+    // helper cut says so. The parent here is a stand-in for `sudo` with a
+    // command line the test chooses.
+    test('a command line longer than 256 characters reaches the browser as 255 characters and a mark', async () => {
+      const world = fresh();
+      const argument = 'a'.repeat(400);
+      const { p, script } = await runUnderParent(world, argument);
+      expect(p.requests).toHaveLength(1);
+      const full = `${process.execPath} ${script} ${argument}`;
+      expect(p.requests[0].command).toHaveLength(256);
+      expect(p.requests[0].command).toBe(`${full.slice(0, 255)}${CUT}`);
+    });
+
+    test('a command line the helper stopped reading is marked even when what it read was mostly controls', async () => {
+      const world = fresh();
+      // 5000 control characters: the first 4096 bytes of the command line are
+      // a short command and controls, which clean down to well under 256.
+      const { p, script } = await runUnderParent(world, chars(1).repeat(5000));
+      expect(p.requests).toHaveLength(1);
+      expect(p.requests[0].command).toBe(`${process.execPath} ${script}${CUT}`);
+    });
+
+    test('a command line within 256 characters is not marked', async () => {
+      const world = fresh();
+      const { p, script } = await runUnderParent(world, `-i${chars(1).repeat(40)}`);
+      expect(p.requests[0].command).toBe(`${process.execPath} ${script} -i`);
+    });
+
+    test('the 4096-byte limit counts bytes: a cut command of three-byte characters can push a request over it', async () => {
+      const ids = (n) => Array.from({ length: 3 }, (_, i) => credentialOf(authenticator, { id: `${'A'.repeat(n)}${i}` }));
+      // Control: a request of about 3.7 KB with an ordinary command is sent.
+      const fits = fresh({ credentials: ids(1100) });
+      const sent = await runUnderParent(fits, 'x');
+      expect(sent.p.requests).toHaveLength(1);
+      expect(Buffer.byteLength(JSON.stringify(sent.p.requests[0]))).toBeLessThan(4096);
+      // The same config under a parent whose command line is 300 snowmen: the
+      // command is 255 characters and a mark, 768 bytes, and the line is over.
+      const over = fresh({ credentials: ids(1100) });
+      const refused = await runUnderParent(over, chars(0x2603).repeat(300));
+      expect(refused.p.connections).toBe(0);
     });
 
     test('a request that would exceed 4096 bytes is not sent: exit 1', async () => {
@@ -780,11 +853,6 @@ describe('the `auth` run', { timeout: 30000 }, () => {
   });
 });
 
-// Built from code points, not escapes or literals: a bidi override in a source
-// file is itself a hazard, and this file should be readable as it is.
-const chars = (...codes) => String.fromCodePoint(...codes);
-const RLO = chars(0x202e);
-
 describe('cleanContext', () => {
   let cleanContext;
   beforeAll(async () => { ({ cleanContext } = await import('../deploy/tmuxifier-sudo-helper.mjs')); });
@@ -792,6 +860,8 @@ describe('cleanContext', () => {
   test('drops controls, DEL, bidi and line separators, and truncates', () => {
     expect(cleanContext(`sudo\n -i\x1b[2J${RLO}`, 256)).toBe('sudo -i[2J');
     expect(cleanContext('x'.repeat(100000), 256)).toHaveLength(256);
+    expect(cleanContext('x'.repeat(100000), 256).endsWith(CUT)).toBe(true);
+    expect(cleanContext('x'.repeat(256), 256)).toBe('x'.repeat(256));
     expect(cleanContext(`a${chars(0)}b${chars(7)}c${chars(0x7f)}d${chars(0x80)}e${chars(0x9f)}f`, 64)).toBe('abcdef');
     const separators = [0x2028, 0x2029, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069];
     expect(cleanContext(`a${chars(...separators)}b`, 64)).toBe('ab');
@@ -803,13 +873,40 @@ describe('cleanContext', () => {
     const kept = `plain text, kept: caf${chars(0xe9)} ${chars(0x2603)} ${chars(0xa0)} ${chars(0x2027, 0x202f, 0x2065, 0x206a)}`;
     expect(cleanContext(kept, 64)).toBe(kept);
     expect(cleanContext('', 8)).toBe('');
-    expect(cleanContext('abcdef', 3)).toBe('abc');
+  });
+
+  // The operator approves what is shown, and only the helper knows a cut
+  // happened: a result longer than max is cut to max - 1 and ends in the mark;
+  // one of exactly max or fewer comes back unchanged.
+  test('a result longer than max is cut to max - 1 characters and marked', () => {
+    expect(cleanContext('abcdef', 3)).toBe(`ab${CUT}`);
+    expect(cleanContext('x'.repeat(257), 256)).toBe(`${'x'.repeat(255)}${CUT}`);
+    expect(cleanContext('x'.repeat(100000), 256)).toBe(`${'x'.repeat(255)}${CUT}`);
+    expect(cleanContext('x'.repeat(100000), 64)).toHaveLength(64);
+  });
+
+  test('a result of exactly max characters or fewer is returned unchanged', () => {
+    expect(cleanContext('abc', 3)).toBe('abc');
+    expect(cleanContext('ab', 3)).toBe('ab');
+    expect(cleanContext('x'.repeat(255), 256)).toBe('x'.repeat(255));
+    expect(cleanContext(`ab${CUT}`, 3)).toBe(`ab${CUT}`);
+  });
+
+  test('dropping control characters alone never adds the mark', () => {
+    const noise = chars(1).repeat(500);
+    expect(cleanContext(`${noise}abc${noise}`, 8)).toBe('abc');
+    expect(cleanContext(`${'x'.repeat(8)}${noise}`, 8)).toBe('x'.repeat(8));
+    // ... and what was dropped does not count against the limit: 9 kept
+    // characters among controls are still 9 characters, one too many.
+    expect(cleanContext(`${noise}${'x'.repeat(9)}${noise}`, 8)).toBe(`${'x'.repeat(7)}${CUT}`);
   });
 
   test('truncation never leaves half of a surrogate pair', () => {
     const smile = chars(0x1f600);
-    expect(cleanContext(`ab${smile}cd`, 3)).toBe('ab');
-    expect(cleanContext(`ab${smile}cd`, 4)).toBe(`ab${smile}`);
+    expect(cleanContext(`ab${smile}cd`, 3)).toBe(`ab${CUT}`);
+    expect(cleanContext(`ab${smile}cd`, 4)).toBe(`ab${CUT}`); // 3 units would end on half of the pair
+    expect(cleanContext(`ab${smile}cd`, 5)).toBe(`ab${smile}${CUT}`);
+    expect(cleanContext(`ab${smile}`, 4)).toBe(`ab${smile}`);
   });
 
   test('anything that is not a string is the empty string', () => {
@@ -860,6 +957,46 @@ describe('the helper source keeps one way to approve', () => {
         || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) hazards.push(c.toString(16));
     }
     expect(hazards).toEqual([]);
+  });
+
+  test('the helper source is ASCII only: the cut mark is written by number', () => {
+    expect(src).toMatch(/^[\x00-\x7f]*$/);
+    expect(src).toMatch(/String\.fromCharCode\(0x2026\)/);
+  });
+
+  // The privileged branch (euid 0) cannot run in an unprivileged test, so its
+  // shape is pinned here instead; a rehearsal as root measures it. The socket
+  // path lives in a directory the service user owns, so the kernel must check
+  // the socket's permissions as that user: a symlink put there to a root-only
+  // socket then fails with EACCES instead of making root write to it.
+  test('the one connect call sits inside the function that drops to the service user and restores', () => {
+    expect(src.match(/\bnet\.connect\(/g)).toHaveLength(1);
+    const start = src.indexOf('function connectAsServiceUser(');
+    expect(start).toBeGreaterThan(-1);
+    const body = src.slice(start, src.indexOf('\n}\n', start));
+    const steps = [
+      'process.setgroups(callerIds.groups)',
+      'process.setegid(callerIds.gid)',
+      'process.seteuid(serviceUser)',
+      'net.connect(',
+      'finally',
+      'process.seteuid(0)',
+      'process.setegid(0)',
+      'process.setgroups([0])',
+    ];
+    const at = steps.map((s) => body.indexOf(s));
+    expect(at.map((i, n) => (i < 0 ? `missing: ${steps[n]}` : 'ok'))).toEqual(steps.map(() => 'ok'));
+    for (const s of steps) expect(body.split(s).length - 1, s).toBe(1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  test('the caller\'s gid and groups are taken before the run sets its own', () => {
+    const own = src.indexOf('process.setgid(0)');
+    expect(own).toBeGreaterThan(-1);
+    expect(src.indexOf('process.getgid()')).toBeGreaterThan(-1);
+    expect(src.indexOf('process.getgid()')).toBeLessThan(own);
+    expect(src.indexOf('process.getgroups()')).toBeGreaterThan(-1);
+    expect(src.indexOf('process.getgroups()')).toBeLessThan(own);
   });
 
   test('the guard sets the exit code to 1 first', () => {

@@ -184,16 +184,27 @@ function isUnsafeContextUnit(code) {
     || (code >= 0x2066 && code <= 0x2069);
 }
 
+// What a cut line ends in: the operator approves what the prompt shows, and
+// only this helper knows that part of a command line never reached it. Written
+// by number, like the ranges above, so the file stays plain ASCII.
+const CUT_MARK = String.fromCharCode(0x2026);
+
+// Drops the characters above; a result of more than `max` characters is then
+// cut to `max - 1` and ends in CUT_MARK, so it is still `max` at most. A result
+// of `max` or fewer is returned as it is: dropping controls alone adds no mark.
 export function cleanContext(text, max) {
   if (typeof text !== 'string') return '';
   let out = '';
-  for (let i = 0; i < text.length && out.length < max; i += 1) {
+  // One past `max` is enough to know that a cut is due.
+  for (let i = 0; i < text.length && out.length <= max; i += 1) {
     if (!isUnsafeContextUnit(text.charCodeAt(i))) out += text[i];
   }
+  if (out.length <= max) return out;
+  out = out.slice(0, max - 1);
   // A cut through the middle of a surrogate pair would leave half a character.
   const last = out.charCodeAt(out.length - 1);
   if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
-  return out;
+  return out + CUT_MARK;
 }
 
 // The key type each supported algorithm needs (`null`: any curve or size).
@@ -279,14 +290,23 @@ function processStartTicks(pid) {
 
 // The parent's command line, for the browser prompt. Display only: a hostile
 // process can name itself anything, so it is cleaned and capped here and the
-// browser shows it as text.
+// browser shows it as text. Two things can cut it, and both leave the mark:
+// the length cap (cleanContext) and this read, which stops at 4096 bytes.
 function commandOf(pid) {
   let fd;
   try {
     fd = fs.openSync(`/proc/${pid}/cmdline`, 'r');
     const buf = Buffer.alloc(4096);
     const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    return cleanContext(buf.subarray(0, n).toString('utf8').replaceAll('\0', ' ').trim(), MAX_COMMAND_CHARS);
+    const text = buf.subarray(0, n).toString('utf8').replaceAll('\0', ' ');
+    // Controls go first (a cap of the whole length cuts nothing), then the
+    // padding they leave at the ends, then the cap.
+    const cleaned = cleanContext(cleanContext(text, text.length).trim(), MAX_COMMAND_CHARS);
+    // A read that filled the buffer may have left more of the command line
+    // behind, which could be all of what matters when the part read is mostly
+    // controls and spaces.
+    if (n < buf.length || cleaned.endsWith(CUT_MARK)) return cleaned;
+    return cleanContext(`${cleaned}${CUT_MARK}`, MAX_COMMAND_CHARS);
   } catch {
     return '';
   } finally {
@@ -392,10 +412,50 @@ function printWaiting() {
 // Set while an exchange is open, so a stray exception can still close it.
 let abortExchange = null;
 
+// The only place this file connects to the socket. The socket sits in a
+// directory the service user owns, so that user could replace it with a
+// symlink to any other socket on the host, including one only root may open,
+// and the request line (whose `command` it influences) would then be written
+// there by root. So, while the connect call runs, this process holds the
+// caller's group ids and the service user's uid: the kernel checks the
+// socket's permissions as that user, and a symlink to a root-only socket fails
+// with EACCES. Node issues the connect() of a path synchronously inside the
+// call, so the drop and the restore bracket exactly that. If either the drop
+// or the restore fails the exception propagates, the socket made in between
+// (if any) is destroyed, and the run ends as a refusal. `callerIds` are the
+// gid and groups the process held on entry (under pam_exec, the caller's),
+// taken before the run replaced them with root's. Unprivileged (tests), none
+// of this applies and the connect is the plain call.
+function connectAsServiceUser(socketPath, serviceUser, callerIds) {
+  const privileged = process.geteuid() === 0;
+  if (privileged && !callerIds) throw new Error('no caller ids');
+  let sock = null;
+  try {
+    if (privileged) {
+      process.setgroups(callerIds.groups);
+      process.setegid(callerIds.gid);
+      process.seteuid(serviceUser);
+    }
+    sock = net.connect({ path: socketPath });
+  } finally {
+    if (privileged) {
+      try {
+        process.seteuid(0);
+        process.setegid(0);
+        process.setgroups([0]);
+      } catch (e) {
+        if (sock) sock.destroy();
+        throw e;
+      }
+    }
+  }
+  return sock;
+}
+
 // One request line out, one answer line back (a Buffer, newline stripped), or
 // a rejection. Every way out clears every timer and closes the socket, so the
 // process has nothing left to keep it alive.
-function exchange({ socketPath, requestLine, deadlineMs, parentPid }) {
+function exchange({ socketPath, serviceUser, callerIds, requestLine, deadlineMs, parentPid }) {
   return new Promise((resolve, reject) => {
     let sock = null;
     let done = false;
@@ -424,7 +484,7 @@ function exchange({ socketPath, requestLine, deadlineMs, parentPid }) {
     connectTimer = setTimeout(() => end(new Error('connect timeout')), CONNECT_TIMEOUT_MS);
 
     try {
-      sock = net.connect({ path: socketPath });
+      sock = connectAsServiceUser(socketPath, serviceUser, callerIds);
     } catch {
       end(new Error('connect failed'));
       return;
@@ -453,11 +513,14 @@ function exchange({ socketPath, requestLine, deadlineMs, parentPid }) {
 async function runAuth(args) {
   // The very first thing: the pid of the process this run is for.
   const parentPid = process.ppid;
-  const { config: configPath, deadlineMs } = parseAuthArgs(args);
-
   const euid = process.geteuid();
   // pam_exec's `seteuid` makes the uid root but leaves the caller's gid and
-  // groups (M7); this process must not act with the caller's group.
+  // groups (M7). They are remembered, for the one moment the socket is
+  // connected to (connectAsServiceUser), before this run replaces them.
+  const callerIds = euid === 0 ? { gid: process.getgid(), groups: process.getgroups() } : null;
+  const { config: configPath, deadlineMs } = parseAuthArgs(args);
+
+  // This process must not act with the caller's group.
   if (euid === 0) {
     process.setgroups([0]);
     process.setgid(0);
@@ -497,7 +560,9 @@ async function runAuth(args) {
   })}\n`;
   if (Buffer.byteLength(requestLine) > MAX_REQUEST_BYTES) return;
 
-  const line = await exchange({ socketPath: config.socketPath, requestLine, deadlineMs, parentPid });
+  const line = await exchange({
+    socketPath: config.socketPath, serviceUser: config.serviceUser, callerIds, requestLine, deadlineMs, parentPid,
+  });
   const answer = JSON.parse(line.toString('utf8'));
   if (!isObject(answer) || answer.v !== PROTOCOL_VERSION || answer.status !== 'answer') return;
 
