@@ -19,6 +19,14 @@ const parseVlan = (value) => {
   if (!Number.isInteger(value) || value < 1 || value > 4094) throw serviceError(400, 'vlan must be an integer 1..4094');
   return value;
 };
+// The state the Re-address dialog chose its text from (a VM's says whether it
+// restarts). Only ever compared with PVE's answer; it reaches neither PVE nor
+// NetBox.
+const EXPECT_STATES = new Set(['running', 'stopped']);
+const parseExpectState = (value) => {
+  if (!EXPECT_STATES.has(value)) throw serviceError(400, 'expectState must be running or stopped');
+  return value;
+};
 const NETBOX_REQUIRED = 'readdress requires the NetBox integration — configure it in Settings (⚙)';
 
 export function createProxmoxLifecycleManager({
@@ -292,6 +300,11 @@ export function createProxmoxLifecycleManager({
     if (current.state === 'unknown') throw new Error(current.error || 'Proxmox state unavailable');
     if (current.state === 'mismatch') throw new Error(current.error || 'proxmox guest kind mismatch');
     if (current.state !== 'running' && current.state !== 'stopped') throw new Error(`readdress cannot run from ${current.state}`);
+    // createJob compared the same thing, but the guest may have been started or
+    // stopped since (from the PVE UI, say). Nothing has been written yet.
+    if (job.expectState && current.state !== job.expectState) {
+      throw new Error(`guest is now ${current.state}, not ${job.expectState} — nothing was changed`);
+    }
 
     job.phase = 'inspect'; persist();
     const config = await client.guestConfig('lxc', job.node, job.vmid);
@@ -400,9 +413,11 @@ export function createProxmoxLifecycleManager({
     const { boxId, action } = input;
     if (typeof boxId !== 'string' || !boxId) throw serviceError(400, 'boxId is required');
     if (!ACTIONS.has(action)) throw serviceError(400, 'invalid lifecycle action');
-    // Shape before I/O: a bad vlan is refused without a box read.
+    // Shape before I/O: a bad vlan or expectState is refused without a box read.
     const vlan = action === 'readdress' ? parseVlan(input.vlan) : null;
     if (action !== 'readdress' && 'vlan' in input) throw serviceError(400, 'vlan applies only to readdress');
+    if (action !== 'readdress' && 'expectState' in input) throw serviceError(400, 'expectState applies only to readdress');
+    const expectState = action === 'readdress' && 'expectState' in input ? parseExpectState(input.expectState) : null;
     const box = await boxStore.getBox(boxId);
     if (!box) throw serviceError(404, 'box not found');
     if (!box.proxmox) throw serviceError(409, 'box is not linked to Proxmox');
@@ -431,8 +446,11 @@ export function createProxmoxLifecycleManager({
         if (moved) throw serviceError(409, moved);
       }
     } else if (action === 'readdress') {
-      if (jobKind(box.proxmox) !== 'lxc') throw serviceError(409, 'readdress is available for containers only');
+      // A running VM is restarted to apply the new address: no client may ask
+      // for that without saying which state it showed the operator.
+      if (jobKind(box.proxmox) === 'qemu' && expectState === null) throw serviceError(400, 'expectState is required to re-address a VM');
       if (!['running', 'stopped'].includes(current.state)) throw serviceError(409, `readdress cannot run from ${current.state}`);
+      if (expectState !== null && expectState !== current.state) throw serviceError(409, `guest is now ${current.state} — reopen Re-address`);
       if (setupRunning(box.id)) throw serviceError(409, 'box has a running setup job — wait for it to finish');
       await requireNetboxSettings(); // 400 with no job record, as provisioning does
     } else if (current.state !== REQUIRED[action]) {
@@ -449,7 +467,7 @@ export function createProxmoxLifecycleManager({
       kind: jobKind(box.proxmox),
       status: 'running', phase: 'resolve', log: '', error: null,
       createdAt: now(), finishedAt: null,
-      ...(action === 'readdress' ? { vlan, oldIp: null, oldVlan: null, oldNetboxIpId: null, hostname: null, ip: null, gateway: null, netboxIpId: null } : {}),
+      ...(action === 'readdress' ? { vlan, expectState, oldIp: null, oldVlan: null, oldNetboxIpId: null, hostname: null, ip: null, gateway: null, netboxIpId: null } : {}),
     };
     // Re-check on the key the job actually occupies — after a drift-follow it
     // differs from `key`, and overlapping createJob calls would otherwise both

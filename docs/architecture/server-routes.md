@@ -81,6 +81,11 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   unknown box, 409 unlinked; a cluster that cannot be read is a 200 whose `guest` is `unknown` with
   the `error`, the link untouched. Pinned by `test/proxmoxRoutes.test.js`.
   `GET /api/boxes/:id/proxmox/net` reads a linked container's live `net0`.
+  `POST /api/proxmox/lifecycle-jobs` `{ boxId, action, confirmName?, vlan?, expectState? }`
+  passes the body to `createJob` whole; `vlan` and `expectState` (`running`/`stopped`) belong to
+  `readdress` only (400 on any other action). `expectState` is required for a VM link (400) and a
+  409 `guest is now <state> — reopen Re-address` when the guest has moved since the dialog read
+  it; `proxmox-netbox.md` has the full rule.
   `GET /api/proxmox/hosts/:id/nodes/:node/storage` answers `rootdir`/`vztmpl`/`images` groups
   (`images` rows carry PVE's `shared`). The preset form's two template reads,
   `GET /api/proxmox/hosts/:id/vm-templates` (`vmTemplatesOf`: the provision job's own rule, rows

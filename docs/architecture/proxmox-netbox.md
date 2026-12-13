@@ -60,10 +60,16 @@ a change to a module updates its entry here in the same commit.
   comes from the refreshed inventory, `kind` from the stored link; `mismatch` is refused at every
   stage. Deprovision uses PVE's `forceStop` + `timeout` (`deprovisionGraceSec`, 120s), releases
   NetBox records, and refuses a fingerprinted `missing` guest that might live elsewhere (checked in
-  `createJob` and again in `runDeprovision`). **Readdress** (LXC only): `inspect` → `allocate-ip` →
-  `apply` → `relink` → `release` → `verify`; failures before `relink` release the new allocation,
-  a `relink` failure releases nothing. `vlan` is the only client value reaching PVE/NetBox and is
-  integer-checked before any I/O; refused while a setup job runs.
+  `createJob` and again in `runDeprovision`). **Readdress** (`createJob` takes a container or a
+  VM): a container runs `inspect` → `allocate-ip` → `apply` → `relink` → `release` → `verify`;
+  failures before `relink` release the new allocation, a `relink` failure releases nothing. `vlan`
+  is the only client value reaching PVE/NetBox and is integer-checked before any I/O; refused while
+  a setup job runs. `expectState` (`running`/`stopped`, the state the dialog chose its text from)
+  is compared, never sent anywhere. It has four answers: any other value, or the key on another
+  action, is a 400 before the box read; a VM without it is a 400 (`expectState is required to
+  re-address a VM`; optional for a container); one that differs from the state `createJob` reads
+  is a 409 `guest is now <state> — reopen Re-address` with no job; and the job compares it again
+  before `inspect`, failing with `… — nothing was changed`.
 - `netboxValidate.js` / `netboxStore.js` / `netboxApi.js` — sealed settings, connection probe
   (ca/pin/insecure), `auto-static` allocation/release (stamping `dns_name`), `nextIp` preview
   (`GET /api/netbox/next-ip`), `listVlanPrefixes` (`GET /api/netbox/vlans`), and the 60s-cached
