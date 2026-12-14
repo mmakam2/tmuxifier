@@ -45,16 +45,22 @@ const HEADING = 'Approve sudo on this host?';
 const CAVEAT = 'Shown as the request states it. Approving gives root to whatever asked.';
 const KEY_LABEL = 'e2e virtual key';
 
-// pam_exec runs a helper's parent's command line through /proc, so a test that wants a command
-// of its own runs the helper under this small parent. It must stay alive until the helper exits
-// (the helper exits 1 when its parent goes away) and exits with the helper's own code. Its first
-// argument is only text: the line the prompt shows is this process's own command line.
+// The prompt shows the helper's parent's command line, so a test that wants a command of its own
+// runs the helper under this small parent. It must stay alive until the helper exits (the helper
+// exits 1 when its parent goes away) and exits with the helper's own code. Its one argument is only
+// text. What it needs to find the helper comes in the environment, not argv, so the line the prompt
+// shows is `node <this file> <that text>` and nothing else: short when the text is short. The helper
+// gets the environment the parent was given, less those two.
 const PARENT_SCRIPT = `
 import { spawn } from 'node:child_process';
-const [, , , helper, config] = process.argv;
-const child = spawn(process.execPath, [helper, 'auth', '--config', config], { stdio: ['ignore', 'inherit', 'inherit'], env: process.env });
+const { HSP_HELPER: helper, HSP_CONFIG: config, ...env } = process.env;
+const child = spawn(process.execPath, [helper, 'auth', '--config', config], { stdio: ['ignore', 'inherit', 'inherit'], env });
 child.on('exit', (code) => process.exit(code ?? 1));
 `;
+
+// A command long enough to scroll inside the prompt's box, and one that does not.
+const LONG_COMMAND = `sudo systemctl restart ${'some-long-unit-name '.repeat(10)}`.trim();
+const SHORT_COMMAND = 'sudo true';
 
 interface Helper {
   child: ChildProcess;
@@ -82,6 +88,20 @@ const heading = (): Locator => page.getByRole('heading', { name: HEADING });
 const dialog = (): Locator => page.getByRole('alertdialog', { name: HEADING });
 const approveButton = (): Locator => page.getByRole('button', { name: 'Approve with passkey' });
 const denyButton = (): Locator => page.getByRole('button', { name: 'Deny' });
+const commandBox = (): Locator => page.getByRole('group', { name: 'Command' });
+// Whether the command's box has more to show than it can: it then scrolls.
+const scrolls = (box: Locator): Promise<boolean> => box.evaluate((e) => e.scrollHeight > e.clientHeight);
+
+// Tab from the dialog panel runs the command box, Deny, Approve, whatever the command: the box is a
+// Tab stop always (so a long command can be scrolled and read in full), not only when it overflows.
+async function expectTabOrder(): Promise<void> {
+  await page.keyboard.press('Tab');
+  await expect(commandBox()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(denyButton()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(approveButton()).toBeFocused();
+}
 
 // A fresh config dir and state dir for one run, enrolled from the server's own passkey store with
 // the helper's `enroll --all`. No terminal on stdin, so --all writes without asking.
@@ -108,12 +128,17 @@ function enrolledWorld(): { config: string } {
 // that text, which is what the prompt then shows. Its exit is the answer.
 function startHelper({ tty = '/dev/pts/9', command }: { tty?: string; command?: string } = {}): Helper {
   const { config } = enrolledWorld();
-  const env = {
+  const env: Record<string, string> = {
     PAM_RUSER: USER, PAM_SERVICE: 'sudo', PAM_TTY: tty, PAM_TYPE: 'auth', PAM_USER: USER, PATH: process.env.PATH ?? '',
   };
-  const argv = command === undefined
-    ? [helperCopy, 'auth', '--config', config]
-    : [parentScript, command, helperCopy, config];
+  let argv: string[];
+  if (command === undefined) {
+    argv = [helperCopy, 'auth', '--config', config];
+  } else {
+    argv = [parentScript, command];
+    env.HSP_HELPER = helperCopy;
+    env.HSP_CONFIG = config;
+  }
   const child = spawn(process.execPath, argv, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   child.stdout?.on('data', (d) => { out += d; });
@@ -212,25 +237,26 @@ test.afterEach(async () => {
 });
 
 test.afterAll(async () => {
-  for (const h of [...running]) { h.child.kill('SIGKILL'); await h.exit; }
-  // The passkey goes the way it came, so the specs that run after this one meet a store as it was.
-  if (enrolled) {
-    try {
+  try {
+    for (const h of [...running]) { h.child.kill('SIGKILL'); await h.exit; }
+    // The passkey goes the way it came, so the specs that run after this one meet a store as it was
+    // (an enrolled passkey adds a button to their login screen). A removal that fails fails the run:
+    // the cleanup below still runs, and then the error is reported.
+    if (enrolled) {
       await openSettingsPasskeys();
       await page.locator('.pve-row', { hasText: KEY_LABEL }).getByRole('button', { name: 'Remove' }).click();
       await page.locator('.modal', { hasText: 'Remove passkey' }).getByRole('button', { name: 'Remove' }).click();
       await expect(page.locator('.pve-row', { hasText: KEY_LABEL })).toHaveCount(0);
-    } catch (e) {
-      console.error(`hostSudo.spec: could not remove the enrolled passkey through the UI: ${String((e as Error)?.message ?? e)}`);
     }
+  } finally {
+    try {
+      if (cdp && authenticatorId) await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+      if (cdp) await cdp.send('WebAuthn.disable');
+    } catch { /* the page may already be gone */ }
+    try { await cdp?.detach(); } catch { /* same */ }
+    try { await context?.close(); } catch { /* same */ }
+    if (root) fs.rmSync(root, { recursive: true, force: true });
   }
-  try {
-    if (cdp && authenticatorId) await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
-    if (cdp) await cdp.send('WebAuthn.disable');
-  } catch { /* the page may already be gone */ }
-  try { await cdp?.detach(); } catch { /* same */ }
-  await context?.close();
-  if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('approving in the prompt makes the helper exit 0', async () => {
@@ -241,9 +267,11 @@ test('approving in the prompt makes the helper exit 0', async () => {
   await expect(heading()).toBeHidden();
 });
 
-test('on open, focus is on the dialog and keys typed at once do nothing', async () => {
-  const h = startHelper();
+test('on open, focus is on the dialog, keys typed at once do nothing, and Tab runs command box, Deny, Approve', async () => {
+  // A command long enough to scroll in its box.
+  const h = startHelper({ command: LONG_COMMAND });
   await promptOpens(h);
+  expect(await scrolls(commandBox()), 'the long command overflows its box').toBe(true);
 
   // Focus is on the panel itself, never on a button: the operator was typing into a terminal, and
   // a browser clicks the focused button on Enter and on Space.
@@ -263,23 +291,65 @@ test('on open, focus is on the dialog and keys typed at once do nothing', async 
   await expect(heading()).toBeVisible();
   expect(h.done()).toBe(false);
 
+  // Tab: the command box, then Deny, then Approve. On the command box, Enter and Space do nothing
+  // but scroll it.
+  await page.keyboard.press('Tab');
+  await expect(commandBox()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await expect(heading()).toBeVisible();
+  expect(h.done()).toBe(false);
+  await page.keyboard.press('Tab');
+  await expect(denyButton()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(approveButton()).toBeFocused();
+  expect(h.done()).toBe(false);
+
   // Still pending and answerable: a pointer click on Approve ends it.
   await approveButton().click();
   expect(await exitCodeOf(h), `the helper's output: ${JSON.stringify(h.log())}`).toBe(0);
   await expect(heading()).toBeHidden();
+
+  // The same order for a command short enough that its box does not scroll: the order does not
+  // depend on the command's length.
+  const short = startHelper({ command: SHORT_COMMAND });
+  await promptOpens(short);
+  expect(await scrolls(commandBox()), 'the short command fits its box').toBe(false);
+  await expect(dialog()).toBeFocused();
+  await expectTabOrder();
+  await approveByClick();
+  expect(await exitCodeOf(short), `the helper's output: ${JSON.stringify(short.log())}`).toBe(0);
+  await expect(heading()).toBeHidden();
 });
 
-test('the terminal behind does not receive what is typed while the prompt is open', async () => {
+test('the terminal behind does not take focus or receive what is typed while the prompt is open', async () => {
   const terminal = page.locator('.xterm-rows').first();
+  const terminalInput = page.locator('.xterm-helper-textarea').first();
   // The terminal takes typing when nothing is in the way: the control for what follows.
   await page.keyboard.type('echo HSP_BEFORE\n');
   await expect(terminal).toContainText('HSP_BEFORE');
 
   const h = startHelper();
   await promptOpens(h);
-  await page.keyboard.type('echo HSP_LEAK\n');
+  await expect(dialog()).toBeFocused();
+
+  // A click on the terminal's own area lands on the backdrop in front of it, not on the terminal:
+  // the prompt stays, and focus stays on the dialog.
+  const area = await terminal.boundingBox();
+  expect(area, 'the terminal has a box').not.toBeNull();
+  await page.mouse.click(area!.x + area!.width / 2, area!.y + area!.height / 2);
+  await expect(heading()).toBeVisible();
+  await expect(terminalInput).not.toBeFocused();
+  await expect(dialog()).toBeFocused();
+
+  // The terminal tries to take focus the way the app does when the stage repaints: the guard
+  // sends it back to the dialog in the same turn.
+  await page.evaluate(() => (document.querySelector('.xterm-helper-textarea') as HTMLElement).focus());
   await expect(dialog()).toBeFocused();
   expect(await page.evaluate(() => document.activeElement?.closest('[role="alertdialog"]') !== null)).toBe(true);
+
+  await page.keyboard.type('echo HSP_LEAK\n');
+  await expect(dialog()).toBeFocused();
 
   await approveByClick();
   expect(await exitCodeOf(h), `the helper's output: ${JSON.stringify(h.log())}`).toBe(0);
@@ -293,10 +363,13 @@ test('the terminal behind does not receive what is typed while the prompt is ope
 });
 
 test('the prompt fits a phone screen', async () => {
+  // A command with no break in it: the one case where wrapping at a space cannot help.
+  const unbroken = 'L'.repeat(200);
   await page.setViewportSize({ width: 390, height: 844 });
   try {
-    const h = startHelper();
+    const h = startHelper({ command: unbroken });
     await promptOpens(h);
+    await expect(page.locator('#hsp-command-text')).toContainText('L'.repeat(100));
 
     const box = await dialog().boundingBox();
     expect(box, 'the dialog has a box').not.toBeNull();
@@ -304,6 +377,8 @@ test('the prompt fits a phone screen', async () => {
     expect(box!.y).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(390);
     expect(box!.y + box!.height).toBeLessThanOrEqual(844);
+    // The command wraps inside its box; it does not widen the box or the dialog.
+    expect(await commandBox().evaluate((e) => e.scrollWidth <= e.clientWidth), 'no sideways scroll in the command box').toBe(true);
     for (const button of [denyButton(), approveButton()]) {
       await expect(button).toBeVisible();
       await expect(button).toBeInViewport({ ratio: 1 });
@@ -324,8 +399,8 @@ test('the command is shown as text, not markup', async () => {
   await promptOpens(h);
 
   // The literal characters are on the page as the command line, and nothing was made of them.
-  await expect(page.locator('#hsp-command')).toContainText(markup);
-  await expect(page.locator('#hsp-command > *')).toHaveCount(0);
+  await expect(page.locator('#hsp-command-text')).toContainText(markup);
+  await expect(page.locator('#hsp-command-text > *')).toHaveCount(0);
   await expect(page.locator('img[src="x"]')).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __hsXss?: number }).__hsXss)).toBeUndefined();
 
@@ -342,21 +417,18 @@ test('denying with the keyboard makes the helper exit 1 and closes the prompt', 
   const h = startHelper();
   await promptOpens(h);
 
-  // Tab from the panel reaches Deny before Approve; an Enter that began on Deny, once the prompt
-  // is armed, acts. A command long enough to scroll is a Tab stop of its own in Chromium (a
-  // scroller with nothing focusable inside is keyboard focusable), so Deny is one press away for a
-  // short command and two for a long one: the test walks until it gets there, and fails if
-  // Approve comes first.
+  // Once the prompt is armed, Tab from the panel reaches the command box and then Deny; an Enter
+  // that began on Deny acts. (The default command is the Playwright worker's own, which scrolls.)
   await page.waitForTimeout(ARM_WAIT_MS);
-  for (let presses = 0; presses < 3 && !(await denyButton().evaluate((b) => b === document.activeElement)); presses += 1) {
-    await page.keyboard.press('Tab');
-    await expect(approveButton()).not.toBeFocused();
-  }
+  await page.keyboard.press('Tab');
+  await expect(commandBox()).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(denyButton()).toBeFocused();
+  expect(h.done(), 'nothing has answered the helper yet').toBe(false);
   coolingFrom = Date.now();
   await page.keyboard.press('Enter');
 
-  expect(await exitCodeOf(h), `the helper's output: ${JSON.stringify(h.log())}`).toBe(1);
+  expect(await exitCodeOf(h, 5000), `the helper's output: ${JSON.stringify(h.log())}`).toBe(1);
   await expect(heading()).toBeHidden();
 });
 
