@@ -1,6 +1,6 @@
 import https from 'node:https';
 import { tlsProbe, pinnedConnectionFactory, normFp } from './tlsPin.js';
-import { parseEndpoint } from './proxmoxValidate.js';
+import { parseEndpoint, isGuestName } from './proxmoxValidate.js';
 
 function httpsRequest({ url, method = 'GET', headers = {}, body, timeoutMs = 15000, tls: tlsOpts = {} }) {
   return new Promise((resolve, reject) => {
@@ -51,6 +51,19 @@ const QEMU_SIZE_RE = /^\d{1,5}G$/;
 const qemuSize = (size) => {
   if (typeof size !== 'string' || !QEMU_SIZE_RE.test(size)) throw new Error(`invalid proxmox disk size: ${JSON.stringify(size)}`);
   return size;
+};
+// An HA resource is asked for in one of two states and no other (PVE knows more:
+// ignored, disabled, enabled). Its comment is a guest's hostname or absent. Both
+// are re-checked here, right before they go into the form body.
+const HA_STATES = new Set(['started', 'stopped']);
+const haState = (state) => {
+  if (!HA_STATES.has(state)) throw new Error(`invalid proxmox HA state: ${JSON.stringify(state)}`);
+  return state;
+};
+const haComment = (comment) => {
+  if (comment == null) return undefined;
+  if (!isGuestName(comment)) throw new Error(`invalid proxmox HA comment: ${JSON.stringify(comment)}`);
+  return comment;
 };
 
 export function createProxmoxClient({ host, request = httpsRequest, connect = tlsProbe, timeoutMs = 15000 }) {
@@ -163,6 +176,16 @@ export function createProxmoxClient({ host, request = httpsRequest, connect = tl
     ),
     // The guest agent's view of the VM's NICs: what `lxcInterfaces` is for a container.
     qemuAgentInterfaces: async (node, vmid) => call('GET', `/nodes/${enc(node)}/qemu/${vmidSeg(vmid)}/agent/network-get-interfaces`),
+    // The calling token's own privileges on a path, as { "<path>": { "<Privilege>": 1 } }.
+    // Cluster output: read it with tokenHasRootPrivilege (proxmoxParams.js), never by hand.
+    tokenPermissions: (path = '/') => call('GET', '/access/permissions', { path }),
+    // Registers a VM as a plain HA resource: sid, state and comment are all that is
+    // sent, so every other setting is the cluster's default and no rule names it.
+    // VM only: the `vm:` prefix is a constant. PVE asks Sys.Console on / for this.
+    // `async` for the same reason as the qemu methods: a guard's throw is a rejection.
+    addHaResource: async ({ vmid, state, comment } = {}) => call('POST', '/cluster/ha/resources', {
+      sid: `vm:${vmidSeg(vmid)}`, state: haState(state), comment: haComment(comment),
+    }),
   };
 }
 export async function inspectEndpoint(endpoint, { connect = tlsProbe, timeoutMs = 8000 } = {}) {

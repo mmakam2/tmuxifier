@@ -21,7 +21,11 @@ a change to a module updates its entry here in the same commit.
   `kind` and re-validate it before it becomes a path segment. `createLxc`, `lxcInterfaces`,
   `setLxcConfig` are LXC-only. The four qemu methods, `cloneQemu` (on the template's node),
   `setQemuConfig`, `resizeQemuDisk` (absolute `<n>G` only) and `qemuAgentInterfaces`, re-check the
-  vmid (and disk key and size) right before interpolation. An answer with an HTTP status ≥ 400
+  vmid (and disk key and size) right before interpolation. `tokenPermissions(path)` reads the
+  calling token's own privileges (`GET /access/permissions`). `addHaResource({ vmid, state,
+  comment })` posts a plain HA resource to `/cluster/ha/resources`: the `sid` is `vm:` plus a
+  re-checked vmid, `state` is `started` or `stopped` and nothing else, `comment` is absent or an
+  `isGuestName`, and nothing else is sent. An answer with an HTTP status ≥ 400
   rejects with that status as `pveStatus` (a number; the message is unchanged); a throw from the
   request itself (a timeout, a socket error: no answer) carries none.
 - `proxmoxParams.js` — preset → LXC create params; `parseNet0`/`describeNet0`/
@@ -37,6 +41,8 @@ a change to a module updates its entry here in the same commit.
   no key doubles; the gateway is required). `describeQemuNet` reads a VM's hostname, bridge,
   tag and static IPv4 from `net0` and `ipconfig0` (dhcp reads as null; no `net0` throws).
   `QEMU_NO_CLOUDINIT` is the one refusal line for a VM with no cloud-init drive.
+  `tokenHasRootPrivilege(permissions, privilege)` reads one privilege on `/` out of a
+  permissions answer by own key (`1` or `true`); any other shape is `false`, never a throw.
 - `defaultKey.js` — the host's SSH public key as the default management key
   (`TMUXIFIER_PVE_DEFAULT_PUBKEY` overrides).
 - `proxmoxProvision.js` / `provisionStore.js` — create → poll → start → discover → link → auto

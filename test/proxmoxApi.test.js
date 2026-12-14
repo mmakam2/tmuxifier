@@ -351,6 +351,39 @@ test.each(['+20G', '20', '20M', '20g', '123456G', '20G\n', '-5G', '', undefined,
   expect(calls).toHaveLength(0);
 });
 
+test("tokenPermissions reads the calling token's privileges on a path", async () => {
+  const { client, last } = qemuClient(() => ({ status: 200, json: { data: { '/': { 'Sys.Console': 1 } } } }));
+  await expect(client.tokenPermissions()).resolves.toEqual({ '/': { 'Sys.Console': 1 } });
+  expect(last().method).toBe('GET');
+  expect(last().url).toBe('https://pve.example.com:8006/api2/json/access/permissions?path=%2F');
+  expect(last().body).toBeUndefined();
+  await client.tokenPermissions('/vms/131');
+  expect(last().url).toBe('https://pve.example.com:8006/api2/json/access/permissions?path=%2Fvms%2F131');
+});
+
+test('addHaResource posts sid, state and comment and nothing else', async () => {
+  const { client, last } = qemuClient();
+  await expect(client.addHaResource({ vmid: 131, state: 'started', comment: 'dev-01' })).resolves.toBeNull();
+  expect(last().method).toBe('POST');
+  expect(last().url).toBe('https://pve.example.com:8006/api2/json/cluster/ha/resources');
+  expect(last().headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+  expect(Object.fromEntries(new URLSearchParams(last().body))).toEqual({ sid: 'vm:131', state: 'started', comment: 'dev-01' });
+  await client.addHaResource({ vmid: 131, state: 'stopped' });
+  expect(Object.fromEntries(new URLSearchParams(last().body))).toEqual({ sid: 'vm:131', state: 'stopped' });
+});
+
+test('addHaResource rejects a bad vmid, state or comment before any request', async () => {
+  const { client, calls } = qemuClient();
+  for (const arg of [
+    { vmid: 99, state: 'started' }, { vmid: '131', state: 'started' }, { vmid: 131.5, state: 'started' },
+    { vmid: 131, state: 'enabled' }, { vmid: 131, state: 'ignored' }, { vmid: 131 },
+    { vmid: 131, state: 'started', comment: 'two words' }, { vmid: 131, state: 'started', comment: 'a\nb' },
+    { vmid: 131, state: 'started', comment: 'x'.repeat(64) }, { vmid: 131, state: 'started', comment: 5 },
+    { vmid: 131, state: 'started', comment: '' }, undefined,
+  ]) await expect(client.addHaResource(arg)).rejects.toThrow(/^invalid proxmox /);
+  expect(calls).toEqual([]);
+});
+
 test('resizeQemuDisk with no argument object rejects rather than throwing a TypeError', async () => {
   const { client, calls } = qemuClient();
   await expect(client.resizeQemuDisk('pve-a', 131)).rejects.toThrow(/disk/);

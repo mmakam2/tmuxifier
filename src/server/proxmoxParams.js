@@ -391,3 +391,16 @@ export function agentIpv4sForMac(agentData, mac) {
   }
   return out;
 }
+
+// Whether GET /access/permissions?path=/ says the token holds `privilege` on "/".
+// The documented answer is { "/": { "<Privilege>": 1, … } }. It is cluster output:
+// one own key is read at each level, and any other shape (null, an array, a
+// privilege that is 0 or "1") is "absent", never a throw. Nothing else in the
+// answer is used.
+const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export function tokenHasRootPrivilege(permissions, privilege) {
+  if (typeof privilege !== 'string' || !plainObject(permissions) || !Object.hasOwn(permissions, '/')) return false;
+  const root = permissions['/'];
+  if (!plainObject(root) || !Object.hasOwn(root, privilege)) return false;
+  return root[privilege] === 1 || root[privilege] === true;
+}
