@@ -43,6 +43,8 @@ export default async function globalSetup() {
   fsSync.symlinkSync(path.join(vdir, 'mic.absent'), path.join(vdir, 'mic'));
 
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-e2e-'));
+  // hostSudo.spec.ts reads the server's passkey store and finds its relay socket here.
+  process.env.E2E_DATA_DIR = dataDir;
   const sshConfigText = await fs.readFile(lb.sshConfigFile, 'utf8');
   const aliasOptions = sshConfigText
     .split('\n')
@@ -105,6 +107,9 @@ export default async function globalSetup() {
       TMUXIFIER_TLS_KEY: '',
       TMUXIFIER_BASE_EXTERNAL_URL: '',
       TMUXIFIER_PUBLIC_URL: '',
+      // The relay for passkey-approved `sudo` on the Host Shell: it listens on
+      // <dataDir>/host-sudo.sock, which hostSudo.spec.ts's helper connects to.
+      TMUXIFIER_HOST_SUDO_APPROVAL: 'on',
       // Voice dictation, pointed at the fixture whisper-server (test/e2e/fixtures)
       // rather than a real model/binary, so the suite needs no compiler or GPU
       // and CI can run it. This is a real exported var on the spawned child's
