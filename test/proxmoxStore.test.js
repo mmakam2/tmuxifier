@@ -199,7 +199,7 @@ test('a VM preset stores only its own fields and reads back with its kind', asyn
   expect(p).toMatchObject({ kind: 'qemu', templateVmid: 9000, templateName: 'ubuntu-2604-cloud', storage: null });
   for (const k of ['template', 'swapMiB', 'unprivileged', 'features', 'mounts']) expect(p).not.toHaveProperty(k);
   expect(Object.keys(p).sort()).toEqual([
-    'boxDefaults', 'cores', 'createdAt', 'diskGiB', 'dns', 'hostId', 'id', 'kind', 'memoryMiB', 'name', 'net', 'node',
+    'boxDefaults', 'cores', 'createdAt', 'diskGiB', 'dns', 'ha', 'hostId', 'id', 'kind', 'memoryMiB', 'name', 'net', 'node',
     'onboot', 'startAfterCreate', 'storage', 'templateName', 'templateVmid',
   ]);
   expect(p).toMatchObject({
@@ -256,6 +256,25 @@ test('a VM preset updates in place, keeping its id and createdAt', async () => {
   expect(await store.getPreset(original.id)).toEqual(updated);
   await expect(store.updatePreset(original.id, vmSpec(host.id, { cores: 0 }))).rejects.toThrow(/cores/);
   expect(await store.getPreset(original.id)).toEqual(updated);
+});
+
+test('a VM preset stores ha, false when not sent, and an update can turn it off', async () => {
+  const store = make();
+  const host = await store.addHost(HOST);
+  const on = await store.addPreset(vmSpec(host.id, { name: 'ha-on', ha: true }));
+  const plain = await store.addPreset(vmSpec(host.id, { name: 'plain' }));
+  expect(on.ha).toBe(true);
+  expect(plain.ha).toBe(false);
+  expect((await store.updatePreset(on.id, vmSpec(host.id, { name: 'ha-on', ha: false }))).ha).toBe(false);
+  expect((await store.getPreset(on.id)).ha).toBe(false);
+});
+
+test('a container preset record has no ha key', async () => {
+  const store = make();
+  const host = await store.addHost(HOST);
+  expect(Object.hasOwn(await store.addPreset(presetSpec(host.id)), 'ha')).toBe(false);
+  expect(Object.hasOwn(await store.addPreset(presetSpec(host.id, { name: 'ha-off', ha: false })), 'ha')).toBe(false);
+  await expect(store.addPreset(presetSpec(host.id, { name: 'ha-on', ha: true }))).rejects.toThrow('a container preset cannot be added to HA');
 });
 
 test("a preset's kind cannot be changed", async () => {

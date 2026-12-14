@@ -113,6 +113,9 @@ function assertContainerPreset(spec) {
   if (!SAFE_ID.test(String(spec.storage || ''))) throw new Error('invalid storage');
   assertGuestSizing(spec);
   if (!intInRange(spec.swapMiB, 0, 1048576)) throw new Error('swap must be >= 0 MiB');
+  // HA is a VM preset's option. A container preset that asks for it is refused, never
+  // saved with the wish silently dropped.
+  if (spec.ha != null && spec.ha !== false) throw new Error('a container preset cannot be added to HA');
   assertPresetNet(spec.net);
   // Keys are no longer preset-scoped: provisioning injects the host default key + all stored keys.
   if (spec.mounts != null) {
@@ -160,6 +163,8 @@ function assertVmPreset(spec) {
   if (f != null && !(typeof f === 'object' && !Array.isArray(f) && Object.keys(f).length === 0)) {
     throw new Error('a VM preset cannot have container features');
   }
+  // Add to HA: a VM preset's own switch. Absent is off (every preset saved before it).
+  if (spec.ha != null && typeof spec.ha !== 'boolean') throw new Error('ha must be true or false');
 }
 
 // dns, node and boxDefaults: the same for both kinds.
