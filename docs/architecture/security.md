@@ -129,8 +129,11 @@ sandboxed unit is opt-in.
 service user's `sudo` verifies a passkey signature over its own nonce against root-owned public
 keys, trusts nothing it reads from the socket, and any failure is the password prompt.
 `hostSudo.js` and its three routes relay and never verify (no crypto, no `passkeyStore`), and
-refuse device tokens. What it gains: nothing reusable crosses the server for an approved `sudo`,
-and the password is typed through it less often. What stays: **a borrowed tap is enough**, the
+refuse device tokens. Measured against typing the `sudo` password through the server (in the
+Host Shell), it gains two things: nothing reusable crosses the server for an approved `sudo`, and
+the password is typed through it less often. So the claim is: no worse than typing the password
+through the server, and better in that nothing reusable crosses it; not that the host is safe
+from a compromised server. What stays: **a borrowed tap is enough**, the
 fourth route to root. The server controls the page, so it can ask the browser for a signature
 over a waiting helper's nonce at any moment the operator is about to tap a passkey anyway, a
 login included; WebAuthn cannot tell the two purposes apart (same relying party, same
@@ -140,7 +143,15 @@ running as the service user can make a request say anything and can stand in fro
 root session is permanent; a root pane or a `sudo` ticket is still root for the server; the
 password remains as the fallback; installing the helper trusts the checkout at that moment, as
 installing the unit file does; the prompt limiter protects only while the server is intact; a
-passkey removed in Settings keeps approving until the operator enrolls again. The helper
+passkey removed in Settings keeps approving until the operator enrolls again. Enrolling trusts the
+passkey store as it is at that moment: a server compromised before the operator enrolls can have
+replaced the public key under a known passkey's id, label and date, and nothing in the listing
+shows it. An approval skips the rest of `common-auth` for that `sudo` (the `sufficient` line sits
+above `@include common-auth`), so a second factor or lockout counter kept there (`pam_u2f`,
+`pam_faillock`) is not passed through. An operator who signs in with a passkey and enrolls that
+same one lets every sign-in tap be borrowed for a waiting `sudo`; enrolling for `sudo` only a
+passkey on a separate authenticator not used to sign in (`enroll --pick`) keeps sign-in taps from
+approving, though that passkey is registered in Settings and so can sign in too. The helper
 (`/usr/local/lib/tmuxifier-sudo/`), its configuration (`/etc/tmuxifier-sudo/config.json`) and its
 state (`/var/lib/tmuxifier-sudo/`) are root-owned and outside the repo folder and the sandbox's
 writable paths. Besides the helper's code and the configuration's names (the service user, the
@@ -149,12 +160,12 @@ counters and a log); the log can hold what was typed on a `sudo` command line, r
 only. The log records approvals given, not commands that ran; its command is the `sudo` command line as the root-run
 helper read it on the host, never the socket's text, so one that differs from what the prompt
 showed is a sign that the prompt's text was not the real request's: something stood in front of
-the socket, or the server itself showed something else. The installed helper is replaced only by
-a rename (the guide's step 3), never edited or copied over in place while a PAM line names it: a
-missing helper falls back to the password, but an empty or cut-short `.mjs` is a script that
-ends without an error, and `node`'s exit 0 is what the `sufficient` PAM line takes as an
-approval. The claim is no worse than typing the password through the server, and better in that
-nothing reusable crosses it; not that the host is safe from a compromised server.
+the socket, or the server itself showed something else; one that matches proves nothing, since
+whatever stood in front of the socket can run its own `sudo` with that same command line. The
+installed helper is replaced only by a rename (the guide's step 3), never edited or copied over in
+place while a PAM line names it: a missing helper falls back to the password, but an empty
+`.mjs`, and one cut short at some points, is a script that ends without an error, and `node`'s
+exit 0 is what the `sufficient` PAM line takes as an approval.
 
 **Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
 legacy `TMUXIFIER_WHISPER_BIN`/`MODEL` pin them); `TMUXIFIER_VOICE=off` hard-disables. Transcripts
