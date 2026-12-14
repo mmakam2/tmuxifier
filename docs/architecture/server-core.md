@@ -20,13 +20,16 @@ injected as arguments — that is what makes them testable without mocks. Follow
   is handed anything new.
   Another builds the host-sudo relay (`hostSudo.js`) and only then: `config.hostSudoApproval` on
   **and** `config.rpId` set (passkeys need a domain name; with the knob on and none, one line
-  says so and nothing is built). It listens on `data/host-sudo.sock`, counts `liveHub.size()`
-  as its open tabs and publishes the Host Shell's box id to them. A `listen()` that fails (a
-  missing folder, a regular file at the path) logs one line, `host sudo approval is off: …`,
-  and leaves the relay out: the server starts either way, and `buildServer` gets `hostSudo:
-  null` (the three routes then answer 404). Its `close()` is one of the shutdown flushers, so a
-  clean stop answers a pending request `none` and removes the socket file. With the knob off
-  nothing is built and no socket appears.
+  says so and nothing is built). It gets `config.rpId` (the first branch guarantees it is set;
+  the factory also refuses to be built without one), listens on `data/host-sudo.sock`, counts
+  `liveHub.size()` as its open tabs and publishes the Host Shell's box id to them. A `listen()`
+  that fails (a missing folder, a regular file at the path) logs one line,
+  `host sudo approval is off: …`, and leaves the relay out: the server starts either way, and
+  `buildServer` gets `hostSudo: null` (the three routes then answer 404). Its `close()` is one of
+  the shutdown flushers, so a clean stop answers a pending request `none` and removes the socket
+  file; a rejection there (the socket file could not be checked or removed) is caught and logged
+  as `host sudo: could not remove the socket file on shutdown`, so it cannot fail the flush of
+  the job stores beside it. With the knob off nothing is built and no socket appears.
 - `config.js` / `envFile.js` / `configFile.js` — config merge, `.env` parse/upsert (`0o600`),
   `config.json` parsing. `hostRunner` is `direct` (the default, and what every root install keeps)
   or `user-manager` (set by the shipped unit, not `.env`); any other value refuses to load rather
@@ -81,8 +84,9 @@ injected as arguments — that is what makes them testable without mocks. Follow
   request's own connection instead of chain verification (used by Proxmox, NetBox, UniFi).
 - `hostSudo.js` — the server's end of passkey-approved `sudo` on its own host: a relay between the
   root helper (`deploy/tmuxifier-sudo-helper.mjs`, run by PAM) and a browser tab.
-  `createHostSudo({ socketPath, liveClients, publish, … })` → `{ listen, close, pending, claim,
-  answer, deny }`; `now`, `setTimeoutFn`, `clearTimeoutFn` and `log` are injected, and the
+  `createHostSudo({ socketPath, rpId, liveClients, publish, … })` → `{ listen, close, pending,
+  claim, answer, deny }`; `rpId` is the server's own relying party id and the factory throws
+  without a valid one; `now`, `setTimeoutFn`, `clearTimeoutFn` and `log` are injected, and the
   limits (`claimMs` 3 s, `deadlineMs` 60 s, `coolMs` 30 s, `longCoolMs` 5 min, `streak` 3,
   `quietMs` 10 min) are options. **It relays and never verifies**: no crypto, no look at
   `passkeyStore`, no check that an answer's credential id was one the request listed; the helper
@@ -108,11 +112,21 @@ injected as arguments — that is what makes them testable without mocks. Follow
     base64url strings of 1-1024), command, tty}`; a missing `command`/`tty` is `''`. Out:
     `{"v":1,"status":"none"|"denied"|"version"}` or `{"v":1,"status":"answer","id":<credential
     id>,"clientDataJSON":…,"authenticatorData":…,"signature":…}`. A `v` other than 1 is answered
-    `version` and logs one fixed line. Anything else malformed closes the socket with no
-    answer. The request line is at most 4096 bytes with its newline (the helper's own cap; a
-    longer one, or an unfinished one that has buffered that much, is dropped at once), a
-    connection has 2 s to send it, at most 32 are open, bytes after the first line are
-    discarded, and nothing from a request reaches `log`. `command` is cut to 256 and `tty` to 64
+    `version` and logs one fixed line that names the fix (`host sudo: refused a request with an
+    unsupported version: the installed helper and this server disagree; install the helper of
+    this release again …`). Anything else malformed closes the socket with no answer and logs
+    `host sudo: dropped a malformed request`; a request whose `rpId` is not the server's own is
+    dropped the same way and logs `host sudo: dropped a request for another relying party id: …`
+    (its cause: the helper was enrolled for another domain), so a peer on the socket cannot have
+    a tab run a ceremony for another relying party. That check comes before the availability
+    answers (`none`), so it is logged even with nobody connected. The request line is at most
+    4096 bytes with its newline (the helper's own cap; a longer one, or an unfinished one that has
+    buffered that much, is dropped at once and logged as malformed), a connection has 2 s to send
+    it (one that sends nothing is closed without a log line), at most 32 are open, bytes after the
+    first line are discarded, and nothing from a request reaches `log`. The relay is deliberately
+    looser than the helper on an answer's sizes (4096 characters per field here; the helper takes
+    at most 1024 bytes of authenticator data and of signature): the helper decides, and refuses.
+    `command` is cut to 256 and `tty` to 64
     by `cleanText(text, max)` (exported): it drops C0/C1 controls, DEL, U+2028/2029, U+061C,
     U+200E/F and the bidi embeddings, overrides and isolates, then a result over the cap becomes
     `max - 1` units plus U+2026 without a trailing half of a surrogate pair. It is the helper's

@@ -53,6 +53,11 @@ const b64u = (n) => crypto.randomBytes(n).toString('base64url');
 const CRED = b64u(32);
 const RPID = 'tmuxifier.example.com';
 
+// The relay's log lines, exactly: fixed strings, nothing from a request in them.
+const LOG_VERSION = 'host sudo: refused a request with an unsupported version: the installed helper and this server disagree; install the helper of this release again (docs/DEPLOY.md, "Keeping it working")';
+const LOG_MALFORMED = 'host sudo: dropped a malformed request';
+const LOG_OTHER_RP = 'host sudo: dropped a request for another relying party id: the helper was enrolled for another domain; run its enroll again (docs/DEPLOY.md, step 4)';
+
 function validRequest(extra = {}) {
   return {
     v: 1, nonce: b64u(32), rpId: RPID, credentialIds: [CRED], command: '/usr/bin/id', tty: '/dev/pts/3', ...extra,
@@ -105,6 +110,7 @@ async function fixture(overrides = {}) {
   const f = { dir, socketPath, clock, published: 0, logs: [], live: 1 };
   f.hs = createHostSudo({
     socketPath,
+    rpId: RPID,
     liveClients: () => f.live,
     publish: () => { f.published += 1; },
     now: clock.now,
@@ -499,7 +505,9 @@ describe('the request line', () => {
     const f = await fixture();
     const req = validRequest({ v: 2, command: 'a-secret-command' });
     expect(await ask(f.socketPath, req)).toEqual({ v: 1, status: 'version' });
-    expect(f.logs).toHaveLength(1);
+    // One fixed line that names the fix, and keeps the words the install guide greps for.
+    expect(f.logs).toEqual([LOG_VERSION]);
+    expect(f.logs[0]).toContain('unsupported version');
     for (const text of [req.nonce, req.command, req.rpId, req.tty]) expect(f.logs[0]).not.toContain(text);
     expect(f.published).toBe(0);
     expect(f.hs.pending()).toBeNull();
@@ -514,6 +522,7 @@ describe('the request line', () => {
     expect(await ask(f.socketPath, long)).toBe('closed');
     expect(f.published).toBe(0);
     expect(f.hs.pending()).toBeNull();
+    expect(f.logs).toEqual([LOG_MALFORMED]);
   });
 
   test('an oversize line with no newline is dropped as soon as the limit is passed, not after 2 s', async () => {
@@ -521,6 +530,7 @@ describe('the request line', () => {
     const c = open(f.socketPath, Buffer.alloc(4200, 0x61));
     expect(await c.result).toBe('closed'); // the clock never moved
     expect(f.hs.pending()).toBeNull();
+    expect(f.logs).toEqual([LOG_MALFORMED]);
     // Slow growth is caught too: the limit is on what has been buffered, whatever the chunking.
     const d = open(f.socketPath);
     for (let i = 0; i < 5; i += 1) {
@@ -554,6 +564,7 @@ describe('the request line', () => {
     expect(await silent.result).toBe('closed');
     expect(await half.result).toBe('closed');
     expect(f.clock.count()).toBe(0);
+    expect(f.logs).toEqual([]); // a connection that never sent a line is not a request
   });
 
   test('bytes after the first line are ignored', async () => {
@@ -595,7 +606,9 @@ describe('the request line', () => {
     expect(p.tty).toHaveLength(64);
   });
 
-  describe('malformed requests close the socket with no answer line', () => {
+  // A malformed request is dropped with one fixed line in the log, so a helper whose
+  // configuration the relay cannot use is not silence. Nothing from the request is in it.
+  describe('malformed requests close the socket with no answer line, and log one fixed line', () => {
     const cases = {
       'bad JSON': '{"v":1,\n',
       'an empty line': '\n',
@@ -629,7 +642,7 @@ describe('the request line', () => {
         expect(await ask(f.socketPath, payload)).toBe('closed');
         expect(f.published).toBe(0);
         expect(f.hs.pending()).toBeNull();
-        expect(f.logs).toHaveLength(0);
+        expect(f.logs).toEqual([LOG_MALFORMED]);
       });
     }
 
@@ -640,6 +653,49 @@ describe('the request line', () => {
       open(f.socketPath, validRequest({ credentialIds: ids }));
       await until(() => f.hs.pending() !== null);
       expect(f.hs.pending().credentialIds).toHaveLength(16);
+    });
+  });
+
+  // The relay is built with the server's own relying party id and relays nothing for another:
+  // after a change of domain the cause is in the log, and a peer on the socket cannot make the
+  // tab run a passkey ceremony for some other relying party.
+  describe('the relying party id', () => {
+    test('a request for another rpId is dropped like a malformed one and logged once, with nothing from it', async () => {
+      const f = await fixture();
+      const req = validRequest({ rpId: 'other.example.com', command: 'a-secret-command' });
+      expect(await ask(f.socketPath, req)).toBe('closed');
+      expect(f.published).toBe(0);
+      expect(f.hs.pending()).toBeNull();
+      expect(f.logs).toEqual([LOG_OTHER_RP]);
+      for (const text of [req.nonce, req.command, req.rpId, req.tty]) expect(f.logs[0]).not.toContain(text);
+    });
+
+    test('it is dropped whatever else holds: nobody connected, or another request pending', async () => {
+      const f = await fixture();
+      f.live = 0;
+      expect(await ask(f.socketPath, validRequest({ rpId: 'other.example.com' }))).toBe('closed');
+      f.live = 1;
+      const { conn } = await f.start();
+      expect(await ask(f.socketPath, validRequest({ rpId: `x${RPID}` }))).toBe('closed');
+      expect(f.logs).toEqual([LOG_OTHER_RP, LOG_OTHER_RP]);
+      f.hs.deny(f.hs.pending().id);
+      expect(await conn.result).toEqual({ v: 1, status: 'denied' });
+    });
+
+    test('a request for this server\'s own rpId is relayed', async () => {
+      const f = await fixture();
+      const { p } = await f.start();
+      expect(p.rpId).toBe(RPID);
+      expect(f.published).toBe(1);
+      expect(f.logs).toEqual([]);
+    });
+
+    test('the relay is not built without a usable rpId of its own', () => {
+      const base = { socketPath: '/nonexistent/hs.sock', liveClients: () => 0, publish: () => {}, log: () => {} };
+      for (const rpId of [undefined, null, '', 7, 'Example.com', 'a/b', 'x'.repeat(254)]) {
+        expect(() => createHostSudo({ ...base, rpId }), String(rpId)).toThrow(/rpId/);
+      }
+      expect(() => createHostSudo({ ...base, rpId: 'localhost' })).not.toThrow();
     });
   });
 
@@ -790,7 +846,7 @@ describe('the socket', () => {
     expect(fs.lstatSync(socketPath).isSocket()).toBe(true);
     const staleIno = fs.lstatSync(socketPath).ino;
 
-    const make = () => createHostSudo({ socketPath, liveClients: () => 0, publish: () => {}, log: () => {} });
+    const make = () => createHostSudo({ socketPath, rpId: RPID, liveClients: () => 0, publish: () => {}, log: () => {} });
     const hs = make();
     await hs.listen();
     const st = fs.lstatSync(socketPath);
@@ -813,7 +869,7 @@ describe('the socket', () => {
   test('a path longer than the platform allows is refused, as is a missing parent folder and a second listen', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-'));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const create = (socketPath) => createHostSudo({ socketPath, liveClients: () => 0, publish: () => {}, log: () => {} });
+    const create = (socketPath) => createHostSudo({ socketPath, rpId: RPID, liveClients: () => 0, publish: () => {}, log: () => {} });
     await expect(create(path.join(dir, 'x'.repeat(120))).listen()).rejects.toThrow(/too long/);
     await expect(create(path.join(dir, 'missing', 'hs.sock')).listen()).rejects.toThrow();
     expect(fs.existsSync(path.join(dir, 'missing'))).toBe(false); // the caller makes data/, not this
@@ -827,7 +883,7 @@ describe('the socket', () => {
   test('two listen() calls at once bind once; a close() that lands during listen() leaves nothing behind', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-'));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const create = () => createHostSudo({ socketPath: path.join(dir, 'hs.sock'), liveClients: () => 0, publish: () => {}, log: () => {} });
+    const create = () => createHostSudo({ socketPath: path.join(dir, 'hs.sock'), rpId: RPID, liveClients: () => 0, publish: () => {}, log: () => {} });
     const a = create();
     const settled = await Promise.allSettled([a.listen(), a.listen()]);
     expect(settled.map((s) => s.status).sort()).toEqual(['fulfilled', 'rejected']);
@@ -848,7 +904,7 @@ describe('the socket', () => {
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
     return dir;
   };
-  const make = (socketPath) => createHostSudo({ socketPath, liveClients: () => 0, publish: () => {}, log: () => {} });
+  const make = (socketPath) => createHostSudo({ socketPath, rpId: RPID, liveClients: () => 0, publish: () => {}, log: () => {} });
 
   test('a newer instance replaces the socket; the older one closing leaves it, and the folder holds one entry', async () => {
     const dir = folder();
@@ -885,7 +941,7 @@ describe('the socket', () => {
     const socketPath = path.join(dir, 'hs.sock');
     const moduleUrl = new URL('../src/server/hostSudo.js', import.meta.url).href;
     const script = `import(${JSON.stringify(moduleUrl)}).then(async ({ createHostSudo }) => {
-      const hs = createHostSudo({ socketPath: ${JSON.stringify(socketPath)}, liveClients: () => 0, publish() {}, log() {} });
+      const hs = createHostSudo({ socketPath: ${JSON.stringify(socketPath)}, rpId: ${JSON.stringify(RPID)}, liveClients: () => 0, publish() {}, log() {} });
       await hs.listen();
       process.kill(process.pid, 'SIGKILL');
     })`;

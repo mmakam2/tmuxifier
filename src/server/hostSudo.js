@@ -69,6 +69,17 @@ import path from 'node:path';
 // accepted), and bytes after the first line are read and discarded. Nothing from a request
 // reaches `log`, a file name or an error message: the log lines are fixed strings.
 //
+// WHAT IS DROPPED, AND SAID. A line that is too long, is not JSON, is not an object or has a field
+// the relay cannot use is malformed: the connection is closed with no answer (the helper takes
+// that, like every other non-answer, as the password prompt) and LOG_MALFORMED is logged once. So
+// is a request whose `rpId` is not the server's own (`rpId`, given to the factory), with
+// LOG_OTHER_RP: after a change of domain the helper's configuration names the old one, and the
+// log says so; and a peer on the socket cannot have the tab run a passkey ceremony for another
+// relying party. A `v` other than 1 is answered `version` and LOG_VERSION names the fix. A
+// connection that never sends a line is not a request and is closed without a word. The relay
+// is looser than the helper on the sizes of an answer (4096 characters per field here, 1024 bytes
+// of authenticator data and of signature in the helper): the helper decides, and refuses.
+//
 // THE SOCKET FILE. Created `0600`. The parent folder is the caller's to create (the server makes
 // `data/`), so a missing one rejects. Only a socket at the path is replaced: a regular file, a
 // directory or a symlink there is somebody's, and listen() rejects before it binds anything.
@@ -104,6 +115,12 @@ const MAX_CREDENTIAL_ID_CHARS = 1024;
 const NONCE_BYTES = 32;
 const RPID_RE = /^[a-z0-9.-]+$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+// The three log lines a request can cause: fixed strings, nothing from the socket in them. The
+// install guide's troubleshooting greps for `unsupported version`.
+const LOG_VERSION = 'host sudo: refused a request with an unsupported version: the installed helper and this server disagree; install the helper of this release again (docs/DEPLOY.md, "Keeping it working")';
+const LOG_MALFORMED = 'host sudo: dropped a malformed request';
+const LOG_OTHER_RP = 'host sudo: dropped a request for another relying party id: the helper was enrolled for another domain; run its enroll again (docs/DEPLOY.md, step 4)';
 
 const NONE = '{"v":1,"status":"none"}';
 const DENIED = '{"v":1,"status":"denied"}';
@@ -176,11 +193,13 @@ export function cleanText(text, max) {
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isB64url = (v, max) => typeof v === 'string' && v.length >= 1 && v.length <= max && B64URL_RE.test(v);
 
+const isRpId = (v) => typeof v === 'string' && v.length >= 1 && v.length <= 253 && RPID_RE.test(v);
+
 // The fields of a request that is `v: 1`, validated and cleaned; null for anything malformed.
 function parseRequest(req) {
   const { nonce, rpId, credentialIds, command = '', tty = '' } = req;
   if (!isB64url(nonce, 64) || Buffer.from(nonce, 'base64url').length !== NONCE_BYTES) return null;
-  if (typeof rpId !== 'string' || rpId.length < 1 || rpId.length > 253 || !RPID_RE.test(rpId)) return null;
+  if (!isRpId(rpId)) return null;
   if (!Array.isArray(credentialIds) || credentialIds.length < 1 || credentialIds.length > MAX_CREDENTIAL_IDS) return null;
   if (!credentialIds.every((id) => isB64url(id, MAX_CREDENTIAL_ID_CHARS))) return null;
   if (typeof command !== 'string' || typeof tty !== 'string') return null;
@@ -191,9 +210,13 @@ function parseRequest(req) {
 
 // ---- the relay -----------------------------------------------------------------------------
 
-export function createHostSudo({ socketPath, liveClients, publish, now = () => Date.now(),
+// `rpId` is the server's own relying party id (config.rpId): a request for any other is dropped.
+// The relay is not built without one.
+export function createHostSudo({ socketPath, rpId, liveClients, publish, now = () => Date.now(),
   setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, log = (m) => console.error(m),
   claimMs = 3000, deadlineMs = 60000, coolMs = 30000, longCoolMs = 300000, streak = 3, quietMs = 600000 }) {
+  if (!isRpId(rpId)) throw new Error('host sudo: the relay needs the server\'s rpId');
+  const ownRpId = rpId;
   const limits = { coolMs, longCoolMs, streak, quietMs };
   let server = null;
   let bound = null; // dev/ino of the socket this instance made
@@ -257,17 +280,24 @@ export function createHostSudo({ socketPath, liveClients, publish, now = () => D
     if (r && current === r) finish(r, null, ENDED);
   }
 
+  // A request the relay will not answer: closed with no answer line, and one fixed line logged.
+  function drop(c, message) {
+    say(message);
+    c.sock.destroy();
+  }
+
   function handleLine(c, line) {
     let req;
-    try { req = JSON.parse(line.toString('utf8')); } catch { c.sock.destroy(); return; }
-    if (!isPlainObject(req)) { c.sock.destroy(); return; }
+    try { req = JSON.parse(line.toString('utf8')); } catch { drop(c, LOG_MALFORMED); return; }
+    if (!isPlainObject(req)) { drop(c, LOG_MALFORMED); return; }
     if (req.v !== 1) {
-      say('host sudo: refused a request with an unsupported version');
+      say(LOG_VERSION);
       reply(c, VERSION);
       return;
     }
     const parsed = parseRequest(req);
-    if (!parsed) { c.sock.destroy(); return; }
+    if (!parsed) { drop(c, LOG_MALFORMED); return; }
+    if (parsed.rpId !== ownRpId) { drop(c, LOG_OTHER_RP); return; }
     if (current || isCooling(limiter, now()) || !hasClients()) { reply(c, NONE); return; }
 
     const r = {
@@ -291,7 +321,12 @@ export function createHostSudo({ socketPath, liveClients, publish, now = () => D
     c.buf = c.buf ? Buffer.concat([c.buf, chunk]) : chunk;
     const nl = c.buf.indexOf(0x0a);
     // The cap is on the line with its newline, as the helper counts it.
-    if (nl < 0 ? c.buf.length >= MAX_REQUEST_BYTES : nl + 1 > MAX_REQUEST_BYTES) { c.sock.destroy(); return; }
+    if (nl < 0 ? c.buf.length >= MAX_REQUEST_BYTES : nl + 1 > MAX_REQUEST_BYTES) {
+      c.handled = true; // one line logged per connection, however many more bytes arrive before it closes
+      c.buf = null;
+      drop(c, LOG_MALFORMED);
+      return;
+    }
     if (nl < 0) return;
     c.handled = true;
     clearTimeoutFn(c.timer);

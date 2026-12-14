@@ -600,15 +600,18 @@ history.onEvent((e) => nudge(e.boxId));
 history.onChange(nudge);
 // Passkey approval for the host's own `sudo` (hostSudo.js; the root-side half is in docs/DEPLOY.md).
 // Built only when switched on AND passkeys can work here, which needs a domain name. The relay
-// listens on data/host-sudo.sock (0600) and nudges the tabs through the Host Shell's box id. One
-// that cannot bind leaves the feature off and the server up: `sudo` then asks as it did before.
-// With the knob off nothing is built, no socket appears and the three routes answer 404.
+// listens on data/host-sudo.sock (0600) and nudges the tabs through the Host Shell's box id. It
+// gets the server's own rpId (set here, which the first branch guarantees) and drops a request
+// for any other. One that cannot bind leaves the feature off and the server up: `sudo` then asks
+// as it did before. With the knob off nothing is built, no socket appears and the three routes
+// answer 404.
 let hostSudo = null;
 if (config.hostSudoApproval && !config.rpId) {
   console.error('host sudo approval is off: passkeys need a domain name (see TMUXIFIER_RP_ID)');
 } else if (config.hostSudoApproval) {
   const relay = createHostSudo({
     socketPath: path.join(config.dataDir, 'host-sudo.sock'),
+    rpId: config.rpId,
     liveClients: () => liveHub.size(),
     publish: () => liveHub.publish(LOCAL_BOX_ID),
   });
@@ -750,8 +753,12 @@ app.listen({ host: config.bindAddress, port: config.port })
         // next beat) and tell the tabs to reconnect rather than time out.
         () => { agentWatch?.stopAll(); localMarkWatch?.close(); liveHub.closeAll(1001, 'restarting'); return Promise.resolve(); },
         // The approval relay: a request still pending is answered `none` and the socket file is
-        // removed, so a clean stop leaves nothing at data/host-sudo.sock.
-        () => (hostSudo ? hostSudo.close() : Promise.resolve()),
+        // removed, so a clean stop leaves nothing at data/host-sudo.sock. Its close() rejects when
+        // the socket file cannot be checked or removed; caught here, so that cannot fail the flush
+        // of the job stores beside it (the flushers run under one Promise.all).
+        ...(hostSudo ? [async () => {
+          try { await hostSudo.close(); } catch { console.error('host sudo: could not remove the socket file on shutdown'); }
+        }] : []),
         // Agent mail, in order (the flushers above run in parallel): stop the forward first, which
         // closes the listeners and ends their held requests, so nothing can add a message after
         // the mail store's final flush.

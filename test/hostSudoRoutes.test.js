@@ -50,7 +50,7 @@ async function boot({ withRelay = true, config: configOverrides = {} } = {}) {
   if (withRelay) {
     // Long claim and deadline windows: a test that is slow must not see its request expire.
     hostSudo = createHostSudo({
-      socketPath, liveClients: () => 1, publish: () => published.push('/live'), log: () => {}, claimMs: 60_000, deadlineMs: 120_000,
+      socketPath, rpId: 'localhost', liveClients: () => 1, publish: () => published.push('/live'), log: () => {}, claimMs: 60_000, deadlineMs: 120_000,
     });
     await hostSudo.listen();
   }
@@ -403,18 +403,23 @@ test('a POST from an untrusted Origin is refused 403 and relays nothing; the sam
 // index.js is the one place the relay is built, and it runs only as the entrypoint, so the
 // wiring is pinned from its source (as test/knownHostsWiring.test.js does for ssh): built only
 // when the knob is on and passkeys have a domain name, a listen() that fails leaves the feature
-// off with one line and the server up, the same object goes to buildServer, and a clean stop
-// closes it so the socket file goes.
+// off with one line and the server up, the same object goes to buildServer, the relay gets the
+// server's own rpId (index.js guarantees one is set before it builds; the factory refuses to be
+// built without one), and a clean stop closes it so the socket file goes, without a failure there
+// failing the flush of the job stores beside it.
 test('index.js builds the relay only for the knob with an rpId, survives a failed listen, and closes it on shutdown', () => {
   const src = fs.readFileSync(new URL('../src/server/index.js', import.meta.url), 'utf8');
   expect(src).toContain("if (config.hostSudoApproval && !config.rpId) {\n  console.error('host sudo approval is off: passkeys need a domain name (see TMUXIFIER_RP_ID)');");
   expect(src).toContain('} else if (config.hostSudoApproval) {\n  const relay = createHostSudo({');
-  expect(src).toContain("socketPath: path.join(config.dataDir, 'host-sudo.sock'),");
+  expect(src).toContain("socketPath: path.join(config.dataDir, 'host-sudo.sock'),\n    rpId: config.rpId,");
   expect(src).toContain('liveClients: () => liveHub.size(),');
   expect(src).toContain('publish: () => liveHub.publish(LOCAL_BOX_ID),');
   expect(src).toContain('  try {\n    await relay.listen();\n    hostSudo = relay;\n  } catch (err) {\n    console.error(`host sudo approval is off: ${err?.message || err}`);\n  }');
   expect(src).toMatch(/buildServer\(\{[^\n]*\bhostSudo \}\);/);
-  expect(src).toContain('() => (hostSudo ? hostSudo.close() : Promise.resolve()),');
+  // The shutdown flushers run under one Promise.all: a rejection there would end the process
+  // before the job stores beside it had flushed, so the relay's close is caught and logged.
+  expect(src).not.toContain('() => (hostSudo ? hostSudo.close() : Promise.resolve()),');
+  expect(src).toContain("...(hostSudo ? [async () => {\n          try { await hostSudo.close(); } catch { console.error('host sudo: could not remove the socket file on shutdown'); }\n        }] : []),");
   // Only that block builds one.
   expect(src.match(/createHostSudo\(/g)).toHaveLength(1);
 });
