@@ -2035,7 +2035,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   // `net0`; a VM's `net0` carries none, so a VM answers from `net0` plus
   // cloud-init's `ipconfig0` (describeQemuNet). A VM without a cloud-init drive
   // is a 409 that names why: nothing would apply a rewritten `ipconfig0`, and
-  // the dialog shows the reason and never enables Apply.
+  // the dialog shows the reason and never enables its submit button.
   app.get('/api/boxes/:id/proxmox/net', { preHandler: requireAuth }, async (req, reply) => {
     const box = await store.getBox(req.params.id);
     if (!box) return reply.code(404).send({ error: 'box not found' });

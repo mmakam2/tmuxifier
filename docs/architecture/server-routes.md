@@ -85,8 +85,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   (bridge, tag) and cloud-init's `ipconfig0` (`describeQemuNet`; `ip`/`gateway` are null for dhcp).
   409 for an unlinked box, a container without `net0`, a VM without `net0` (`VM has no net0
   interface`) and a VM without a cloud-init drive (`QEMU_NO_CLOUDINIT`: nothing would apply a
-  rewritten `ipconfig0`, so the dialog shows the reason and never enables Apply); 502 for a PVE
-  failure or a `net0` the parser refuses.
+  rewritten `ipconfig0`, so the dialog shows the reason and never enables its submit button); 502
+  for a PVE failure or a `net0` the parser refuses.
   `POST /api/proxmox/lifecycle-jobs` `{ boxId, action, confirmName?, vlan?, expectState? }`
   passes the body to `createJob` whole; `vlan` and `expectState` (`running`/`stopped`) belong to
   `readdress` only (400 on any other action). `expectState` is required for a VM link (400); a

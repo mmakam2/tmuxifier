@@ -245,8 +245,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   stopped guest takes the change at its next start — and `readdressSubmitLabel`, which reads
   `Restart and re-address` for a running VM only. The request carries `expectState`, the state those
   words were chosen from, so a guest that changed state under an open dialog is a 409 shown in the
-  dialog, never handled under the wrong words. A route refusal, such as a VM with no cloud-init
-  drive, is shown as the dialog's error and the Apply button stays disabled; unit tests
+  dialog, never handled under the wrong words. A refused read of the guest's network, such as a VM
+  with no cloud-init drive, replaces the dialog's "Now" line with the error and leaves the VLAN
+  select on `Unavailable`, so the submit button stays disabled; unit tests
   `test/proxmoxReaddress.test.js`), `proxmoxActivity.ts`, `lifecyclePoll.ts`,
   `proxmoxAssociation.ts` (Edit Box's Proxmox section. The box's stored link is only where it
   starts: a linked box's summary reads `GET /api/boxes/:id/proxmox` when it is built and every 10 s
