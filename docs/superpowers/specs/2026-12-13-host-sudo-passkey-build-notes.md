@@ -15,9 +15,13 @@ make about how `sudo` behaves with the helper comes from here.
   `c2607e13c6f1f3d5e4236f3ba06999f0ed086b3c9fb56a443d4516e294d21dc1`, checked again after it was
   put back in case B5.
 - **Second run** (cases N on sudo-rs, CN on classic `sudo`), after the change described in
-  "The helper change: Ctrl-C ends the wait": sha256
-  `68b58f3f5ad37bb67ef34eb8b2bc5397b55ab2ff3e322948c821a845a5e50ae8`, the versions file's `"1"`
-  from then on, checked on the guest after it was installed.
+  "The helper change: Ctrl-C ends the wait": the rehearsal ran the helper with sha256
+  `68b58f3f5ad37bb67ef34eb8b2bc5397b55ab2ff3e322948c821a845a5e50ae8`, checked on the guest after
+  it was installed.
+- **The committed helper** differs from the one the second run ran in one comment only. The
+  comment on the order of a tick and an answer was corrected after review; no code changed. Its
+  sha256 is `b05379bd1146c8d9f7a917fff9c9a9c68c57ba56ce81d58ecef3b1025fad241c`, the versions
+  file's `"1"`.
 
 Names: `op` is the service user's stand-in (the account the configuration names, whose `sudo`
 asks for approval), `other` is a second admin. Both were throwaway accounts in group `sudo` with
@@ -261,11 +265,23 @@ Decided after the first run, and built test first (commit
 - A status file that cannot be read or parsed changes nothing by itself: the parent pid check
   still decides. The first look is at the first tick, as before; no second timer.
 - It only adds ways to exit 1. It prints nothing and adds no way to exit 0.
-- **Order when both are ready.** Within one turn of Node's event loop, timers run before socket
-  reads. If an answer and a pending interrupt are both there when the watch ticks, the interrupt
-  wins and the run exits 1. An answer read in an earlier turn has already cleared the watch, and
-  the helper goes on to verify it and, if it verifies, to exit 0.
-- The versions file's `"1"` became `68b58f3f5ad37bb67ef34eb8b2bc5397b55ab2ff3e322948c821a845a5e50ae8`.
+- **Order when both are ready.** When a tick and an unread answer are both ready, either may run
+  first; there is no fixed order. It depends on where Node's event loop is: in review, on Node
+  v26.13.1, the answer ran first when the loop was busy in its timers phase. The tick ran first
+  when the loop was busy in its check phase, or after the process was stopped and continued. Both
+  outcomes are safe:
+  - if the tick runs first, the run ends as a refusal with nothing written;
+  - if the answer runs first, it is verified like any other answer, as if it had come a moment
+    before the tick. That is the window described below.
+
+  An answer read in an earlier turn has already cleared the watch. An earlier version of this
+  note, and of the helper's comment, said that the tick always wins. That was wrong.
+- Checksums:
+  - The versions file's `"1"` became
+    `68b58f3f5ad37bb67ef34eb8b2bc5397b55ab2ff3e322948c821a845a5e50ae8`. This is the helper the
+    second run installed.
+  - Correcting that comment after review made it
+    `b05379bd1146c8d9f7a917fff9c9a9c68c57ba56ce81d58ecef3b1025fad241c`. The code is the same.
 
 On these two `sudo`s only SIGINT and SIGQUIT can be pending: both block exactly those during PAM
 (`SigBlk 0x6`). SIGHUP and SIGTERM are not blocked. sudo-rs catches neither (`SigCgt 0x440`), so
@@ -302,16 +318,22 @@ The same run's regression cases, with the changed helper:
 How long Ctrl-C takes depends on where the key falls between two ticks of the watch: from a few
 milliseconds (N1, N2, N7, CN1, CN2: 0.012-0.018 s) up to half a second (N6: 0.499 s).
 
-**When an `approved` line can still go with a command that did not run.** From the code and the
-first run's G4 and CS8:
-- An approval that reaches the helper after Ctrl-C but before the watch's next tick (at most
-  half a second) is read first, verified and logged, and the helper exits 0. `sudo` then acts on
-  the pending interrupt and does not run the command. The peer answers in whole seconds, so this
-  window was not aimed at here.
-- Ctrl-C pressed after the approval arrived, before `sudo` starts the command, ends `sudo` the
-  same way.
-- On classic `sudo`, an approval given after its terminal was hung up (CS9): the hang-up is
-  still not seen by the helper (CN5).
+**When an `approved` line can still go with a command that did not run.**
+- **From the code.** An approval read after Ctrl-C, but before the watch next sees the pending
+  interrupt, is verified and logged, and the helper exits 0. That is at most half a second;
+  at the tick itself, either may run first. This window was not aimed at here, because the peer
+  answers in whole seconds.
+- **What `sudo` does then** (the helper exited 0, the interrupt still pending) was measured in
+  the first run, with the approval 5 s after Ctrl-C:
+  - sudo-rs 0.2.13 died of SIGINT at 10.045 s and the command did not run (G4);
+  - classic sudo 1.9.17p2 died of SIGINT at 10.036 s and the command did not run (CS8).
+
+  The window leaves `sudo` in the same state, but it was not measured as such.
+- **Ctrl-C while the helper verifies an approval it has read** (`sudo` still in PAM, the watch
+  already cleared) leads to the same state, from the code. **Ctrl-C after the helper exited 0**
+  and PAM returned was not measured.
+- **On classic `sudo`, an approval given after its terminal was hung up** (CS9: logged, the
+  command did not run). The hang-up is still not seen by the helper (CN5).
 
 ## Trimmed transcripts
 
@@ -487,51 +509,77 @@ same result:
     half second before the next tick);
   - the helper file missing;
   - the symlink and file-mode refusals;
-  - another user's `sudo`.
+  - another user's `sudo`, and root's `sudo -u op`;
+  - at the password prompt that follows Ctrl-C, an empty Enter or a wrong password. Only the
+    right password and Enter (CN1, CN2) and a second Ctrl-C (CN1b) were measured.
 - An approval aimed into the half second between Ctrl-C and the next tick: the peer answers in
   whole seconds. That window is stated from the code above, not measured.
+- Ctrl-C after the helper exited 0 and PAM returned, before `sudo` started the command.
 - SIGHUP or SIGTERM pending: neither `sudo` blocks them, so they never were. The process tests
   cover SIGINT and SIGQUIT end to end; the mask tests cover all four bits.
-- The second run's cases on `sudo -i`, with no terminal, and with an unreachable peer. The
-  helper change touches only the wait after the request is sent.
+- The second run did not repeat the cases on `sudo -i`, with no terminal, or with an unreachable
+  peer. The new check runs on the parent watch, which is armed before the connect, so it also
+  runs during the connect phase (up to 2 s), not only while the request waits. It changes an
+  outcome only when a stop signal is pending on `sudo`. An unreachable peer fails at once (B3,
+  B4: prompt at 0.03 s), before the first tick at 0.5 s.
 - Ctrl-Z.
 - `targetpw` / `rootpw` sudoers policies.
 - Any other distribution, Node version or a non-container host.
 
 ## What the docs may say
 
-Wording the measurements support, for Task 9. Where a sentence names a `sudo`, keep the name.
+Wording the measurements support, for Task 9. Each quoted sentence is meant to be true when
+copied alone. Where a sentence names a `sudo`, keep the name. A quote that names none was
+measured on both sudo-rs 0.2.13 and classic sudo 1.9.17p2, unless the note after it says
+otherwise.
 
 - **Approval.** "`sudo` waits for approval in the browser. Approve it, and the command runs as
-  root with no password prompt."
+  root with no password prompt." The stand-in peer answered for the server and the browser;
+  Task 7 covers the browser half.
 - **Ctrl-C** (measured with the changed helper, second run). "Ctrl-C at a waiting `sudo` ends the
-  wait within half a second. The request to Tmuxifier is closed, nothing is approved, and the
-  command does not run. Ctrl-\ does the same."
+  wait within half a second, and the request to Tmuxifier is closed. Ctrl-\ does the same."
   - sudo-rs 0.2.13 (Ubuntu 26.04's default): "`sudo` exits with no password prompt and no
-    message." Exit status 130 after Ctrl-C, 131 after Ctrl-\ (N1, N2, N6).
-  - classic `sudo` 1.9.17p2: "`sudo` then shows its password prompt. Press Enter, or Ctrl-C again,
-    to leave it. Whatever is typed, even the right password, `sudo` exits without running the
-    command." After Enter it dies of the interrupt (130, or 131 after Ctrl-\). After a second
-    Ctrl-C it prints `sudo: a password is required` and exits 1 (CN1, CN1b, CN2).
+    message, and the command does not run." Exit status 130 after Ctrl-C, 131 after Ctrl-\ (N1,
+    N2, N6, N7; with an approval after Ctrl-C, G4).
+  - classic `sudo` 1.9.17p2: "`sudo` then shows its password prompt. Typing the right password
+    and Enter, or pressing Ctrl-C again, ends it without running the command." Measured:
+    - after the right password and Enter, it died of the interrupt (130, or 131 after Ctrl-\;
+      CN1, CN2);
+    - after a second Ctrl-C, it printed `sudo: a password is required` and exited 1 (CN1b).
+
+    An empty Enter or a wrong password at that prompt was not measured. Do not describe them.
+  - An approval in that half second: "An approval that arrives within half a second after Ctrl-C
+    can still be recorded as approved. With sudo-rs 0.2.13 and with classic sudo 1.9.17p2,
+    `sudo` then exits on the interrupt without running the command." The first sentence is from
+    the code; the window was not aimed at. The second sentence was measured with the approval
+    5 s after Ctrl-C, which leaves `sudo` in the same state: G4 and CS8, under the first helper,
+    which exits 0 after an approval in the same way.
   - Do **not** promise an instant close: the helper looks every half second (measured
     0.012-0.499 s from the key to the close). What the browser shows when the request closes is
     the server's part, not measured here.
 - **The approval log.** "`approvals.log` records each approval given with a passkey, not each
-  command that ran." An `approved` line can still go with a command that did not run in three
-  cases. In each, `sudo` exits on the interrupt or the hang-up without running the command. The
-  docs may name them:
-  - an approval that reaches the helper in the half second between Ctrl-C and its next look;
-  - Ctrl-C pressed after the approval arrived, before `sudo` starts the command;
-  - on classic `sudo`, an approval given after its terminal was closed (CS9).
+  command that ran." An `approved` line can still go with a command that did not run. The docs
+  may name these cases:
+  - an approval that arrives within half a second after Ctrl-C. `sudo` then exits without
+    running the command (G4, CS8, as above);
+  - on classic `sudo`, an approval given after its terminal was closed. The command did not run
+    (CS9).
+
+  A third case comes from the code only, and the docs should not name it as measured: Ctrl-C
+  while the helper verifies an approval it has already read. That leaves `sudo` in the state
+  G4 and CS8 measured.
 - **The waiting line.** "If no answer comes within half a second, `sudo` shows
   `waiting for approval in Tmuxifier` while it waits. sudo-rs prefixes it with `[sudo] `."
 - **No answer.** "If nobody answers within 60 seconds, the password prompt appears."
 - **No server or no tab.** "If Tmuxifier is not running, or the answer is no or there is no
-  browser to ask, the password prompt follows at once." (B1-B4 on sudo-rs: 0.03 s; a denial on
-  classic `sudo`: 0.06 s.)
+  browser to ask, the password prompt follows at once." Measured on sudo-rs: deny (B1), no
+  browser (B2) and not running (B3, B4), each with the prompt at 0.03 s. On classic `sudo`, only a
+  denial was measured (CS2, 0.06 s). Keep the sudo-rs name on the not-running and no-browser
+  parts, or drop them.
 - **Retries.** "Three wrong passwords still make one browser request."
-- **Unaffected.** "`sudo -n`, other users' `sudo` and root's `sudo -u <service user>` never ask
-  the browser."
+- **Unaffected.** "`sudo -n` never asks the browser." This was measured on both `sudo`s (D1, D2,
+  CS4, CS4b). "On sudo-rs 0.2.13, other users' `sudo` and root's `sudo -u <service user>` never
+  ask the browser either." E1, F1 and F2 ran on sudo-rs only.
 - **Closing the pane while waiting.** Closing a browser tab does not hang up a Host Shell pane,
   because tmux keeps it; ending the pane or its session does. That is tmux's behaviour, not
   measured here; the driver's hang-up stands in for it.
@@ -541,11 +589,12 @@ Wording the measurements support, for Task 9. Where a sentence names a `sudo`, k
     SIGHUP, so nothing is left pending for the helper to see.
 - **`timestamp_timeout`.** "The line `Defaults:<service user> timestamp_timeout=0`, in a file
   under `/etc/sudoers.d/` (mode `0440`, checked with `visudo -cf <file>` first), makes every
-  `sudo` ask again. Both sudo-rs 0.2.13 and classic sudo 1.9.17p2 accept it." Its effect was
-  measured on sudo-rs only.
+  `sudo` ask again on sudo-rs 0.2.13. Both sudo-rs 0.2.13 and classic sudo 1.9.17p2 accept the
+  line." Its effect on classic `sudo` was not run (parse only).
 - **Removing it.** "Delete the PAM lines first, then the helper. With a PAM line still in place
-  and the helper gone, every `sudo` prints Node's error (about 20 lines) before the password
-  prompt."
+  and the helper gone, every `sudo` on sudo-rs 0.2.13 prints Node's error (about 20 lines) before
+  the password prompt." B5 ran on sudo-rs only. On classic `sudo` the missing helper was not
+  measured.
 - **Classic `sudo`.** "Rehearsed on classic sudo 1.9.17p2 as well as sudo-rs 0.2.13, on Ubuntu
   26.04, with the same PAM line."
 
