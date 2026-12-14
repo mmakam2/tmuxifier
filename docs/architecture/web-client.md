@@ -83,28 +83,39 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `nextPromptState` over `closed` / `ready` (with a `note`) / `approving` and the events `pending`,
   `approve`, `cancelled`, `failed`, `answered`, `gone`, `deny`; `promptView` and the exact strings
   (heading, caveat, notes, `asked from <tty>` / `an unknown terminal`, `sudo` for an empty command);
+  `focusGuardActive` (true only in `ready`; `promptView` carries it as `guardFocus`);
   `mayActivate` with `ARM_MS` (700 ms), the one rule for whether a click counts; `asPending`, which
   refuses a body it does not understand; and `hostSudoApi` over `http.ts`: `claim`/`answer`/`deny`
   resolve `false` on 409, `pending()` rejects with the `HttpError` on 404 and `answer` rejects on
   400, which the caller reads with `statusOf`. `hostSudoPrompt.ts` (the flow over injected deps,
-  `now` among them: `createHostSudoPrompt(deps)` gives `{ check(), close() }` and draws only through
-  `deps.mountView`, so the flow is unit-tested against a surface that draws nothing;
+  `now` among them: `createHostSudoPrompt(deps)` gives `{ check(), reset(), close() }` and draws only
+  through `deps.mountView`, so the flow is unit-tested against a surface that draws nothing;
   `mountPromptSurface` is the real body-mounted modal and `browserHostSudoDeps()` wires the real
   browser): `main.ts` makes one in `startLive` and closes it in `stopLive`; `check()` runs from
   `startLive`'s `onBox` the moment a `__local__` nudge arrives, ahead of the live queue (the helper
   waits 3 s for a claim, the queue can hold a nudge longer), from `liveRefresh` when it is told to
   refresh everything, and on the window `focus` event. The
   prompt is drawn **only for a request this tab claimed** (visible, focused, claim answered yes);
-  a different pending id closes the open prompt and goes through the same steps; a 404 stops
-  `check()` until `close()`. `check()` is one read at a time, the rest folded into one more, and
-  never throws. An open prompt re-checks every 2 s so an ended request closes it; a result that
+  the server's claim is not exclusive, so two visible, focused tabs can both show one request and
+  the first answer ends it. A different pending id closes the open prompt and goes through the same
+  steps. A 404 (the feature is off) stops `check()` until `reset()` or `close()`, so an off feature
+  costs one read, not one per focus or nudge. `reset()` forgets the 404 and asks nothing itself:
+  `startLive`'s `onReconnect` calls it before `queue.pushAll()`, whose `liveRefresh(null)` then
+  asks. A server restart always reconnects the live link and is how the feature is turned on, so
+  a tab that was open while it was off picks it up then; a 404 to a read that began before the
+  `reset()` does not stop the asking (the next read decides). `check()` is one read at a time, the
+  rest folded into one more, and never throws. An open prompt re-checks every 2 s so an ended request closes it; a result that
   arrives for a closed or replaced prompt is dropped, and the answer is posted under the id the
   ceremony was made for.
   **Focus and activation.** The prompt appears while the operator is typing into the terminal, and a
   browser clicks the focused button on Enter (auto-repeat included) and on Space, so focus never goes
   to a button by the prompt's own doing: it is on the panel (`tabindex="-1"`) when the prompt opens,
-  on every return to `ready` after a cancelled or failed try, and whenever the terminal behind tries
-  to take it (a `focusin` guard); the operator reaches a button with Tab (panel, the command box,
+  on every return to `ready` after a cancelled or failed try, and, while the prompt is `ready`,
+  whenever the terminal behind tries to take it (a `focusin` guard). The guard rests in
+  `approving`, while `navigator.credentials.get` runs: a password manager may draw its passkey sheet
+  inside the page, and the guard would pull focus away from it; back in `ready` the repaint puts
+  focus on the panel again. A click on the backdrop takes focus off the panel to the page body (the
+  backdrop cannot hold it), where a key reaches neither the terminal nor a button. The operator reaches a button with Tab (panel, the command box,
   Deny, Approve; the command box is a Tab stop, `tabindex="0"` with `aria-label="Command"`, always,
   so a long command can be scrolled and read in full before approving and the order never depends on
   the browser or the command's length: Chromium alone would make it a stop only when it overflows)
@@ -112,8 +123,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `mayActivate`: not within `ARM_MS` of the prompt opening or returning to `ready` (a pointer click
   included), and a keyboard click (`event.detail === 0`) only when a non-repeat Enter or Space keydown
   began on that same button. The surface only gathers those facts; the flow decides, with `deps.now`. There is no
-  form and no default button; Escape and the backdrop do nothing (`openModal`'s `closeOnEscape` and
-  `closeOnBackdrop` off). Without WebAuthn the prompt still opens so the operator can deny.
+  form and no default button; Escape and the backdrop neither close nor answer it (`openModal`'s
+  `closeOnEscape` and `closeOnBackdrop` off). Without WebAuthn the prompt still opens so the operator can deny.
   **The ceremony.** `navigator.credentials.get` is called inside the click's own turn (no await
   before it; Safari needs the gesture), with an `AbortSignal` from one `AbortController` per
   ceremony. Wherever the prompt ends (request gone, another request, logout, a 404) the signal is
@@ -125,8 +136,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   label and not its text); the caveat (`--muted`) says they are the asker's own words. Styles are the
   `hsp-*` block beside `.modal-actions` in `style.css`; the command box's focus ring is the global
   `[tabindex]:focus-visible` one. The browser half is pinned by `test/e2e/hostSudo.spec.ts`: the real
-  helper, the relay and a virtual authenticator (focus, the Tab order, keys typed at once, the
-  `focusin` guard, a phone-sized screen, text from the host shown as text, keyboard deny).
+  helper, the relay and a virtual authenticator (focus, the Tab order, keys typed at once, a click
+  on the backdrop, the `focusin` guard, a phone-sized screen, text from the host shown as text,
+  keyboard deny).
 - **Agent state** — `agentState.ts` (pure, over the per-pane `agents` map and the `panes` map of
   the panes that run no agent: `AGENT_PRECEDENCE`,
   `latestAgents`, `latestPanes`, `agentRows` (the naming rule, pinned equal to the MCP server's copy by

@@ -6,8 +6,16 @@
 // THE PROMPT EXISTS ONLY FOR A REQUEST THIS TAB CLAIMED. check() fetches what is pending and
 // draws nothing until the tab was visible and focused (canClaim) and claim() answered yes. A tab
 // that is showing request A and learns the pending one is now B closes A first and goes through
-// the same steps for B: it never shows B unclaimed, and a request another tab holds never opens
-// here. At most one prompt exists: there is one `state` and one `surface`.
+// the same steps for B: it never shows B unclaimed. The server's claim is not exclusive (it
+// answers yes for the pending request whether or not another tab claimed it first), so two tabs
+// that are each visible and focused, on two machines, can both show the same request; the first
+// answer or denial ends it, and the other tab's prompt closes at its next check. At most one
+// prompt exists per tab: there is one `state` and one `surface`.
+//
+// A FEATURE THAT IS OFF. A 404 from the read means the feature is off: check() then stops asking,
+// so an off feature costs one request, not one per focus or nudge, until reset() says it may have
+// changed. main.ts calls reset() when the live link reconnects, which a server restart always
+// causes, and a restart is how the feature is turned on. close() (logout) also clears it.
 //
 // WHAT COUNTS AS AN ANSWER. The prompt appears while the operator is typing into the terminal, and
 // a browser clicks whichever button has focus on an Enter keydown (auto-repeat included) and on a
@@ -18,9 +26,13 @@
 // returning to ready, and a keyboard click only when a non-repeat Enter/Space keydown began on that
 // same button: the page gathers those facts, this flow decides. There is no form (so no submit),
 // no default button, and Escape and a click on the backdrop do nothing: the prompt ends when the
-// request does, or when one of its two buttons is used. While it is open a focusin guard sends
+// request does, or when one of its two buttons is used. While it is ready a focusin guard sends
 // focus back to the panel, since the terminal behind would otherwise take it whenever the stage
-// repaints and what the operator types would reach the sudo prompt the request came from.
+// repaints and what the operator types would reach the sudo prompt the request came from. The
+// guard rests while the passkey is asked for (focusGuardActive, hostSudo.ts): a password manager
+// may draw its passkey sheet inside the page, and the guard would pull focus away from it. When
+// the ceremony ends without an answer the prompt is ready again and the repaint puts focus on
+// the panel.
 //
 // ENDING. close() is for logout and is idempotent. An ended prompt drops a late result: every
 // prompt carries a token, and a passkey that finishes (or a post that returns) after the prompt
@@ -87,13 +99,14 @@ export function browserHostSudoDeps(): HostSudoPromptDeps {
   };
 }
 
-export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promise<void>; close(): void } {
+export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promise<void>; reset(): void; close(): void } {
   let state: PromptState = { kind: 'closed' };
   let surface: PromptSurface | null = null;
   let stopTimer: (() => void) | null = null;
   let token = 0;            // one per prompt: bumped when one opens and when one closes
   let epoch = 0;            // bumped by close(): a read that began before it is dropped
-  let off = false;          // the feature answered 404: stop asking until close()
+  let off = false;          // the feature answered 404: stop asking until reset() or close()
+  let offGen = 0;           // bumped by reset(): a 404 to a read that began before it does not set `off`
   let settledId: string | null = null; // the request this tab just answered or denied: not offered again
   let armedAt = 0;          // when the prompt last became ready: nothing activates for ARM_MS after
   let deadlineAt = 0;       // when the open request runs out, by this tab's clock from when it read it
@@ -191,12 +204,15 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
   // arrive while a read runs are folded into one more afterwards.
   async function checkOnce(): Promise<void> {
     const mine = epoch;
+    const gen = offGen;
     let p: SudoPending | null;
     try {
       p = await deps.api.pending();
     } catch (e) {
       if (mine !== epoch) return;
-      if (statusOf(e) === 404) { off = true; teardown(); } // the feature is off: stop asking
+      // The feature is off: stop asking. Unless reset() came while this read was out: the server
+      // that answered it may be the one before a restart, and the next read decides.
+      if (statusOf(e) === 404 && gen === offGen) { off = true; teardown(); }
       return; // a 401 went through http.ts's seam; anything else is the next check's to repair
     }
     if (mine !== epoch) return;
@@ -224,15 +240,27 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
     return running;
   }
 
+  /**
+   * The feature may have been turned on since a 404 stopped the asking (main.ts calls this when
+   * the live link reconnects: a server restart always reconnects it). Forgets the 404 and asks
+   * nothing by itself; the next check() reads again, and a 404 then stops it again. An open
+   * prompt is left as it is.
+   */
+  function reset(): void {
+    offGen += 1;
+    off = false;
+  }
+
   function close(): void {
     epoch += 1;
+    offGen += 1;
     off = false;
     settledId = null;
     again = false;
     teardown();
   }
 
-  return { check, close };
+  return { check, reset, close };
 }
 
 /**
@@ -279,12 +307,15 @@ export function mountPromptSurface(first: PromptView, on: PromptActions): Prompt
     class: 'modal hsp-modal', 'aria-labelledby': 'hsp-title', 'aria-describedby': 'hsp-command-text hsp-asked hsp-caveat',
   }, [title, command, asked, caveat, note, el('div', { class: 'modal-actions' }, [denyBtn, approveBtn])]);
 
+  // Whether the focusin guard below acts: the flow says so with each view (focusGuardActive).
+  let guardFocus = first.guardFocus;
   const set = (v: PromptView): void => {
     commandText.textContent = v.command;
     asked.textContent = v.asked;
     note.textContent = v.note;
     denyBtn.disabled = !v.canDeny;
     approveBtn.disabled = !v.canApprove;
+    guardFocus = v.guardFocus;
   };
   set(first);
 
@@ -295,11 +326,15 @@ export function mountPromptSurface(first: PromptView, on: PromptActions): Prompt
   });
   const unregister = registerModal(on.dismiss);
   modal.setAttribute('role', 'alertdialog'); // openModal says `dialog`; this one asks a question that must be answered
-  // openModal focused its first button; take it back to the panel in the same turn, before any key
-  // typed into the terminal can reach it.
+  // openModal focused the first focusable element inside the dialog (the command box); take focus
+  // to the panel in the same turn, before any key typed into the terminal can reach it.
   modal.focus();
 
+  // While the prompt is ready, focus that goes outside it (the terminal behind, when the stage
+  // repaints) comes back to the panel. It rests while the passkey is asked for, so a passkey sheet
+  // a password manager draws inside the page keeps the focus it takes.
   const onFocusIn = (e: FocusEvent): void => {
+    if (!guardFocus) return;
     if (e.target instanceof Node && !backdrop.contains(e.target)) modal.focus();
   };
   document.addEventListener('focusin', onFocusIn);
@@ -307,7 +342,9 @@ export function mountPromptSurface(first: PromptView, on: PromptActions): Prompt
   return {
     paint(v) {
       // Every repaint is a change of state (waiting for the passkey, or back to ready): focus is
-      // on the panel after it, never on a button that has just come back.
+      // on the panel after it, never on a button that has just come back. Going to the passkey,
+      // that happens before the ceremony starts; back to ready, it takes focus back from wherever
+      // the ceremony left it.
       set(v);
       keyBeganOn = null;
       modal.focus();

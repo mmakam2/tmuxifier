@@ -1085,7 +1085,12 @@ function startLive() {
       if (id === '__local__') void hostSudoPrompt?.check();
       queue.push(id);
     },
-    onReconnect: () => queue.pushAll(),
+    // A reconnect follows every server restart, and a restart is how the host-sudo feature is
+    // turned on: the prompt forgets an earlier 404 first, and liveRefresh(null) then asks.
+    onReconnect: () => {
+      hostSudoPrompt?.reset();
+      queue.pushAll();
+    },
   });
 }
 function stopLive() {

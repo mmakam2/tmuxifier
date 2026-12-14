@@ -145,6 +145,20 @@ export interface PromptView {
   note: string;
   canApprove: boolean;
   canDeny: boolean;
+  /** Whether the open prompt sends focus that leaves it back to its panel (focusGuardActive). */
+  guardFocus: boolean;
+}
+
+/**
+ * Whether the prompt's focus guard holds: while it is ready, and not while the passkey is asked
+ * for (`approving`, when navigator.credentials.get is in flight). The guard keeps the terminal
+ * behind from taking focus while the operator may still be typing; during the ceremony focus
+ * belongs to the passkey sheet, which a password manager may draw inside the page, and pulling
+ * it back to the panel would take the sheet's keyboard away. When the ceremony ends without an
+ * answer the state is ready again, the guard holds, and the repaint puts focus on the panel.
+ */
+export function focusGuardActive(s: PromptState): boolean {
+  return s.kind === 'ready';
 }
 
 /**
@@ -153,7 +167,7 @@ export interface PromptView {
  */
 export function promptView(s: PromptState, webauthn: boolean): PromptView | null {
   if (s.kind === 'closed') return null;
-  const base = { command: commandText(s.pending.command), asked: askedFrom(s.pending.tty) };
+  const base = { command: commandText(s.pending.command), asked: askedFrom(s.pending.tty), guardFocus: focusGuardActive(s) };
   if (s.kind === 'approving') return { ...base, note: WAITING_NOTE, canApprove: false, canDeny: false };
   return { ...base, note: s.note || (webauthn ? '' : NO_WEBAUTHN_NOTE), canApprove: webauthn, canDeny: true };
 }

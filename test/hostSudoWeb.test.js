@@ -1,7 +1,7 @@
 import { test, expect, afterEach } from 'vitest';
 import {
   canClaim, sudoRequestOptions, nextPromptState, promptView, askedFrom, commandText, asPending, hostSudoApi,
-  CANCELLED_NOTE, FAILED_NOTE, NO_WEBAUTHN_NOTE, WAITING_NOTE, CAVEAT, RECHECK_MS, ARM_MS, mayActivate,
+  CANCELLED_NOTE, FAILED_NOTE, NO_WEBAUTHN_NOTE, WAITING_NOTE, CAVEAT, RECHECK_MS, ARM_MS, mayActivate, focusGuardActive,
 } from '../src/web/hostSudo.ts';
 import { createHostSudoPrompt } from '../src/web/hostSudoPrompt.ts';
 import { onUnauthorized } from '../src/web/http.ts';
@@ -136,13 +136,29 @@ test('an empty tty and an empty command have their own text', () => {
   expect(commandText('sudo tar czf /tmp/a.tgz /etc/…')).toBe('sudo tar czf /tmp/a.tgz /etc/…');
 });
 
+test('the focus guard holds while the prompt is ready and rests while the passkey is asked for', () => {
+  // While navigator.credentials.get runs, a password manager may draw its passkey sheet inside the
+  // page: the guard must not pull focus away from it. Back to ready, it holds again.
+  expect(focusGuardActive({ kind: 'ready', pending, note: '' })).toBe(true);
+  expect(focusGuardActive({ kind: 'ready', pending, note: CANCELLED_NOTE })).toBe(true);
+  expect(focusGuardActive({ kind: 'approving', pending })).toBe(false);
+  expect(focusGuardActive({ kind: 'closed' })).toBe(false);
+  // Through the state machine: approve rests it, a cancelled or failed try restores it.
+  const ready = { kind: 'ready', pending, note: '' };
+  const approving = nextPromptState(ready, { type: 'approve' });
+  expect(focusGuardActive(approving)).toBe(false);
+  expect(focusGuardActive(nextPromptState(approving, { type: 'cancelled' }))).toBe(true);
+  expect(focusGuardActive(nextPromptState(approving, { type: 'failed' }))).toBe(true);
+});
+
 test('what the prompt shows follows the state', () => {
   expect(promptView({ kind: 'closed' }, true)).toBe(null);
   expect(promptView({ kind: 'ready', pending, note: '' }, true)).toEqual({
-    command: 'sudo systemctl restart nginx', asked: 'asked from pts/3', note: '', canApprove: true, canDeny: true,
+    command: 'sudo systemctl restart nginx', asked: 'asked from pts/3', note: '', canApprove: true, canDeny: true, guardFocus: true,
   });
-  expect(promptView({ kind: 'ready', pending, note: CANCELLED_NOTE }, true)).toMatchObject({ note: CANCELLED_NOTE, canApprove: true, canDeny: true });
-  expect(promptView({ kind: 'approving', pending }, true)).toMatchObject({ note: WAITING_NOTE, canApprove: false, canDeny: false });
+  expect(promptView({ kind: 'ready', pending, note: CANCELLED_NOTE }, true)).toMatchObject({ note: CANCELLED_NOTE, canApprove: true, canDeny: true, guardFocus: true });
+  expect(promptView({ kind: 'approving', pending }, true)).toMatchObject({ note: WAITING_NOTE, canApprove: false, canDeny: false, guardFocus: false });
+  expect(promptView({ kind: 'ready', pending, note: '' }, false)).toMatchObject({ guardFocus: true });
   expect(WAITING_NOTE).toBe('Waiting for your passkey…');
   expect(promptView({ kind: 'ready', pending: { ...pending, command: '', tty: '' }, note: '' }, true))
     .toMatchObject({ command: 'sudo', asked: 'asked from an unknown terminal' });
@@ -327,7 +343,9 @@ function harness(over = {}) {
         try {
           const snapshot = h.pending;
           if (h.readHeld) await h.readHeld;
-          if (h.pendingError) throw h.pendingError;
+          // An error, or a function that gives each read its own (null: the read succeeds).
+          const err = typeof h.pendingError === 'function' ? h.pendingError() : h.pendingError;
+          if (err) throw err;
           return snapshot;
         } finally { inFlight -= 1; }
       },
@@ -369,9 +387,26 @@ test('a request this tab can claim opens the prompt, ready, and starts the 2 s r
   expect(h.log.claims).toEqual(['req-1']);
   expect(h.mounts).toHaveLength(1);
   expect(h.mounts[0].first).toEqual({
-    command: 'sudo systemctl restart nginx', asked: 'asked from pts/3', note: '', canApprove: true, canDeny: true,
+    command: 'sudo systemctl restart nginx', asked: 'asked from pts/3', note: '', canApprove: true, canDeny: true, guardFocus: true,
   });
   expect(h.timers.map((t) => [t.ms, t.stopped])).toEqual([[2000, false]]);
+});
+
+test('the surface is told to rest the focus guard while the passkey is asked for, and to hold it again after', async () => {
+  for (const over of [{ assertImpl: async () => null }, { answerError: httpErr(503) }]) {
+    const held = deferred();
+    const h = harness({ ...over, assertImpl: () => held.promise });
+    const s = await h.open();
+    expect(s.first.guardFocus).toBe(true);
+    s.actions.approve(CLICK);
+    // The ceremony is in flight: the view the surface was given says the guard rests.
+    expect(h.shown()).toMatchObject({ note: WAITING_NOTE, guardFocus: false });
+    held.resolve(over.answerError ? credential() : null);
+    await tick();
+    // Back to ready (cancelled or failed): the guard holds again.
+    expect(h.shown()).toMatchObject({ canApprove: true, guardFocus: true });
+    expect(s.disposed).toBe(false);
+  }
 });
 
 test('a request this tab cannot claim shows nothing', async () => {
@@ -406,9 +441,56 @@ test('nothing pending shows nothing, and a failed read changes nothing', async (
   expect(h.mounts).toEqual([]);
 });
 
-test('after one 404 check() stops asking for the session, and close() lets a later login ask again', async () => {
+test('after one 404 check() stops asking until reset(), and asks again after it: a pending request then opens the prompt', async () => {
+  // The feature off: a focus, a nudge or a reconnect would each ask, and only the first does.
   const h = harness({ pendingError: httpErr(404) });
   await h.prompt.check();
+  await h.prompt.check();
+  await h.prompt.check();
+  expect(h.log.pendings).toBe(1);
+  // The server restarted with the feature on (main.ts calls reset() when the live link
+  // reconnects). reset() itself asks nothing; the next check() does.
+  h.pendingError = null;
+  h.prompt.reset();
+  expect(h.log.pendings).toBe(1);
+  await h.prompt.check();
+  expect(h.log.pendings).toBe(2);
+  expect(h.log.claims).toEqual(['req-1']);
+  expect(h.mounts).toHaveLength(1);
+  expect(h.mounts[0].first).toMatchObject({ command: 'sudo systemctl restart nginx' });
+});
+
+test('a reset() on a feature that is still off costs one more read, then it stops asking again', async () => {
+  const h = harness({ pendingError: httpErr(404) });
+  await h.prompt.check();
+  h.prompt.reset();
+  await h.prompt.check();
+  await h.prompt.check();
+  expect(h.log.pendings).toBe(2);
+  expect(h.mounts).toEqual([]);
+});
+
+test('a 404 to a read that began before reset() does not stop the asking', async () => {
+  // The read in flight was answered by the server as it was; the reset says it may have changed.
+  const held = deferred();
+  const errors = [httpErr(404)];
+  const h = harness({ readHeld: held.promise, pendingError: () => errors.shift() ?? null });
+  const run = h.prompt.check();
+  await tick();
+  h.prompt.reset();
+  const again = h.prompt.check(); // folded into one more read after the one in flight
+  held.resolve();
+  await run;
+  await again;
+  expect(h.log.pendings).toBe(2);
+  expect(h.mounts).toHaveLength(1);
+  // ... and that second read was not a 404, so the feature stays on.
+  await h.prompt.check();
+  expect(h.log.pendings).toBe(3);
+});
+
+test('close() also lets a later login ask again after a 404', async () => {
+  const h = harness({ pendingError: httpErr(404) });
   await h.prompt.check();
   await h.prompt.check();
   expect(h.log.pendings).toBe(1);
@@ -891,6 +973,21 @@ test('a Host Shell nudge asks for the prompt at once, ahead of the live queue (r
   expect(body).toMatch(/id === '__local__'/);
   expect(check).toBeGreaterThan(-1);
   expect(body.indexOf('queue.push(id)')).toBeGreaterThan(check);
+});
+
+test('a live reconnect tells the prompt the feature may have changed, before the refresh that asks (read from main.ts)', async () => {
+  // A server restart always reconnects the live link, and a restart is how the feature is turned
+  // on: a tab that read a 404 before must ask again then. The refresh the reconnect queues
+  // (liveRefresh(null)) is what asks, so the reset comes first.
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/web/main.ts', import.meta.url), 'utf8');
+  const block = /onReconnect:\s*\(\)\s*=>\s*\{([^}]*)\}/.exec(src);
+  expect(block, 'startLive wires onReconnect with a block').not.toBeNull();
+  const body = block[1];
+  const reset = body.indexOf('hostSudoPrompt?.reset()');
+  expect(reset).toBeGreaterThan(-1);
+  expect(body.indexOf('queue.pushAll()')).toBeGreaterThan(reset);
+  expect(src).toMatch(/if \(ids === null\) void hostSudoPrompt\?\.check\(\);/);
 });
 
 // ---- Deny ----

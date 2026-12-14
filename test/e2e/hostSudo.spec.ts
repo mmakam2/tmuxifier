@@ -88,7 +88,7 @@ const heading = (): Locator => page.getByRole('heading', { name: HEADING });
 const dialog = (): Locator => page.getByRole('alertdialog', { name: HEADING });
 const approveButton = (): Locator => page.getByRole('button', { name: 'Approve with passkey' });
 const denyButton = (): Locator => page.getByRole('button', { name: 'Deny' });
-const commandBox = (): Locator => page.getByRole('group', { name: 'Command' });
+const commandBox = (): Locator => page.getByRole('group', { name: 'Command', exact: true });
 // Whether the command's box has more to show than it can: it then scrolls.
 const scrolls = (box: Locator): Promise<boolean> => box.evaluate((e) => e.scrollHeight > e.clientHeight);
 
@@ -333,14 +333,32 @@ test('the terminal behind does not take focus or receive what is typed while the
   await promptOpens(h);
   await expect(dialog()).toBeFocused();
 
-  // A click on the terminal's own area lands on the backdrop in front of it, not on the terminal:
-  // the prompt stays, and focus stays on the dialog.
+  // A click on the terminal's own area, outside the dialog's panel, lands on the backdrop in front
+  // of the terminal, not on the terminal: the prompt stays and the terminal does not get focus.
+  // The backdrop cannot take focus, so the browser leaves it on the page itself (the body), where
+  // a key reaches neither the terminal nor a button; what is typed there is checked below.
   const area = await terminal.boundingBox();
+  const panel = await dialog().boundingBox();
   expect(area, 'the terminal has a box').not.toBeNull();
-  await page.mouse.click(area!.x + area!.width / 2, area!.y + area!.height / 2);
+  expect(panel, 'the dialog has a box').not.toBeNull();
+  const inside = (p: { x: number; y: number }, b: { x: number; y: number; width: number; height: number }): boolean =>
+    p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
+  const spot = [
+    { x: area!.x + 8, y: area!.y + area!.height / 2 },
+    { x: area!.x + area!.width - 8, y: area!.y + area!.height / 2 },
+    { x: area!.x + area!.width / 2, y: area!.y + 8 },
+    { x: area!.x + area!.width / 2, y: area!.y + area!.height - 8 },
+  ].find((p) => !inside(p, panel!));
+  expect(spot, 'a point of the terminal that the dialog does not cover').toBeDefined();
+  // What a click there meets is the backdrop, so the click below means what this test says.
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('modal-backdrop') ?? false, spot!)).toBe(true);
+  await page.mouse.click(spot!.x, spot!.y);
   await expect(heading()).toBeVisible();
   await expect(terminalInput).not.toBeFocused();
-  await expect(dialog()).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body), 'focus is on the page itself').toBe(true);
+  await page.keyboard.type('echo HSP_LEAK\n');
+  await expect(heading()).toBeVisible();
+  expect(h.done(), 'nothing typed after the click answered the prompt').toBe(false);
 
   // The terminal tries to take focus the way the app does when the stage repaints: the guard
   // sends it back to the dialog in the same turn.
@@ -418,7 +436,7 @@ test('denying with the keyboard makes the helper exit 1 and closes the prompt', 
   await promptOpens(h);
 
   // Once the prompt is armed, Tab from the panel reaches the command box and then Deny; an Enter
-  // that began on Deny acts. (The default command is the Playwright worker's own, which scrolls.)
+  // that began on Deny acts.
   await page.waitForTimeout(ARM_WAIT_MS);
   await page.keyboard.press('Tab');
   await expect(commandBox()).toBeFocused();
