@@ -16,7 +16,7 @@ import { createDeviceHostGuard } from './deviceHostGuard.js';
 import { provisionKey, terminalKey, localKey, LOCAL_GROUP, TERM_RELEASE_CODE, TERM_NO_SESSION_CODE } from './sessions.js';
 import { readJsonSync, writeJsonSync } from './jsonFile.js';
 import { parseEndpoint, assertProxmoxLinkInput } from './proxmoxValidate.js';
-import { parseNet0, describeNet0, cleanGuestName, qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled } from './proxmoxParams.js';
+import { parseNet0, describeNet0, describeQemuNet, QEMU_NO_CLOUDINIT, cleanGuestName, qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled } from './proxmoxParams.js';
 import { assertSettingsInput as assertNetboxSettings } from './netboxValidate.js';
 import { testNetbox, createNetboxClient, netboxSummary } from './netboxApi.js';
 import { createPiholeClient } from './piholeApi.js';
@@ -2091,21 +2091,28 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return { link: fresh?.proxmox ?? null, guest };
   });
 
-  // Read-only view of a linked container's live interface for the re-address
-  // dialog. The parsed net0 is the only truth about which VLAN/address the
-  // container is on — boxes.json stores neither. Containers only: the
-  // lifecycle action behind it is LXC-only, so a VM gets the same 409 here
-  // rather than a dialog that ends in one.
+  // Read-only view of a linked guest's live interface for the re-address
+  // dialog. The parsed config is the only truth about which VLAN/address the
+  // guest is on — boxes.json stores neither. A container's address is in its
+  // `net0`; a VM's `net0` carries none, so a VM answers from `net0` plus
+  // cloud-init's `ipconfig0` (describeQemuNet). A VM without a cloud-init drive
+  // is a 409 that names why: nothing would apply a rewritten `ipconfig0`, and
+  // the dialog shows the reason and never enables its submit button.
   app.get('/api/boxes/:id/proxmox/net', { preHandler: requireAuth }, async (req, reply) => {
     const box = await store.getBox(req.params.id);
     if (!box) return reply.code(404).send({ error: 'box not found' });
     if (!box.proxmox) return reply.code(409).send({ error: 'box is not linked to Proxmox' });
-    if (box.proxmox.kind === 'qemu') return reply.code(409).send({ error: 'only containers can be re-addressed' });
+    const vm = box.proxmox.kind === 'qemu';
     const host = await proxmoxStore.getHost(box.proxmox.hostId, { withSecret: true });
     if (!host) return reply.code(404).send({ error: 'proxmox host not found' });
     let config;
-    try { config = await makeProxmoxClient(host).guestConfig('lxc', box.proxmox.node, box.proxmox.vmid); }
+    try { config = await makeProxmoxClient(host).guestConfig(vm ? 'qemu' : 'lxc', box.proxmox.node, box.proxmox.vmid); }
     catch (error) { return serviceFailure(reply, error, 502); }
+    if (vm) {
+      if (!config || typeof config.net0 !== 'string') return reply.code(409).send({ error: 'VM has no net0 interface' });
+      if (!qemuHasCloudInit(config)) return reply.code(409).send({ error: QEMU_NO_CLOUDINIT });
+      try { return describeQemuNet(config); } catch (error) { return serviceFailure(reply, error, 502); }
+    }
     if (!config || typeof config.net0 !== 'string') return reply.code(409).send({ error: 'container has no net0 interface' });
     try {
       // PVE-side content, bounded like proxmoxLifecycle.js's own job.hostname.

@@ -271,6 +271,45 @@ export function parseIpconfig0(str) {
   return out;
 }
 
+// A re-address moves a VM by rewriting only `ip` and `gw` of its `ipconfig0`;
+// every other key (ip6, gw6, a key a later PVE adds) keeps its place, so only
+// the IPv4 pair changes. The pair lands where the first `ip=` was, else at the
+// front, and a repeated or stray `ip=`/`gw=` never survives to double a key.
+// Unlike `buildIpconfig0` the gateway is required: a VM moved to another
+// network with no gateway would be unreachable, and nothing here guesses one.
+export function rewriteIpconfig0(str, { ip, gateway } = {}) {
+  if (!isCidr(ip)) throw new Error(`ipconfig0 needs a CIDR address, got ${JSON.stringify(ip)}`);
+  if (!isIp(gateway)) throw new Error(`ipconfig0 gateway is not an IPv4 address: ${JSON.stringify(gateway)}`);
+  const pair = `ip=${ip},gw=${gateway}`;
+  const out = [];
+  let placed = false;
+  for (const token of typeof str === 'string' ? str.split(',') : []) {
+    if (token === '') continue;
+    if (token.startsWith('ip=') && !placed) { out.push(pair); placed = true; }
+    else if (!token.startsWith('ip=') && !token.startsWith('gw=')) out.push(token);
+  }
+  if (!placed) out.unshift(pair);
+  return out.join(',');
+}
+
+// Said whenever a VM has no cloud-init drive: nothing applies `ipconfig0`,
+// so rewriting it would change the config and leave the guest on its old address.
+export const QEMU_NO_CLOUDINIT = 'VM has no cloud-init drive — its address cannot be changed from Tmuxifier';
+
+// The network view of a VM's config, the QEMU counterpart of `describeNet0`:
+// the interface (bridge, tag) is `net0`'s, the address is cloud-init's
+// `ipconfig0`, since a VM's `net0` carries none. A DHCP or missing ipconfig0
+// reads as no static address. Config values are PVE-side content, so the
+// hostname is bounded like the job's own field before it can reach a response.
+export function describeQemuNet(config) {
+  const net0 = configString(config, 'net0');
+  if (net0 === null) throw new Error('VM has no net0 interface');
+  const { bridge, vlan } = describeNet0(parseNet0(net0));
+  const { ip, gateway } = parseIpconfig0(configString(config, 'ipconfig0'));
+  const name = configString(config, 'name');
+  return { hostname: name === null ? null : name.slice(0, 255), bridge, vlan, ip, gateway };
+}
+
 // A full clone: the clone's disk is its own, and survives the template. `target`
 // only when the preset names another node than the template's; `storage` only
 // when the preset sets one (otherwise PVE keeps each disk where it was).
@@ -325,4 +364,30 @@ export function agentIpv4ForMac(agentData, mac) {
     }
   }
   return null;
+}
+
+const AGENT_IPV4_CAP = 16;
+
+// Every usable IPv4 of that NIC, in the agent's order and at most
+// AGENT_IPV4_CAP of them, with exactly agentIpv4ForMac's filtering (its answer
+// is this list's first). A NIC may carry a second address beside the one a
+// re-address is waiting for. Guest-supplied: a malformed answer is [].
+export function agentIpv4sForMac(agentData, mac) {
+  const want = normalizeMac(mac);
+  const nics = agentData && typeof agentData === 'object' ? agentData.result : null;
+  const out = [];
+  if (!want || !Array.isArray(nics)) return out;
+  for (const nic of nics) {
+    if (!nic || typeof nic !== 'object' || normalizeMac(nic['hardware-address']) !== want) continue;
+    if (!Array.isArray(nic['ip-addresses'])) continue;
+    for (const entry of nic['ip-addresses']) {
+      if (!entry || typeof entry !== 'object' || entry['ip-address-type'] !== 'ipv4') continue;
+      const address = entry['ip-address'];
+      if (typeof address === 'string' && usableIpv4(address)) {
+        out.push(address);
+        if (out.length === AGENT_IPV4_CAP) return out;
+      }
+    }
+  }
+  return out;
 }

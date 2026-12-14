@@ -21,7 +21,7 @@ import {
 import { assertProvisionInput, isCidr, GUEST_KINDS } from './proxmoxValidate.js';
 import { createNetboxClient } from './netboxApi.js';
 import { newestFirst } from './jobOrder.js';
-import { pollPveTask } from './pveTask.js';
+import { pollPveTask, isUpid } from './pveTask.js';
 
 // 'cancelled' has no producer anymore (the never-wired cancel API was removed)
 // but stays terminal so legacy persisted jobs reconcile correctly on load.
@@ -40,10 +40,6 @@ const NOTHING = ' — nothing was provisioned';
 
 // The phases of a VM job from which a half-built VM may exist on PVE.
 const VM_LEFT_PHASES = new Set(['create', 'configure', 'start', 'discover', 'link']);
-
-// A PVE call that answers a task id runs in the background and must be polled;
-// one that answers anything else (a synchronous config write answers null) is done.
-const isUpid = (value) => typeof value === 'string' && value.startsWith('UPID:');
 
 function templateNet0Readable(config) {
   const net0 = config && typeof config === 'object' && Object.hasOwn(config, 'net0') ? config.net0 : null;

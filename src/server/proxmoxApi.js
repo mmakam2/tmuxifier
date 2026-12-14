@@ -99,7 +99,10 @@ export function createProxmoxClient({ host, request = httpsRequest, connect = tl
       const base = res.status === 401 ? 'Proxmox token rejected (401)'
         : res.status === 403 ? 'Proxmox token lacks permission (403)'
         : `Proxmox API error ${res.status}`;
-      throw new Error(detail ? `${base}: ${detail}` : base);
+      // pveStatus tells an answer from no answer: a throw from request() itself
+      // (a timeout, a dropped socket) carries none, so a caller that must know
+      // whether PVE refused a write reads this, never the message.
+      throw Object.assign(new Error(detail ? `${base}: ${detail}` : base), { pveStatus: res.status });
     }
     return res.json ? res.json.data : null;
   }
@@ -144,8 +147,8 @@ export function createProxmoxClient({ host, request = httpsRequest, connect = tl
     // other kind-parameterized method; async for the same reason they are.
     guestConfig: async (kind, node, vmid) => call('GET', `/nodes/${enc(node)}/${guestKind(kind)}/${enc(vmid)}/config`),
     // PUT config is synchronous for containers (no UPID comes back) and PVE
-    // hot-applies a net change to a running guest. LXC-only like createLxc:
-    // re-addressing a VM would need cloud-init, which is out of scope.
+    // hot-applies a net change to a running guest. LXC-only like createLxc: a
+    // VM's config, its cloud-init address included, is written by setQemuConfig.
     setLxcConfig: (node, vmid, params) => call('PUT', `/nodes/${enc(node)}/lxc/${enc(vmid)}/config`, params),
     // The four qemu methods are `async` for the same reason as the kind-qualified
     // ones above: a bad vmid/disk/size is caught synchronously by its guard, and

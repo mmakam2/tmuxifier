@@ -50,8 +50,10 @@ export interface PveLinkedGuest { boxId: string; boxLabel: string; hostId: strin
 // unlinked while the read ran.
 export interface PveBoxGuest { link: PveBoxLink | null; guest: Omit<PveLinkedGuest, 'activeJob'>; }
 export interface PveNodeGuest { hostId: string; node: string; kind: PveGuestKind; vmid: number; name: string; state: PveGuestState; linkedBoxId: string | null; template: boolean; }
-// A linked container's live net0 as GET /api/boxes/:id/proxmox/net reports
-// it — the truth about which VLAN/address it is on. `ip` is null for dhcp.
+// A linked guest's live network as GET /api/boxes/:id/proxmox/net reports it —
+// the truth about which VLAN/address it is on. A container's comes from its
+// `net0`; a VM's from its `net0` plus its cloud-init `ipconfig0`. `ip` is null
+// for dhcp.
 export interface PveGuestNet { hostname: string | null; bridge: string | null; vlan: number | null; ip: string | null; gateway: string | null; }
 export interface PveClusterNode {
   hostId: string; hostName: string | null; node: string | null;
@@ -97,7 +99,7 @@ export const pve = {
   nodeGuests(hostId: string, node: string) { return jr<PveNodeGuest[]>(`/api/proxmox/hosts/${hostId}/nodes/${encodeURIComponent(node)}/guests`); },
   boxGuest(boxId: string) { return jr<PveBoxGuest>(`/api/boxes/${boxId}/proxmox`); },
   guestNet(boxId: string) { return jr<PveGuestNet>(`/api/boxes/${boxId}/proxmox/net`); },
-  createLifecycleJob(spec: { boxId: string; action: LifecycleAction; confirmName?: string; vlan?: number }) { return jr<LifecycleJobSummary>('/api/proxmox/lifecycle-jobs', post(spec)); },
+  createLifecycleJob(spec: { boxId: string; action: LifecycleAction; confirmName?: string; vlan?: number; expectState?: 'running' | 'stopped' }) { return jr<LifecycleJobSummary>('/api/proxmox/lifecycle-jobs', post(spec)); },
   lifecycleJobs() { return jr<LifecycleJobSummary[]>('/api/proxmox/lifecycle-jobs'); },
   lifecycleJob(id: string) { return jr<LifecycleJob>(`/api/proxmox/lifecycle-jobs/${id}?t=${Date.now()}`); },
 };

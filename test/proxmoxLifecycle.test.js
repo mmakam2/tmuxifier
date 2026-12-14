@@ -816,6 +816,63 @@ function readdressFixture(state = 'running', overrides = {}, { net0 = NET0, host
   return { manager, calls, forgets, getStored: () => stored, client, netbox };
 }
 
+// BOX as a qemu link. Not VM_BOX above: that one is another guest (vmid 200).
+const READDRESS_VM_BOX = { ...BOX, proxmox: { ...BOX.proxmox, kind: 'qemu' } };
+const VM_NET0 = 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=10';
+const VM_CONFIG = { name: 'dev-01', net0: VM_NET0, ipconfig0: 'ip=192.168.1.10/24,gw=192.168.1.1', ide2: 'ceph:vm-131-cloudinit,media=cdrom,size=4M', agent: 'enabled=1' };
+// A config write PVE answered with an error status, as the real client throws
+// it: a definite refusal, so the read-back decides.
+const refusal = (message, pveStatus = 500) => Object.assign(new Error(message), { pveStatus });
+
+// readdressFixture's VM twin. `state` is live: the fake shutdown/start move it
+// and inventory.refreshBox reports it. `client`, `boxStore` and `netbox` are
+// merged over the fakes; every other key overrides a manager option.
+function vmFixture(initial = 'running', { config = VM_CONFIG, agent = () => '192.168.30.7', client: clientOver = {}, boxStore: boxStoreOver = {}, netbox: netboxOver = {}, ...overrides } = {}) {
+  let state = initial;
+  const calls = [];
+  const forgets = [];
+  let stored = { ...READDRESS_VM_BOX, proxmox: { ...READDRESS_VM_BOX.proxmox, netboxIpId: 99 } };
+  const client = {
+    guestConfig: async (kind, node, vmid) => { calls.push(`config:${kind}:${node}:${vmid}`); return config; },
+    setQemuConfig: async (node, vmid, params) => { calls.push(['set', params]); return null; },
+    shutdownGuest: async (kind, node, vmid, opts) => { calls.push(['shutdown', opts ?? null]); state = 'stopped'; return 'UPID:shutdown'; },
+    startGuest: async () => { calls.push('start'); state = 'running'; return 'UPID:start'; },
+    taskStatus: async () => ({ status: 'stopped', exitstatus: 'OK' }),
+    taskLog: async () => [], // pollPveTask tails the log on every poll
+    qemuAgentInterfaces: async () => { calls.push('agent'); return { result: [{ 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [{ 'ip-address-type': 'ipv4', 'ip-address': agent() }] }] }; },
+    ...clientOver,
+  };
+  const netbox = {
+    findPrefixByVlan: async (vid) => { calls.push(`prefix:${vid}`); return { id: 7, prefix: '192.168.30.0/24' }; },
+    allocateIp: async (prefix, fields) => { calls.push(['allocate', prefix.prefix, fields]); return { id: 120, address: '192.168.30.7/24', gateway: '192.168.30.1' }; },
+    findIpsByAddress: async (ip) => { calls.push(`lookup:${ip}`); return []; },
+    releaseIp: async (id) => { calls.push(`release:${id}`); },
+    ...netboxOver,
+  };
+  const manager = createProxmoxLifecycleManager({
+    boxStore: {
+      getBox: async (id) => id === 'B1' ? stored : undefined,
+      uniquenessConflict: async ({ host }, ignoreId) => { calls.push(`unique:${host}:${ignoreId}`); return null; },
+      readdressBox: async (id, { host, netboxIpId: nid }) => { calls.push(`relink:${host}:${nid}`); stored = { ...stored, host, proxmox: { ...stored.proxmox, netboxIpId: nid } }; return stored; },
+      ...boxStoreOver,
+    },
+    proxmoxStore: { getHost: async () => HOST },
+    inventory: { refreshBox: async () => ({ boxId: 'B1', state, node: 'pve', vmid: 131, kind: 'qemu' }) },
+    makeClient: () => client,
+    netboxStore: { getSettings: async () => ({ ...nbSettings, dnsSuffix: 'lan.example.com' }) },
+    makeNetboxClient: () => netbox,
+    knownHosts: { forget: async (host, port) => { forgets.push([host, port]); return []; } },
+    onReaddress: async ({ before, after }) => { calls.push(`hook:${before.host}->${after.host}`); },
+    onContainerUp: (boxId) => { calls.push(`up:${boxId}`); },
+    load: () => [], save: () => {}, sleep: async () => {}, pollMs: 0,
+    now: () => '2026-12-13T00:00:00.000Z', makeId: () => 'J1',
+    removeLinkedBox: async () => {},
+    agentConfirmMs: 50,
+    ...overrides,
+  });
+  return { manager, calls, forgets, getStored: () => stored, setState: (s) => { state = s; } };
+}
+
 test('readdress on a running container: inspect, allocate, apply, relink, release old, forget both keys, fire hooks — in that order', async () => {
   const { manager, calls, forgets, getStored } = readdressFixture('running');
   const summary = await manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 });
@@ -912,12 +969,7 @@ test('readdress uses the box label and no dns_name when the PVE hostname is not 
   expect(calls).toContainEqual(['allocate', '192.168.30.0/24', { status: 'active', description: 'tmuxifier: dev-01' }]);
 });
 
-test('readdress refusals create no job: VM link, template, missing state, setup running, bad vlan, vlan on a power action, NetBox unconfigured', async () => {
-  const qemu = readdressFixture('running', {
-    boxStore: { getBox: async () => ({ ...BOX, proxmox: { ...BOX.proxmox, kind: 'qemu' } }) },
-    inventory: { refreshBox: async () => ({ boxId: 'B1', state: 'running', node: 'pve', vmid: 131, kind: 'qemu' }) },
-  });
-  await expect(qemu.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 })).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/containers only/) });
+test('readdress refusals create no job: template, missing state, setup running, bad vlan, vlan on a power action, NetBox unconfigured', async () => {
   const template = readdressFixture('stopped', { inventory: { refreshBox: async () => ({ boxId: 'B1', state: 'stopped', node: 'pve', vmid: 131, kind: 'lxc', template: true }) } });
   await expect(template.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 })).rejects.toMatchObject({ statusCode: 409 });
   const missing = readdressFixture('missing');
@@ -933,7 +985,39 @@ test('readdress refusals create no job: VM link, template, missing state, setup 
   await expect(noNetbox.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 })).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/NetBox/) });
   const unconfigured = readdressFixture('running', { netboxStore: { getSettings: async () => null } });
   await expect(unconfigured.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 })).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/NetBox/) });
-  for (const f of [qemu, template, missing, setup, ok, noNetbox, unconfigured]) expect(f.manager.listJobs()).toEqual([]);
+  for (const f of [template, missing, setup, ok, noNetbox, unconfigured]) expect(f.manager.listJobs()).toEqual([]);
+});
+
+test('readdress createJob accepts a VM only with a matching expectState', async () => {
+  const f = vmFixture('running');
+  await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 })).rejects.toMatchObject({ statusCode: 400, message: 'expectState is required to re-address a VM' });
+  await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' })).rejects.toMatchObject({ statusCode: 409, message: 'guest is now running — refresh the Guests tab, then reopen Re-address' });
+  for (const expectState of ['missing', '', 1, null]) {
+    await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState })).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/expectState/) });
+  }
+  await expect(f.manager.createJob({ boxId: 'B1', action: 'reboot', expectState: 'running' })).rejects.toMatchObject({ statusCode: 400, message: 'expectState applies only to readdress' });
+  expect(f.manager.listJobs()).toEqual([]);
+  const summary = await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  expect(summary).toMatchObject({ action: 'readdress', kind: 'qemu', status: 'running' });
+  expect(f.manager.getJob('J1').expectState).toBe('running');
+  await f.manager._settled('J1'); // whatever it does until Task 3, it must not outlive the test
+});
+
+test('a container readdress needs no expectState but honours one', async () => {
+  const f = readdressFixture('running');
+  await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' })).rejects.toMatchObject({ statusCode: 409, message: 'guest is now running — refresh the Guests tab, then reopen Re-address' });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', expectState: null });
+});
+
+test('a guest whose state changed between createJob and the run fails with nothing changed', async () => {
+  let n = 0; // createJob reads 'stopped'; the job's own read finds 'running'
+  const f = readdressFixture('stopped', { inventory: { refreshBox: async () => ({ boxId: 'B1', state: n++ === 0 ? 'stopped' : 'running', node: 'pve', vmid: 131, kind: 'lxc' }) } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', error: 'guest is now running, not stopped — nothing was changed' });
+  expect(f.calls).toEqual([]);
 });
 
 test('readdress fails before any NetBox call when the container has no net0', async () => {
@@ -1033,6 +1117,453 @@ test('boot reconcile releases an allocation interrupted at allocate-ip and only 
   expect(manager.getJob('B')).toMatchObject({ status: 'interrupted', netboxIpId: 121 });
   expect(manager.getJob('B').log).toContain('NetBox ip 121 may be in use');
   expect(manager.getJob('C')).toMatchObject({ status: 'interrupted', netboxIpId: null });
+});
+
+// ── readdress on a stopped VM: net0 and cloud-init's ipconfig0 in one write ──
+test('readdress on a stopped VM: one config write with both keys, relink, release, no power call, no agent call', async () => {
+  const f = vmFixture('stopped');
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', phase: 'done', error: null, oldIp: '192.168.1.10/24', oldVlan: 10, oldNetboxIpId: 99, hostname: 'dev-01', ip: '192.168.30.7/24', netboxIpId: 120 });
+  expect(f.calls).toEqual([
+    'config:qemu:pve:131',
+    'prefix:30',
+    ['allocate', '192.168.30.0/24', { status: 'active', description: 'tmuxifier: dev-01', dns_name: 'dev-01.lan.example.com' }],
+    'unique:192.168.30.7:B1',
+    ['set', { net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1' }],
+    'relink:192.168.30.7:120',
+    'release:99',
+    'lookup:192.168.1.10',
+    'hook:192.168.1.10->192.168.30.7',
+  ]);
+  expect(f.forgets).toEqual([['192.168.30.7', undefined], ['192.168.1.10', undefined]]);
+});
+
+test('a dhcp VM becomes static and its old address is swept from the box host; IPv6 keys survive', async () => {
+  const f = vmFixture('stopped', { config: { ...VM_CONFIG, ipconfig0: 'ip=dhcp,ip6=auto' } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', oldIp: null });
+  expect(f.calls).toContainEqual(['set', { net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1,ip6=auto' }]);
+  expect(f.calls).toContain('lookup:192.168.1.10');
+});
+
+test('a VM\'s before line bounds net0 and ipconfig0 to 256 characters each; the write and the read-back use them whole', async () => {
+  const net0 = `${VM_NET0},x=${'a'.repeat(400)}`;
+  const ipconfig0 = `ip=192.168.1.10/24,gw=192.168.1.1,ip6=${'f'.repeat(400)}`;
+  const long = { ...VM_CONFIG, net0, ipconfig0 };
+  const f = vmFixture('stopped', { config: long });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job.status).toBe('done');
+  expect(job.log).toContain(`# before: ${net0.slice(0, 256)} | ${ipconfig0.slice(0, 256)}\n`);
+  expect(f.calls).toContainEqual(['set', { net0: `virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30,x=${'a'.repeat(400)}`, ipconfig0: `ip=192.168.30.7/24,gw=192.168.30.1,ip6=${'f'.repeat(400)}` }]);
+  // A refused write whose config reads back changed only past character 256 still counts as changed.
+  const tail = { ...long, ipconfig0: `${ipconfig0.slice(0, -1)}e` };
+  const refused = vmFixture('stopped', { client: { guestConfig: (() => { let n = 0; return async () => (n++ === 0 ? long : tail); })(), setQemuConfig: async () => { throw refusal('config locked'); } } });
+  await refused.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await refused.manager._settled('J1');
+  expect(refused.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120 });
+  expect(refused.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+});
+
+test('a VM without a cloud-init drive, without net0 or without a bridge fails at inspect with nothing allocated', async () => {
+  const { ide2, ...noDrive } = VM_CONFIG;
+  const cases = [[noDrive, 'VM has no cloud-init drive — its address cannot be changed from Tmuxifier'],
+    [{ ...VM_CONFIG, net0: undefined }, 'VM has no net0 interface'],
+    [{ ...VM_CONFIG, net0: 'virtio=BC:24:11:AA:BB:CC,tag=10' }, 'VM net0 has no bridge']];
+  for (const [config, error] of cases) {
+    const f = vmFixture('stopped', { config });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+    await f.manager._settled('J1');
+    expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'inspect', error });
+    expect(f.calls).toEqual(['config:qemu:pve:131']);
+  }
+});
+
+test('a config write that answers with a task id is polled before the box is relinked', async () => {
+  const order = [];
+  const f = vmFixture('stopped', { client: {
+    setQemuConfig: async () => { order.push('set'); return 'UPID:config'; },
+    taskStatus: async (node, upid) => { order.push(`task:${upid}`); return { status: 'stopped', exitstatus: 'OK' }; },
+  }, boxStore: { readdressBox: async (id, patch) => { order.push('relink'); return { ...READDRESS_VM_BOX, host: patch.host }; } } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(order).toEqual(['set', 'task:UPID:config', 'relink']);
+});
+
+test('VM apply failure releases the fresh allocation; VM relink failure releases nothing and says VM', async () => {
+  const apply = vmFixture('stopped', { client: { setQemuConfig: async () => { throw refusal('config locked'); } } });
+  await apply.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await apply.manager._settled('J1');
+  expect(apply.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', error: 'config locked', netboxIpId: null });
+  expect(apply.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  const relink = vmFixture('stopped', { boxStore: { readdressBox: async () => { throw new Error('disk write failed'); } } });
+  await relink.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await relink.manager._settled('J1');
+  const job = relink.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'relink', netboxIpId: 120 });
+  expect(job.error).toBe('VM is now set to 192.168.30.7 but the box still points at 192.168.1.10 — edit the box host by hand (disk write failed)');
+  expect(relink.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+});
+
+test('a VM handed the address it already has keeps its fresh allocation out of the old-address sweep', async () => {
+  const f = vmFixture('stopped', { config: { ...VM_CONFIG, ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1' }, netbox: { findIpsByAddress: async () => [{ id: 120, address: '192.168.30.7/24' }, { id: 55, address: '192.168.30.7/32' }] } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:99', 'release:55']);
+  // allocate-ip forgets the new address, verify the old one: ipconfig0's, not the box host's
+  expect(f.forgets).toEqual([['192.168.30.7', undefined], ['192.168.30.7', undefined]]);
+});
+
+test('a config task that fails ends the job at apply and releases the fresh allocation', async () => {
+  const f = vmFixture('stopped', { client: {
+    setQemuConfig: async () => 'UPID:config',
+    taskStatus: async () => ({ status: 'stopped', exitstatus: 'locked' }),
+  } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', error: 'task failed: locked', netboxIpId: null });
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+});
+
+test('a config write that answers anything but a task id is done, never polled', async () => {
+  const order = [];
+  const f = vmFixture('stopped', { client: {
+    setQemuConfig: async () => { order.push('set'); return 'not-a-task'; },
+    taskStatus: async (node, upid) => { order.push(`task:${upid}`); return { status: 'stopped', exitstatus: 'OK' }; },
+  }, boxStore: { readdressBox: async (id, patch) => { order.push('relink'); return { ...READDRESS_VM_BOX, host: patch.host }; } } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1').status).toBe('done');
+  expect(order).toEqual(['set', 'relink']);
+});
+
+// ── readdress on a running VM: shut down, write, start, confirm ─────────────
+test('readdress on a running VM: shutdown before the write, start after the relink, agent confirms, then release', async () => {
+  const f = vmFixture('running');
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', phase: 'done', error: null });
+  expect(f.calls).toEqual([
+    'config:qemu:pve:131', 'prefix:30',
+    ['allocate', '192.168.30.0/24', { status: 'active', description: 'tmuxifier: dev-01', dns_name: 'dev-01.lan.example.com' }],
+    'unique:192.168.30.7:B1',
+    ['shutdown', null],
+    ['set', { net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1' }],
+    'relink:192.168.30.7:120',
+    'start', 'agent',
+    'release:99', 'lookup:192.168.1.10',
+    'hook:192.168.1.10->192.168.30.7', 'up:B1',
+  ]);
+  expect(f.manager.getJob('J1').log).toContain('# guest agent confirms 192.168.30.7');
+});
+
+test('a VM that will not shut down is left unwritten and the allocation is released', async () => {
+  const f = vmFixture('running', { client: { shutdownGuest: async () => { throw new Error('guest agent timeout'); } } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'shutdown', error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (guest agent timeout)', netboxIpId: null });
+  expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  expect(f.getStored().host).toBe('192.168.1.10');
+});
+
+test('a shutdown that failed but left the VM stopped says the VM is now stopped, writes nothing and never starts it', async () => {
+  // PVE's shutdown task can fail on its own timeout while the guest powers off
+  // afterwards: the fake shutdown stops the VM, its task still ends non-OK.
+  const f = vmFixture('running', { client: { taskStatus: async () => ({ status: 'stopped', exitstatus: 'VM quit/powerdown failed' }) } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'shutdown', netboxIpId: null,
+    error: 'VM shut down but the job stopped there — nothing was written and the VM is now stopped: start it from the Guests tab (task failed: VM quit/powerdown failed)' });
+  expect(job.log).toContain('# last seen state: stopped\n');
+  expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  expect(f.calls).not.toContain('start');
+});
+
+test('a failed shutdown whose state cannot be read afterwards says the VM was not seen to shut down', async () => {
+  let n = 0; // createJob and the job's first read find it running; the read after the failure throws
+  const f = vmFixture('running', {
+    client: { shutdownGuest: async () => { throw new Error('guest agent timeout'); } },
+    inventory: { refreshBox: async () => { if (n++ < 2) return { boxId: 'B1', state: 'running', node: 'pve', vmid: 131, kind: 'qemu' }; throw new Error('pve unreachable'); } },
+  });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'shutdown', netboxIpId: null,
+    error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (guest agent timeout)' });
+  expect(job.log).not.toContain('# last seen state');
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  expect(f.calls).not.toContain('start');
+});
+
+test('an apply failure on a VM this job shut down releases the allocation and starts the VM again', async () => {
+  const f = vmFixture('running', { client: { setQemuConfig: async () => { throw refusal('config locked'); } } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', error: 'config locked — the VM was started again at its old address', netboxIpId: null });
+  expect(f.calls).toContain('start');
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  const released = f.calls.indexOf('release:120');
+  expect(released).toBeGreaterThan(-1);
+  expect(released).toBeLessThan(f.calls.indexOf('start')); // released first, then started
+});
+
+// After a failed write, a VM's config is read back: only both keys exactly as
+// inspect saw them prove the write did not land.
+const VM_CONFIG_WRITTEN = { ...VM_CONFIG, net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1' };
+const rereads = (second) => {
+  let n = 0;
+  return async () => { if (n++ === 0) return VM_CONFIG; return second(); };
+};
+
+test('an apply failure whose write may have landed keeps the fresh allocation and leaves the VM stopped', async () => {
+  for (const second of [() => VM_CONFIG_WRITTEN, () => { throw new Error('pveproxy restarting'); }]) {
+    const f = vmFixture('running', { client: { guestConfig: rereads(second), setQemuConfig: async () => { throw refusal('config locked'); } } });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    const job = f.manager.getJob('J1');
+    expect(job).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+      error: 'config locked — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it' });
+    expect(job.log).toContain('# the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('start');
+    expect(f.getStored().host).toBe('192.168.1.10');
+  }
+  const stopped = vmFixture('stopped', { client: { guestConfig: rereads(() => VM_CONFIG_WRITTEN), setQemuConfig: async () => { throw refusal('config locked'); } } });
+  await stopped.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await stopped.manager._settled('J1');
+  expect(stopped.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+    error: 'config locked — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept; check its network in Proxmox' });
+  expect(stopped.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+});
+
+test('a config task the job never saw end counts as a write that may have landed, whatever the read-back shows', async () => {
+  // Only UPID:config misbehaves; the shutdown task answers as usual. guestConfig
+  // keeps reading back the original config, so the read-back alone would release.
+  const cases = [
+    [{ taskStatus: async (node, upid) => { if (upid === 'UPID:config') throw new Error('pveproxy restarting'); return { status: 'stopped', exitstatus: 'OK' }; } }, {}, 'pveproxy restarting'],
+    [{ taskStatus: async (node, upid) => (upid === 'UPID:config' ? { status: 'running' } : { status: 'stopped', exitstatus: 'OK' }) }, { taskTimeoutMs: 20 }, 'task timed out'],
+  ];
+  for (const [client, options, cause] of cases) {
+    const f = vmFixture('running', { client: { setQemuConfig: async () => 'UPID:config', ...client }, ...options });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+      error: `${cause} — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it` });
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('start');
+  }
+});
+
+test('a config write PVE never answered, or answered with a pveproxy pseudo-status, may have landed and is never read back', async () => {
+  // guestConfig keeps reading back the ORIGINAL config: a read-back made while
+  // PVE is still inside the write would see it unchanged and release.
+  const cases = [
+    [() => new Error('Proxmox request timed out'), 'Proxmox request timed out'],
+    [() => refusal('Proxmox API error 596: Connection timed out', 596), 'Proxmox API error 596: Connection timed out'],
+  ];
+  for (const [error, cause] of cases) {
+    const f = vmFixture('running', { client: { setQemuConfig: async () => { throw error(); } } });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    const job = f.manager.getJob('J1');
+    expect(job).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+      error: `${cause} — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it` });
+    expect(job.log).toContain('# the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it\n');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('start');
+    expect(f.calls.filter((c) => c === 'config:qemu:pve:131')).toHaveLength(1); // inspect's read only
+    expect(f.getStored().host).toBe('192.168.1.10');
+  }
+});
+
+test('a stopped VM found running or unreadable just before the write is not written and its allocation is released', async () => {
+  for (const [late, error] of [
+    [{ state: 'running' }, 'guest is now running, not stopped — nothing was changed'],
+    [{ state: 'unknown', error: 'pve unreachable' }, 'guest is now unknown, not stopped — nothing was changed (pve unreachable)'],
+  ]) {
+    let n = 0; // createJob and the job's first read find it stopped; the read before the write does not
+    const f = vmFixture('stopped', { inventory: { refreshBox: async () => ({ boxId: 'B1', node: 'pve', vmid: 131, kind: 'qemu', ...(n++ < 2 ? { state: 'stopped' } : late) }) } });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+    await f.manager._settled('J1');
+    expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', error, netboxIpId: null });
+    expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+    expect(f.getStored().host).toBe('192.168.1.10');
+  }
+});
+
+test('a relink failure leaves the VM stopped', async () => {
+  const f = vmFixture('running', { boxStore: { readdressBox: async () => { throw new Error('disk write failed'); } } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  expect(f.manager.getJob('J1').error).toBe('VM is now set to 192.168.30.7 but the box still points at 192.168.1.10 — edit the box host by hand (disk write failed) — the VM is stopped');
+  expect(f.calls).not.toContain('start');
+});
+
+test('a VM that does not start keeps both records with the box at the new address', async () => {
+  const f = vmFixture('running', { client: { startGuest: async () => { throw new Error('storage offline'); } } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'start', netboxIpId: 120 });
+  expect(job.error).toBe('the new address is written and the box points at 192.168.30.7, but the VM did not start: start it from the Guests tab (storage offline)');
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+  expect(job.log).toContain('# kept NetBox ip 99 (192.168.1.10/24): the move was not confirmed');
+  expect(f.getStored().host).toBe('192.168.30.7');
+});
+
+test('a start task that ends non-OK, or one that ends OK but never reads running, fails at start and releases nothing', async () => {
+  const cases = [
+    // Only the start task fails; the shutdown task answers OK.
+    [{ taskStatus: async (node, upid) => (upid === 'UPID:start' ? { status: 'stopped', exitstatus: 'storage offline' } : { status: 'stopped', exitstatus: 'OK' }) }, {}, 'task failed: storage offline'],
+    // The start task ends OK, but PVE keeps reporting the VM stopped.
+    [{ startGuest: async () => 'UPID:start' }, { taskTimeoutMs: 20 }, 'timed out waiting for running'],
+  ];
+  for (const [client, options, cause] of cases) {
+    const f = vmFixture('running', { client, ...options });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    const job = f.manager.getJob('J1');
+    expect(job).toMatchObject({ status: 'error', phase: 'start', netboxIpId: 120,
+      error: `the new address is written and the box points at 192.168.30.7, but the VM did not start: start it from the Guests tab (${cause})` });
+    expect(job.log).toContain('# kept NetBox ip 99 (192.168.1.10/24): the move was not confirmed\n');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('agent');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('hook:'))).toEqual([]); // onReaddress is not run on a failed start
+    expect(f.getStored().host).toBe('192.168.30.7');
+  }
+});
+
+test('a shutdown task that ends OK but never reads stopped is not written and its allocation is released', async () => {
+  // The shutdown task ends OK, but PVE keeps reporting the VM running.
+  const f = vmFixture('running', { client: { shutdownGuest: async () => 'UPID:shutdown' }, shutdownTimeoutMs: 20 });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'shutdown', netboxIpId: null,
+    error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (timed out waiting for stopped)' });
+  expect(job.log).toContain('# last seen state: running\n');
+  expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  expect(f.calls).not.toContain('start');
+});
+
+test('agent answers: another address when time is up fails and releases nothing; a late new address succeeds', async () => {
+  const stuck = vmFixture('running', { agent: () => '192.168.1.10' });
+  await stuck.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await stuck.manager._settled('J1');
+  expect(stuck.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'start',
+    error: 'VM started but answers at 192.168.1.10, not 192.168.30.7 — its image did not apply the new cloud-init network config; it is on VLAN 30 and the box points at 192.168.30.7' });
+  expect(stuck.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+  let n = 0;
+  const late = vmFixture('running', { agent: () => (n++ < 2 ? '192.168.1.10' : '192.168.30.7') });
+  await late.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await late.manager._settled('J1');
+  expect(late.manager.getJob('J1').status).toBe('done');
+});
+
+test('agent silent, unusable or absent: the job goes on, says so, and a disabled agent is never asked', async () => {
+  for (const agent of [() => '127.0.0.1', () => '169.254.3.4', () => { throw new Error('QEMU guest agent is not running'); }]) {
+    const f = vmFixture('running', { agent });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    const job = f.manager.getJob('J1');
+    expect(job.status).toBe('done');
+    expect(job.log).toContain('guest agent did not confirm the move');
+    expect(f.calls).toContain('release:99');
+  }
+  const wrongNic = vmFixture('running', { client: { qemuAgentInterfaces: async () => ({ result: [{ 'hardware-address': '00:11:22:33:44:55', 'ip-addresses': [{ 'ip-address-type': 'ipv4', 'ip-address': '192.168.1.10' }] }] }) } });
+  await wrongNic.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await wrongNic.manager._settled('J1');
+  expect(wrongNic.manager.getJob('J1').status).toBe('done');
+  const off = vmFixture('running', { config: { ...VM_CONFIG, agent: '0' } });
+  await off.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await off.manager._settled('J1');
+  expect(off.manager.getJob('J1').status).toBe('done');
+  expect(off.manager.getJob('J1').log).toContain('# guest agent is not enabled for this VM — releasing the old address without confirming the move\n');
+  expect(off.calls).not.toContain('agent');
+});
+
+test('a guest agent naming the new address beside another on the same NIC confirms the move', async () => {
+  const nic = { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [
+    { 'ip-address-type': 'ipv4', 'ip-address': '192.168.1.10' }, { 'ip-address-type': 'ipv4', 'ip-address': '192.168.30.7' }] };
+  const f = vmFixture('running', { client: { qemuAgentInterfaces: async () => ({ result: [nic] }) } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'done', phase: 'done', error: null });
+  expect(job.log).toContain('# guest agent confirms 192.168.30.7\n');
+  expect(f.calls).toContain('release:99');
+});
+
+test('boot reconcile: a VM readdress interrupted at shutdown is released, at start it is only logged, and nothing is powered', async () => {
+  const base = { action: 'readdress', boxId: 'B1', hostId: 'H1', node: 'pve', vmid: 131, kind: 'qemu', status: 'running', log: '', createdAt: '2026-12-13T00:00:00.000Z' };
+  const f = vmFixture('stopped', { load: () => [{ ...base, id: 'S', phase: 'shutdown', netboxIpId: 130 }, { ...base, id: 'T', phase: 'start', netboxIpId: 131 }] });
+  await f.manager._reconciled();
+  expect(f.manager.getJob('S')).toMatchObject({ status: 'interrupted', netboxIpId: null });
+  expect(f.manager.getJob('S').log).toContain('# interrupted at shutdown: the VM may have been shut down — nothing was written');
+  expect(f.manager.getJob('T')).toMatchObject({ status: 'interrupted', netboxIpId: 131 });
+  expect(f.calls.filter((c) => c === 'start' || (Array.isArray(c) && c[0] === 'shutdown'))).toEqual([]);
+});
+
+test('running-VM failure logs: the state last seen after a failed shutdown, a restart that also fails, the record kept on a wrong answer', async () => {
+  const late = vmFixture('running', { client: { shutdownGuest: async () => 'UPID:shutdown', taskStatus: async () => ({ status: 'stopped', exitstatus: 'timeout' }) } });
+  await late.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await late.manager._settled('J1');
+  expect(late.manager.getJob('J1')).toMatchObject({ phase: 'shutdown', error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (task failed: timeout)' });
+  expect(late.manager.getJob('J1').log).toContain('# last seen state: running');
+  const down = vmFixture('running', { client: {
+    setQemuConfig: async () => { throw refusal('config locked'); },
+    startGuest: async () => { throw new Error('storage offline'); },
+  } });
+  await down.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await down.manager._settled('J1');
+  expect(down.manager.getJob('J1')).toMatchObject({ phase: 'apply', error: 'config locked — the VM is stopped: start it from the Guests tab', netboxIpId: null });
+  expect(down.manager.getJob('J1').log).toContain('# could not start the VM again: storage offline');
+  const wrong = vmFixture('running', { agent: () => '192.168.1.10' });
+  await wrong.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await wrong.manager._settled('J1');
+  expect(wrong.manager.getJob('J1').log).toContain('# kept NetBox ip 99 (192.168.1.10/24): the move was not confirmed');
+  expect(wrong.forgets).toEqual([['192.168.30.7', undefined]]); // the old address's key stays
+});
+
+test('a VM readdress interrupted at apply or later is chaseable and its reconcile line says VM', async () => {
+  const f = vmFixture('stopped', { load: () => [{ id: 'V', action: 'readdress', boxId: 'B1', hostId: 'H1', node: 'pve', vmid: 131, kind: 'qemu', status: 'running', phase: 'apply', netboxIpId: 121, log: '', createdAt: '2026-12-13T00:00:00.000Z' }] });
+  await f.manager._reconciled();
+  expect(f.manager.getJob('V')).toMatchObject({ status: 'interrupted', netboxIpId: 121 });
+  expect(f.manager.getJob('V').log).toContain('# interrupted at apply: NetBox ip 121 may be in use by the VM — check it by hand');
+});
+
+test('a VM readdress interrupted after its shutdown says the VM may be stopped, and at start names the kept old record; a container says neither', async () => {
+  const base = { action: 'readdress', boxId: 'B1', hostId: 'H1', node: 'pve', vmid: 131, status: 'running', log: '', createdAt: '2026-12-13T00:00:00.000Z', expectState: 'running', oldNetboxIpId: 99, oldIp: '192.168.1.10/24' };
+  const f = vmFixture('stopped', { load: () => [
+    { ...base, id: 'S', kind: 'qemu', phase: 'start', netboxIpId: 120 },
+    { ...base, id: 'R', kind: 'qemu', phase: 'relink', netboxIpId: 121 },
+    { ...base, id: 'L', kind: 'lxc', phase: 'apply', netboxIpId: 122 },
+    { ...base, id: 'A', kind: 'qemu', phase: 'apply', netboxIpId: 123, expectState: 'stopped' },
+    { ...base, id: 'M', kind: 'lxc', phase: 'relink', netboxIpId: 124 },
+  ] });
+  await f.manager._reconciled();
+  const stopped = '# the VM may be stopped: start it from the Guests tab once its network is checked';
+  const kept = '# kept NetBox ip 99 (192.168.1.10/24): the move was not confirmed';
+  const boxLine = "# the box may still point at the old address: check the box host against the VM's network";
+  expect(f.manager.getJob('S').log).toContain(stopped);
+  expect(f.manager.getJob('S').log).toContain(kept);
+  expect(f.manager.getJob('S').log).not.toContain(boxLine); // relinked by the time start runs
+  expect(f.manager.getJob('R').log).toContain(stopped);
+  expect(f.manager.getJob('R').log).not.toContain(kept);
+  expect(f.manager.getJob('R').log).toContain(`${boxLine}\n`);
+  // a VM that was stopped: the box line, never the stopped line
+  expect(f.manager.getJob('A').log).toBe(`# interrupted at apply: NetBox ip 123 may be in use by the VM — check it by hand\n${boxLine}\n`);
+  expect(f.manager.getJob('L').log).toBe('# interrupted at apply: NetBox ip 122 may be in use by the container — check it by hand\n');
+  expect(f.manager.getJob('M').log).toBe('# interrupted at relink: NetBox ip 124 may be in use by the container — check it by hand\n');
+  expect(f.calls.filter((c) => c === 'start' || (Array.isArray(c) && c[0] === 'shutdown'))).toEqual([]);
 });
 
 // ── Deprovision guard (cross-cluster follow, spec 2026-10-05) ──────────────

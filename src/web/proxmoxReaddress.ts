@@ -1,9 +1,16 @@
-// The Re-address dialog: move a linked LXC container to another
-// NetBox-managed VLAN/IP. Split like proxmoxGuests.ts — the pure label
+// The Re-address dialog: move a linked guest, an LXC container or a VM, to
+// another NetBox-managed VLAN/IP. Split like proxmoxGuests.ts — the pure text
 // builders are unit-tested, the DOM half is validated on the live app (vitest
 // has no DOM). The dialog only chooses a VLAN and starts the lifecycle job;
 // every rule about what happens next lives server-side in proxmoxLifecycle.js.
-import { pve, type PveGuestNet, type PveLinkedGuest } from './proxmox';
+// What differs by kind is what the operator is told: a running container is
+// re-plugged live, a running VM is restarted (its tmux sessions and agents end
+// and it comes back with new SSH host keys), a stopped guest of either kind
+// takes the change at its next start. The job sends the state those words were
+// chosen from as `expectState`, so a guest that changed state while the dialog
+// sat open is refused by the server instead of being handled under the wrong
+// words.
+import { pve, type PveGuestKind, type PveGuestNet, type PveGuestState, type PveLinkedGuest } from './proxmox';
 import { nbx, type NetboxVlan } from './netbox';
 import { el, err, field, openModal } from './dom';
 import { registerModal } from './modalRegistry';
@@ -19,13 +26,40 @@ export function currentNetLine(net: PveGuestNet): string {
   return parts.join(' · ');
 }
 
+export function readdressNoun(kind: PveGuestKind): 'VM' | 'container' {
+  return kind === 'qemu' ? 'VM' : 'container';
+}
+
+// What the operator is told will happen to the guest. The dialog opens only for
+// a running or a stopped guest, so anything but 'running' reads as stopped.
+export function readdressWarning(kind: PveGuestKind, state: PveGuestState): string {
+  if (kind === 'qemu') {
+    return state === 'running'
+      ? 'Proxmox restarts this VM to apply the new VLAN tag and address: every tmux session and agent on it ends. It comes back with new SSH host keys, so other machines that connect to it will warn about a changed key. The old address is released to NetBox once the VM is at the new one.'
+      : 'The new VLAN tag and address are written to the VM and take effect at its next start, when it also generates new SSH host keys. The old address is released to NetBox.';
+  }
+  return state === 'running'
+    ? 'Proxmox re-plugs eth0 live with the new VLAN tag and address. Open terminals on this box drop and reconnect at the new address once SSH answers there. The old address is released to NetBox.'
+    : 'The new VLAN tag and address are written to the container config and take effect at its next start. The old address is released to NetBox.';
+}
+
+// The button says so when pressing it restarts the guest.
+export function readdressSubmitLabel(kind: PveGuestKind, state: PveGuestState): string {
+  return kind === 'qemu' && state === 'running' ? 'Restart and re-address' : 'Re-address';
+}
+
 export function openReaddressDialog(guest: PveLinkedGuest, deps: { showLifecycleJob: (id: string) => void }) {
+  // The Guests tab offers Re-address only for these two states. Narrowing here
+  // is what lets `expectState` be sent as the state the texts below describe.
+  const state = guest.state;
+  if (state !== 'running' && state !== 'stopped') return;
+  const noun = readdressNoun(guest.kind);
   const modal = el('form', { class: 'modal pve-readdress-modal' });
-  const now = el('div', { class: 'pve-sub' }, ['Reading the container interface…']);
+  const now = el('div', { class: 'pve-sub' }, [`Reading the ${noun} interface…`]);
   const select = el('select', { class: 'pve-vlan-select', disabled: true }) as HTMLSelectElement;
   select.append(el('option', { value: '' }, ['Loading NetBox VLANs…']));
   const preview = el('div', { class: 'pve-sub' });
-  const submit = el('button', { type: 'submit', class: 'pve-primary', disabled: true }, ['Re-address']);
+  const submit = el('button', { type: 'submit', class: 'pve-primary', disabled: true }, [readdressSubmitLabel(guest.kind, state)]);
   const errorLine = el('div', { class: 'pve-err' });
   // Body-mounted, so teardown must be able to reach it: an expiring session
   // otherwise leaves a live Re-address button over the login screen.
@@ -52,7 +86,7 @@ export function openReaddressDialog(guest: PveLinkedGuest, deps: { showLifecycle
     if (!vlan) return;
     submit.disabled = true; errorLine.textContent = '';
     try {
-      const job = await pve.createLifecycleJob({ boxId: guest.boxId, action: 'readdress', vlan });
+      const job = await pve.createLifecycleJob({ boxId: guest.boxId, action: 'readdress', vlan, expectState: state });
       close();
       deps.showLifecycleJob(job.id);
     } catch (error) {
@@ -62,18 +96,14 @@ export function openReaddressDialog(guest: PveLinkedGuest, deps: { showLifecycle
   });
 
   modal.append(
-    el('h2', {}, ['Re-address container']),
+    el('h2', {}, [`Re-address ${noun}`]),
     // Inlined rather than importing kindLabel from proxmoxGuests.ts, which
-    // imports this module — no cycle. Only ever opened for a container anyway.
+    // imports this module: that would be a cycle.
     el('div', {}, [`${guest.boxLabel} | ${guest.kind === 'qemu' ? 'VM' : 'CT'} | ${guest.hostName ?? guest.hostId} | ${guest.node} | VMID ${guest.vmid}`]),
     now,
     field('Move to VLAN', select),
     preview,
-    el('p', { class: 'pve-warning' }, [
-      guest.state === 'running'
-        ? 'Proxmox re-plugs eth0 live with the new VLAN tag and address. Open terminals on this box drop and reconnect at the new address once SSH answers there. The old address is released to NetBox.'
-        : 'The new VLAN tag and address are written to the container config and take effect at its next start. The old address is released to NetBox.',
-    ]),
+    el('p', { class: 'pve-warning' }, [readdressWarning(guest.kind, state)]),
     errorLine,
     el('div', { class: 'modal-actions' }, [el('button', { type: 'button', onclick: close }, ['Cancel']), submit]),
   );
@@ -82,7 +112,7 @@ export function openReaddressDialog(guest: PveLinkedGuest, deps: { showLifecycle
     const [net, vlans] = await Promise.allSettled([pve.guestNet(guest.boxId), nbx.vlans()]);
     if (net.status === 'fulfilled') now.textContent = `Now: ${currentNetLine(net.value)}`;
     else {
-      now.replaceWith(err(net.reason instanceof Error ? net.reason.message : 'Could not read the container interface'));
+      now.replaceWith(err(net.reason instanceof Error ? net.reason.message : `Could not read the ${noun} interface`));
       select.replaceChildren(el('option', { value: '' }, ['Unavailable']));
       return;
     }

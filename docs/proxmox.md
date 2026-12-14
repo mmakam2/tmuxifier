@@ -175,8 +175,6 @@ usual cause is the early-boot networking described under the `dracut` line of th
 
 **Limits.**
 
-- **Re-address is container-only**: it is not offered for a VM, not even one Tmuxifier
-  provisioned.
 - **A VM preset has no additional disks.**
 - **A failed VM job may leave a VM behind**, and so may one a Tmuxifier restart interrupted after
   the clone was asked for and before its box was linked. The job releases its NetBox reservation and its log names the vmid and
@@ -421,33 +419,138 @@ destroys the guest **and its attached disks/volumes**, **keeps** any independent
 then removes the local box. The hub's **Activity** tab merges lifecycle and provision jobs
 newest-first (history persists to `data/proxmox-lifecycle-jobs.json`).
 
-**Re-address** moves a linked **container** to another NetBox-managed VLAN/IP without rebuilding
-it. On a running or stopped container the Guests tab offers **Re-address**, which reads the
-container's live `net0` from Proxmox (bridge, VLAN tag, address, gateway — Tmuxifier stores none
-of these), lists the IPv4 prefixes NetBox knows by VLAN (a VLAN with more than one prefix is shown
+**Re-address** moves a linked **container or VM** to another NetBox-managed VLAN/IP without
+rebuilding it. On a running or stopped guest the Guests tab offers **Re-address**, which reads the
+guest's live network from Proxmox (bridge, VLAN tag, address, gateway — Tmuxifier stores none of
+these), lists the IPv4 prefixes NetBox knows by VLAN (a VLAN with more than one prefix is shown
 but not selectable, the same rule provisioning applies), and previews the next free address
-(non-binding). Apply runs a lifecycle job that, in this order: allocates the next free address
-from the chosen VLAN's prefix (skipping the gateway, stamping `description`/`dns_name` the way
-provisioning does, from the container's hostname); refuses if another box already sits at that
-address; writes the new `tag`, `ip` and `gw` to `net0` — every other key, including `hwaddr`,
-the bridge and any IPv6 settings, is left exactly as it was; re-points the box at the new address;
-then releases the old NetBox record — by its stamped id when the link carries one, and by address
-whenever an old IPv4 address is known (from `net0` or, for a dhcp interface, the box's own host),
-in addition to the id, so a hand-registered record goes too even when the link never had a stamped
-one. The job's own fresh allocation is never swept by that address lookup, even on the anticipated
-path where NetBox hands the container back the address it already had. A running container is
-re-plugged live by Proxmox; open terminals drop and reconnect once SSH answers at the new address.
-A stopped one takes the change at its next start. The `known_hosts` entry for the new address is
-always removed — it was just handed out by NetBox as free. The old address's entry is removed too,
-but only when that address is an IP literal; a hostname-addressed box's entry is left alone, since
-the container's key hasn't changed and the entry stays valid if DNS is later repointed. The bridge
-never changes, VMs are not eligible (not even ones Tmuxifier provisioned), and a container on
-`dhcp` can be moved onto a managed VLAN but not back. The token needs `VM.Config.Network` for the config write —
-already included in `PVEVMAdmin`.
+(non-binding). Its button — **Re-address**, or **Restart and re-address** for a running VM — runs a
+lifecycle job that, in this order: allocates the next free address from the chosen VLAN's prefix
+(skipping the gateway, stamping `description`/`dns_name` the way provisioning does, from the
+guest's hostname, which for a VM is its Proxmox name); refuses if another box already sits at that
+address; writes the new VLAN tag and address to the guest (what that involves differs by kind,
+below); re-points the box at the new address; then releases the old NetBox record — by its stamped
+id when the link carries one, and by address whenever an old IPv4 address is known (from a
+container's `net0`, a VM's `ipconfig0` or, for a `dhcp` guest, the box's own host), in addition to
+the id, so a hand-registered record goes too even when the link never had a stamped one. The job's
+own fresh allocation is never swept by that address lookup, even on the anticipated path where
+NetBox hands the guest back the address it already had. The `known_hosts` entry for the new address
+is always removed — it was just handed out by NetBox as free. The old address's entry is removed
+too, but only when that address is an IP literal; an entry for a hostname is never removed by this
+job, which cannot prove what that name will resolve to. A container's key does not change, so such
+an entry stays valid if DNS is later repointed. A VM's keys normally do change (below), so for a VM
+that entry may hold a key the VM no longer has: if you point the box back at that hostname, it is
+refused on the changed key, and the ⚷ **Forget host key** action (see [the terminal
+guide](terminal.md)), used once you have checked the VM yourself, clears it. The bridge never
+changes, and a guest on `dhcp` can be moved onto a managed VLAN but not back.
 
-If the job fails before Proxmox is written, the fresh allocation is released and nothing has
-changed. If Proxmox accepted the change but the box record could not be updated, the job names
-both addresses in its error and releases nothing — fix the box host by hand in Edit box. A job
-interrupted by a restart between allocation and the Proxmox write releases its allocation on the
-next boot; one interrupted later leaves it and says so in its log, since the server cannot know
-whether Proxmox wrote the config.
+**A container** has its `tag`, `ip` and `gw` written to `net0` — every other key, including
+`hwaddr`, the bridge and any IPv6 settings, is left exactly as it was. A running container is
+re-plugged live by Proxmox; open terminals drop and reconnect once SSH answers at the new address.
+A stopped one takes the change at its next start. Its SSH host keys do not change.
+
+**A VM** is moved through its cloud-init drive, so it needs one. A VM without a cloud-init drive is
+refused: the dialog shows *VM has no cloud-init drive — its address cannot be changed from
+Tmuxifier* in place of the current network, and there is nothing to submit. Only the IPv4 `ip` and
+`gw` of `ipconfig0` and the `tag` of `net0` change; everything else in both, including the bridge,
+the MAC and any `ip6`/`gw6`, stays as it was. A `dhcp` VM becomes static, at the address NetBox
+allocated. What the move does depends on the VM's state, and the dialog says which before you
+confirm:
+
+- **A running VM is restarted.** Tmuxifier asks Proxmox for a clean shutdown (never a forced stop)
+  and waits for it on the same clock as the plain **Shutdown** action, Tmuxifier's own 10-minute
+  job timeout (see *Shutdown on a VM needs a way to receive it* above). It then writes the new
+  network to the stopped VM, re-points the box, and starts the VM again, so **every tmux session
+  and agent on it ends**. On the cluster this was measured on, the whole move took well under a
+  minute. Once the VM is running, the job asks its guest agent which addresses the VM's network
+  card came up with, for up to 90 seconds, and releases the old NetBox record unless the agent
+  names only other addresses (a second address beside the new one does not count against the
+  move). If the agent is not enabled in the VM, or does not answer in time, the job goes on, and
+  its log says the move could not be confirmed.
+- **A stopped VM is not started.** The new network is written and takes effect at its next start;
+  the old record is released at once, without confirmation, as for a stopped container. The job
+  checks the VM's state once more immediately before writing and stops, with nothing written, if
+  the VM is no longer stopped. That check narrows the window but cannot close it: a VM started in
+  the instant between the check and the write is written while it runs.
+
+**A VM normally comes back with new SSH host keys.** cloud-init treats a network configuration it
+has not had before as a new instance and regenerates the VM's host keys — at the restart for a
+running VM, at its next start for a stopped one. Every move to a freshly allocated address is such
+a configuration in practice. The exception is a move back to a configuration the VM had before:
+cloud-init recognises that earlier instance and keeps the keys it has. Its files, users and
+`authorized_keys` are kept either way. Tmuxifier trusts the new
+address on first contact, as it does a new box (the job has already forgotten any `known_hosts`
+entry for an address NetBox just handed out as free), and forgets the old address's entry once the
+old record is released. Other machines that SSH to the VM will warn about a changed host key.
+
+That first contact is safe because of the order of the VM image's own services: the Ubuntu cloud
+image this was measured with starts SSH only after cloud-init has regenerated the keys. Tmuxifier
+does not enforce that order. An image that starts SSH before cloud-init has run could answer at
+the new address with its old key; Tmuxifier then refuses the box on the changed key, which is the
+right refusal, and the ⚷ **Forget host key** action (see [the terminal guide](terminal.md)), used
+once you have checked the VM yourself, clears it.
+
+The token needs no privilege beyond what the lifecycle actions and VM provisioning already use. A
+container's config write needs `VM.Config.Network`; a VM's needs that and `VM.Config.Cloudinit`,
+and its shutdown and start need `VM.PowerMgmt`. The address check reads the guest agent
+(`VM.GuestAgent.Audit`). These are the documented requirements; as in step 1, they were not each
+verified on their own. All of them are part of the grant described in step 1 above.
+
+If the job fails before Proxmox is written, the fresh allocation is released and the guest's
+network is unchanged (a running VM's shutdown may still have taken effect: see below). If Proxmox
+accepted the change but the box record could not be updated, the job names both addresses in its
+error and releases nothing — fix the box host by hand in Edit box (a VM the job shut down is left
+stopped, and the error says so: start it from the Guests tab once the box points at the right
+address). A job interrupted by a restart between allocation and the Proxmox write releases its
+allocation on the next boot; one interrupted later leaves it and says so in its log, since the
+server cannot know whether Proxmox wrote the config.
+
+**What a failed VM re-address leaves.** The job's error says where it stopped:
+
+- **The VM's state changed behind the dialog.** The request carries the state the dialog showed.
+  If the VM is no longer in it when you confirm, the server refuses with *guest is now `<state>` —
+  refresh the Guests tab, then reopen Re-address* and nothing happens: the Guests row keeps the
+  state it was drawn with until the tab is refreshed. If it changes after the job has started, the
+  job stops with *guest is now `<state>`, not `<state>` — nothing was changed* and releases any
+  address it had reserved; that includes a stopped VM found started just before the write.
+- **The shutdown fails.** Nothing was written, the new address is released, and the job never
+  starts the VM. It reads the VM's state once more, logs it (*last seen state*), and the error
+  says what it found. A VM seen stopped (Proxmox's shutdown task can fail on its own timeout while
+  the guest powers off afterwards) gets *VM shut down but the job stopped there — nothing was
+  written and the VM is now stopped: start it from the Guests tab*; it is at its old address.
+  Anything else, a state that could not be read included, gets *VM was not seen to shut down —
+  nothing was written; it may still stop, check it in the Guests tab*: the VM may still be
+  running, or may stop later, at its old address either way.
+- **The config write fails.** When Proxmox answered with a refusal, Tmuxifier reads the VM's
+  config back. If its network settings are as they were, nothing landed: the new address is
+  released, and a VM the job had shut down is started again at its old address (the error ends
+  *the VM was started again at its old address*, or *the VM is stopped: start it from the Guests
+  tab* when that start failed). If the settings read back changed or cannot be read, or Proxmox
+  never answered the write (a timeout, a dropped connection, or its proxy reporting that it could
+  not reach the node), or ran it as a task Tmuxifier never saw finish, the write may have landed:
+  nothing is released and nothing is started, and the error ends *the config write may have
+  landed: NetBox ip `<id>` (`<new address>`) was kept and the VM is stopped; check its network in
+  Proxmox before starting it* (for a VM that was already stopped, *; check its network in
+  Proxmox*). The box still points at the old address. Check it in Proxmox first; if the VM turns
+  out not to hold the new address, delete that record in NetBox yourself.
+- **The VM did not start** (*the new address is written and the box points at `<new>`, but the VM
+  did not start: start it from the Guests tab*). The VM did not come up: it is normally stopped,
+  with its new network written, so check it in Proxmox. The box already points at the new address.
+  The old NetBox record is kept, because nothing confirmed that the VM left it, and the log names
+  it (*kept NetBox ip `<id>` (`<address>`): the move was not confirmed*). Start the VM, and once it
+  is at the new address release the old record in NetBox by hand.
+- **The VM started but answers at another address** (*VM started but answers at `<seen>`, not
+  `<new>` — its image did not apply the new cloud-init network config*). The VM is running on the
+  new VLAN at the address it reported (the first one, when its agent reported several and none was
+  the new one), the box points at the address it was meant to have, and the job released neither
+  NetBox record. The usual cause is the early-boot networking described under the `dracut` line of
+  [Preparing a VM template](#preparing-a-vm-template). Fix the VM's network, or point the box at
+  the address it is using in Edit box, and tidy NetBox by hand.
+- **Tmuxifier restarts while a VM is being moved.** A job interrupted at the allocation or at the
+  shutdown releases its address at the next boot (an interruption at the shutdown also logs that
+  the VM may have been shut down, and that nothing was written). One interrupted at the write, the
+  box update or the start leaves its address. Interrupted at the write or the box update, its log
+  also says the box may still point at the old address: check the box host against the VM's
+  network. A VM that was running and is interrupted at any of those three also logs that it may be
+  stopped: start it from the Guests tab once its network is checked. Tmuxifier never powers a
+  guest on or off at boot.
