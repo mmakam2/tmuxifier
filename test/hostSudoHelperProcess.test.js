@@ -139,6 +139,9 @@ const CUT = chars(0x2026);
 
 afterEach(runCleanups);
 
+// Whether a stand-in for `sudo` can block signals here (Node cannot).
+const HAS_PYTHON3 = spawnSync('python3', ['-I', '-c', 'import signal; signal.pthread_sigmask'], { stdio: 'ignore' }).status === 0;
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, ms = 5000) {
   const until = Date.now() + ms;
@@ -570,6 +573,97 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       expect(p.closedAt[0] - parentGoneAt).toBeLessThan(1500);
       await waitFor(() => { try { process.kill(helperPid, 0); return false; } catch { return true; } }, 2000);
     });
+
+    // Measured on the rehearsal guest (build notes): both sudo-rs and classic
+    // sudo block SIGINT and SIGQUIT while PAM runs, so Ctrl-C leaves `sudo`
+    // alive with the interrupt pending until the helper returns. The helper
+    // reads the pending masks of its parent on the parent-watch tick and ends
+    // the wait as for a parent that went away. Node cannot block signals, so
+    // the stand-in for `sudo` here is python3: it starts the helper the way
+    // pam_exec does, blocks SIGINT and SIGQUIT, and when told, sends itself the
+    // signal, which then stays pending on it.
+    describe.skipIf(!HAS_PYTHON3)('a parent with an interrupt pending (needs python3 to block signals)', () => {
+      const BLOCKER = [
+        'import json, os, signal, subprocess, sys',
+        "spec = json.loads(os.environ['SPEC'])",
+        "child = subprocess.Popen(spec['argv'], env=spec['env'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)",
+        'child.stdin.close()',
+        'signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGQUIT})',
+        'print(child.pid, flush=True)',
+        'sys.stdin.readline()',
+        'status = {}',
+        "if spec['signal']:",
+        "    os.kill(os.getpid(), getattr(signal, spec['signal']))",
+        "    with open('/proc/self/status') as f:",
+        "        status = {k: v.strip() for k, v in (line.split(':', 1) for line in f) if k in ('SigPnd', 'ShdPnd', 'SigBlk')}",
+        'out, err = child.communicate()',
+        "print(json.dumps({'code': child.returncode, 'stdout': out.decode('latin1'), 'stderr': err.decode('latin1'), 'status': status}), flush=True)",
+      ].join('\n');
+
+      // Starts the helper under the blocking stand-in against a silent peer,
+      // waits for its request, then tells the stand-in to send itself `signal`
+      // (or nothing). Resolves once the stand-in has exited.
+      async function runUnderBlockingParent(world, signal, deadlineMs) {
+        const p = await peer(world);
+        const script = path.join(world.dir, 'blocker.py');
+        fs.writeFileSync(script, BLOCKER);
+        const spec = {
+          signal,
+          argv: [process.execPath, world.helper, 'auth', '--config', world.configPath, '--deadline-ms', String(deadlineMs)],
+          env: pamEnv(),
+        };
+        const sudo = spawn('python3', ['-I', script], {
+          env: { SPEC: JSON.stringify(spec), PATH: process.env.PATH ?? '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let out = '';
+        let err = '';
+        sudo.stdout.on('data', (d) => { out += d; });
+        sudo.stderr.on('data', (d) => { err += d; });
+        const exited = new Promise((resolve) => sudo.on('exit', (code) => resolve(code)));
+        let helperPid = 0;
+        cleanups.push(async () => {
+          sudo.kill('SIGKILL');
+          await exited;
+          if (helperPid) { try { process.kill(helperPid, 'SIGKILL'); } catch { /* already gone */ } }
+        });
+        await waitFor(() => out.includes('\n'));
+        helperPid = Number(out.split('\n')[0]);
+        await waitFor(() => p.requests.length === 1);
+        const requestSeenAt = Date.now();
+        sudo.stdin.write('go\n');
+        const sentAt = Date.now();
+        expect(await exited, err).toBe(0);
+        const report = JSON.parse(out.split('\n')[1]);
+        await waitFor(() => p.closedAt.length === 1, 3000);
+        return { p, report, requestSeenAt, sentAt };
+      }
+
+      const bitSet = (hex, signo) => ((BigInt(`0x${hex}`) >> BigInt(signo - 1)) & 1n) === 1n;
+
+      test.each([['SIGINT', 2], ['SIGQUIT', 3]])('%s pending on the parent: exit 1 within about a second, the socket closed, nothing recorded', async (name, signo) => {
+        const world = fresh();
+        const { p, report, sentAt } = await runUnderBlockingParent(world, name, 20000);
+        // The stand-in really holds the signal pending, as sudo does.
+        expect(bitSet(report.status.ShdPnd, signo), JSON.stringify(report.status)).toBe(true);
+        expect(report.code).toBe(1);
+        expect(['', WAITING]).toContain(report.stdout);
+        expect(report.stderr).toBe('');
+        expect(p.requests).toHaveLength(1);
+        expect(p.closedAt[0] - sentAt).toBeLessThan(1500);
+        expect(fs.existsSync(path.join(world.stateDir, 'approvals.log'))).toBe(false);
+        expect(fs.existsSync(path.join(world.stateDir, 'counters.json'))).toBe(false);
+      });
+
+      test('the same parent with nothing pending: the helper keeps waiting until its deadline', async () => {
+        const world = fresh();
+        const { p, report, requestSeenAt, sentAt } = await runUnderBlockingParent(world, null, 3000);
+        expect(report.code).toBe(1);
+        expect(report.stdout).toBe(WAITING);
+        expect(report.stderr).toBe('');
+        expect(p.closedAt[0] - sentAt).toBeGreaterThan(1500);
+        expect(p.closedAt[0] - requestSeenAt).toBeGreaterThanOrEqual(2700);
+      });
+    });
   });
 
   describe('what it prints', () => {
@@ -829,6 +923,60 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       writeConfig(world, { ...world.config, ...over });
       await expectRefusedBeforeConnecting(world);
     });
+  });
+});
+
+// The parent's /proc/<pid>/status: SigPnd (pending for that thread) and ShdPnd
+// (pending for the process) are hex masks where bit n-1 is signal n. SIGHUP,
+// SIGINT, SIGQUIT or SIGTERM pending in either means "stop waiting"; anything
+// else, a blocked or caught signal, or text that cannot be read as the masks
+// changes nothing.
+describe('pendingStopSignal', () => {
+  let pendingStopSignal;
+  beforeAll(async () => { ({ pendingStopSignal } = await import('../deploy/tmuxifier-sudo-helper.mjs')); });
+
+  const status = ({ sigPnd = '0000000000000000', shdPnd = '0000000000000000', sigBlk = '0000000000000006', sigCgt = '0000000000006a07' } = {}) => [
+    'Name:\tsudo', 'State:\tS (sleeping)', 'Pid:\t4242', 'PPid:\t4241', 'Threads:\t1',
+    `SigQ:\t1/31402`, `SigPnd:\t${sigPnd}`, `ShdPnd:\t${shdPnd}`, `SigBlk:\t${sigBlk}`,
+    'SigIgn:\t0000000001001000', `SigCgt:\t${sigCgt}`, 'CapInh:\t0000000000000000', '',
+  ].join('\n');
+
+  test('nothing pending is false, whatever is blocked or caught', () => {
+    expect(pendingStopSignal(status())).toBe(false);
+    expect(pendingStopSignal(status({ sigBlk: 'ffffffffffffffff', sigCgt: 'ffffffffffffffff' }))).toBe(false);
+  });
+
+  test.each([['SIGHUP', '0000000000000001'], ['SIGINT', '0000000000000002'], ['SIGQUIT', '0000000000000004'], ['SIGTERM', '0000000000004000']])(
+    '%s pending in ShdPnd alone, or in SigPnd alone, is true',
+    (_name, mask) => {
+      expect(pendingStopSignal(status({ shdPnd: mask }))).toBe(true);
+      expect(pendingStopSignal(status({ sigPnd: mask }))).toBe(true);
+    },
+  );
+
+  test('only unrelated signals pending is false', () => {
+    // SIGUSR1 (10), SIGALRM (14), SIGCHLD (17), SIGWINCH (28), SIGRTMAX (64).
+    for (const mask of ['0000000000000200', '0000000000002000', '0000000000010000', '0000000008000000', '8000000000000000', 'fffffffffffbbff8']) {
+      expect(pendingStopSignal(status({ shdPnd: mask, sigPnd: mask })), mask).toBe(false);
+    }
+  });
+
+  test('the mask is read exactly: a low bit next to a high one is not lost', () => {
+    // As a float, 0x8000000000000002 rounds to 0x8000000000000000 and SIGINT is gone.
+    expect(pendingStopSignal(status({ shdPnd: '8000000000000002' }))).toBe(true);
+    expect(pendingStopSignal(status({ sigPnd: '8000000000004000' }))).toBe(true);
+  });
+
+  test('garbage is false', () => {
+    for (const text of [
+      '', 'garbage', 'SigPnd:\tzz\nShdPnd:\t-2\n', 'SigPnd:\t0x2\n', 'ShdPnd:\t2 3\n', 'ShdPnd:\t\n', 'XShdPnd:\t0000000000000002\n',
+      'ShdPnd\t0000000000000002\n', `ShdPnd:\t${'f'.repeat(4096)}2\n`, 'SigBlk:\t0000000000000002\nSigCgt:\t0000000000000002\n',
+    ]) {
+      expect(pendingStopSignal(text), JSON.stringify(text.slice(0, 40))).toBe(false);
+    }
+    for (const value of [undefined, null, 2, {}, ['ShdPnd:\t0000000000000002'], Buffer.from('ShdPnd:\t0000000000000002\n')]) {
+      expect(pendingStopSignal(value), String(value)).toBe(false);
+    }
   });
 });
 

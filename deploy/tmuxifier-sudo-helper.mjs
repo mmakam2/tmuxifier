@@ -424,6 +424,42 @@ function printWaiting() {
   } catch { /* nobody is listening */ }
 }
 
+// Signals that, pending on the `sudo` that started this run, mean it was told
+// to stop: SIGHUP, SIGINT, SIGQUIT, SIGTERM. Measured on a real host (build
+// notes of 2026-12-13): sudo-rs and classic sudo both BLOCK SIGINT and SIGQUIT
+// while PAM runs, so Ctrl-C at the terminal leaves `sudo` alive, with the
+// interrupt pending, until this helper returns. It never reaches this process,
+// which has its own session and no terminal. So the parent watch also reads
+// the parent's pending masks and stops waiting when one of these is there.
+const STOP_SIGNALS = [1, 2, 3, 15];
+// The kernel prints each mask as 16 hex digits (64 signals); 32 allows for an
+// architecture with 128. Anything longer, or not hex, is not a mask.
+const PENDING_LINE = /^(?:SigPnd|ShdPnd):[ \t]*([0-9a-fA-F]{1,32})[ \t]*$/;
+
+// statusText: the text of /proc/<pid>/status. True when SigPnd (pending for
+// that thread) or ShdPnd (pending for the process) has a stop signal's bit
+// (bit n-1 for signal n) set. Read as a BigInt: as a float a 64-bit mask loses
+// its low bits. Anything that cannot be read as those masks is false, so it
+// changes nothing by itself.
+export function pendingStopSignal(statusText) {
+  if (typeof statusText !== 'string') return false;
+  for (const line of statusText.split('\n')) {
+    const m = PENDING_LINE.exec(line);
+    if (!m) continue;
+    const mask = BigInt(`0x${m[1]}`);
+    if (STOP_SIGNALS.some((n) => ((mask >> BigInt(n - 1)) & 1n) === 1n)) return true;
+  }
+  return false;
+}
+
+// Whether the process `pid` has a stop signal pending. A status file that
+// cannot be read is "no": the parent-gone check still decides.
+function stopPendingOn(pid) {
+  let text;
+  try { text = fs.readFileSync(`/proc/${pid}/status`, 'latin1'); } catch { return false; }
+  return pendingStopSignal(text);
+}
+
 // Set while an exchange is open, so a stray exception can still close it.
 let abortExchange = null;
 
@@ -494,8 +530,16 @@ function exchange({ socketPath, serviceUser, callerIds, requestLine, deadlineMs,
 
     deadlineTimer = setTimeout(() => end(new Error('deadline')), deadlineMs);
     // The `sudo` that started this run is its parent. When that process goes
-    // away the helper is reparented and its parent pid changes.
-    parentTimer = setInterval(() => { if (process.ppid !== parentPid) end(new Error('parent gone')); }, PARENT_CHECK_MS);
+    // away the helper is reparented and its parent pid changes. When it is
+    // still there but holds Ctrl-C (or another stop signal) pending, the person
+    // asked it to stop: the wait ends the same way, as a refusal. Only on this
+    // tick: an answer that has already arrived has cleared it, and in one turn
+    // of the event loop timers run before socket reads, so when both are ready
+    // at once the pending signal wins.
+    parentTimer = setInterval(() => {
+      if (process.ppid !== parentPid) end(new Error('parent gone'));
+      else if (stopPendingOn(parentPid)) end(new Error('parent told to stop'));
+    }, PARENT_CHECK_MS);
     connectTimer = setTimeout(() => end(new Error('connect timeout')), CONNECT_TIMEOUT_MS);
 
     try {
