@@ -1190,7 +1190,8 @@ test('a VM handed the address it already has keeps its fresh allocation out of t
   await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
   await f.manager._settled('J1');
   expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:99', 'release:55']);
-  expect(f.forgets.at(-1)).toEqual(['192.168.30.7', undefined]); // the old address is ipconfig0's, not the box host
+  // allocate-ip forgets the new address, verify the old one: ipconfig0's, not the box host's
+  expect(f.forgets).toEqual([['192.168.30.7', undefined], ['192.168.30.7', undefined]]);
 });
 
 test('a config task that fails ends the job at apply and releases the fresh allocation', async () => {
@@ -1253,6 +1254,54 @@ test('an apply failure on a VM this job shut down releases the allocation and st
   expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', error: 'config locked — the VM was started again at its old address', netboxIpId: null });
   expect(f.calls).toContain('start');
   expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  const released = f.calls.indexOf('release:120');
+  expect(released).toBeGreaterThan(-1);
+  expect(released).toBeLessThan(f.calls.indexOf('start')); // released first, then started
+});
+
+// After a failed write, a VM's config is read back: only both keys exactly as
+// inspect saw them prove the write did not land.
+const VM_CONFIG_WRITTEN = { ...VM_CONFIG, net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1' };
+const rereads = (second) => {
+  let n = 0;
+  return async () => { if (n++ === 0) return VM_CONFIG; return second(); };
+};
+
+test('an apply failure whose write may have landed keeps the fresh allocation and leaves the VM stopped', async () => {
+  for (const second of [() => VM_CONFIG_WRITTEN, () => { throw new Error('pveproxy restarting'); }]) {
+    const f = vmFixture('running', { client: { guestConfig: rereads(second), setQemuConfig: async () => { throw new Error('config locked'); } } });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    const job = f.manager.getJob('J1');
+    expect(job).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+      error: 'config locked — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it' });
+    expect(job.log).toContain('# the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('start');
+    expect(f.getStored().host).toBe('192.168.1.10');
+  }
+  const stopped = vmFixture('stopped', { client: { guestConfig: rereads(() => VM_CONFIG_WRITTEN), setQemuConfig: async () => { throw new Error('config locked'); } } });
+  await stopped.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await stopped.manager._settled('J1');
+  expect(stopped.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+    error: 'config locked — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept; check its network in Proxmox' });
+  expect(stopped.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+});
+
+test('a stopped VM found running or unreadable just before the write is not written and its allocation is released', async () => {
+  for (const [late, error] of [
+    [{ state: 'running' }, 'guest is now running, not stopped — nothing was changed'],
+    [{ state: 'unknown', error: 'pve unreachable' }, 'guest is now unknown, not stopped — nothing was changed (pve unreachable)'],
+  ]) {
+    let n = 0; // createJob and the job's first read find it stopped; the read before the write does not
+    const f = vmFixture('stopped', { inventory: { refreshBox: async () => ({ boxId: 'B1', node: 'pve', vmid: 131, kind: 'qemu', ...(n++ < 2 ? { state: 'stopped' } : late) }) } });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+    await f.manager._settled('J1');
+    expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', error, netboxIpId: null });
+    expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+    expect(f.getStored().host).toBe('192.168.1.10');
+  }
 });
 
 test('a relink failure leaves the VM stopped', async () => {
@@ -1346,6 +1395,24 @@ test('a VM readdress interrupted at apply or later is chaseable and its reconcil
   await f.manager._reconciled();
   expect(f.manager.getJob('V')).toMatchObject({ status: 'interrupted', netboxIpId: 121 });
   expect(f.manager.getJob('V').log).toContain('# interrupted at apply: NetBox ip 121 may be in use by the VM — check it by hand');
+});
+
+test('a VM readdress interrupted after its shutdown says the VM may be stopped, and at start names the kept old record; a container says neither', async () => {
+  const base = { action: 'readdress', boxId: 'B1', hostId: 'H1', node: 'pve', vmid: 131, status: 'running', log: '', createdAt: '2026-12-13T00:00:00.000Z', expectState: 'running', oldNetboxIpId: 99, oldIp: '192.168.1.10/24' };
+  const f = vmFixture('stopped', { load: () => [
+    { ...base, id: 'S', kind: 'qemu', phase: 'start', netboxIpId: 120 },
+    { ...base, id: 'R', kind: 'qemu', phase: 'relink', netboxIpId: 121 },
+    { ...base, id: 'L', kind: 'lxc', phase: 'apply', netboxIpId: 122 },
+  ] });
+  await f.manager._reconciled();
+  const stopped = '# the VM may be stopped: start it from the Guests tab once its network is checked';
+  const kept = '# kept NetBox ip 99 (192.168.1.10/24): the move was not confirmed';
+  expect(f.manager.getJob('S').log).toContain(stopped);
+  expect(f.manager.getJob('S').log).toContain(kept);
+  expect(f.manager.getJob('R').log).toContain(stopped);
+  expect(f.manager.getJob('R').log).not.toContain(kept);
+  expect(f.manager.getJob('L').log).toBe('# interrupted at apply: NetBox ip 122 may be in use by the container — check it by hand\n');
+  expect(f.calls.filter((c) => c === 'start' || (Array.isArray(c) && c[0] === 'shutdown'))).toEqual([]);
 });
 
 // ── Deprovision guard (cross-cluster follow, spec 2026-10-05) ──────────────

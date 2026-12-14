@@ -379,6 +379,19 @@ export function createProxmoxLifecycleManager({
     }
   }
 
+  // After a VM's config write failed: the client may have lost the answer to
+  // a write PVE made (a timeout, a dropped connection, a task poll that gave
+  // up). Only a config that reads back with net0 and ipconfig0 exactly as
+  // inspect saw them proves it did not land; a changed or unreadable config
+  // means the VM may boot into the new address, which must then stay held.
+  async function vmWriteMayHaveLanded(client, job, before) {
+    const ipconfig0 = (config) => (typeof config.ipconfig0 === 'string' ? config.ipconfig0 : null);
+    let config;
+    try { config = await client.guestConfig('qemu', job.node, job.vmid); } catch { return true; }
+    if (!config || typeof config !== 'object') return true;
+    return config.net0 !== before.net0 || ipconfig0(config) !== ipconfig0(before);
+  }
+
   // Start a VM and wait until PVE reports it running: a readdress's `start`
   // phase, and the restart after a failed `apply` (startAgain).
   async function startVm(client, job) {
@@ -449,8 +462,9 @@ export function createProxmoxLifecycleManager({
   // the guest, never zero. A VM that was running is never written while it
   // runs: it is shut down after allocate-ip, started after relink, and its old
   // record is released only once its guest agent has not contradicted the move.
-  // `stopped.vm` tells run()'s catch that this job shut the VM down.
-  async function runReaddress(job, stopped) {
+  // `facts` carries what run()'s catch needs to decide what a failure releases
+  // and whether the VM is started again (see run()); nothing in it is persisted.
+  async function runReaddress(job, facts) {
     const { box, client } = await resolveTarget(job);
     const current = await inventory.refreshBox(box);
     if (current.state === 'unknown') throw new Error(current.error || 'Proxmox state unavailable');
@@ -516,11 +530,29 @@ export function createProxmoxLifecycleManager({
     if (cycle) {
       job.phase = 'shutdown'; persist();
       await shutDownVm(client, job, box);
-      stopped.vm = true;
+      facts.stoppedVm = true;
+    } else if (vm) {
+      // A VM stopped at the job's first read may have been started since (from
+      // the PVE UI, say): written while it runs, its old address would then be
+      // released while the guest still holds it. Read once more right before
+      // the write; still at allocate-ip, so a refusal releases the allocation.
+      const latest = await inventory.refreshBox(box);
+      if (latest.state !== 'stopped') {
+        const cause = latest.state === 'unknown' ? ` (${latest.error || 'Proxmox state unavailable'})` : '';
+        throw new Error(`guest is now ${latest.state}, not stopped — nothing was changed${cause}`);
+      }
     }
 
     job.phase = 'apply'; persist();
-    const applied = await guest.write(client, job, res);
+    let applied;
+    try {
+      applied = await guest.write(client, job, res);
+    } catch (error) {
+      // run()'s catch decides what this failure releases; for a VM it needs
+      // to know whether PVE may hold the new config after all.
+      if (vm) facts.writeMayHaveLanded = await vmWriteMayHaveLanded(client, job, config);
+      throw error;
+    }
     // Advance the phase the instant PVE confirms the write, before the log
     // line: a throw between here and the box being relinked must never be
     // read by run()'s catch as "still at apply" and release an allocation
@@ -572,24 +604,38 @@ export function createProxmoxLifecycleManager({
   }
 
   async function run(job) {
-    const stopped = { vm: false }; // set by runReaddress once it has shut a VM down
+    // Set by runReaddress: it shut a VM down (stoppedVm); a VM's failed config
+    // write read back changed or unreadable (writeMayHaveLanded).
+    const facts = { stoppedVm: false, writeMayHaveLanded: false };
     try {
       if (job.action === 'deprovision') await runDeprovision(job);
-      else if (job.action === 'readdress') await runReaddress(job, stopped);
+      else if (job.action === 'readdress') await runReaddress(job, facts);
       else await runRoutine(job);
       job.phase = 'done'; job.status = 'done'; job.finishedAt = now(); persist();
     } catch (error) {
       let message = error instanceof Error ? error.message : 'lifecycle action failed';
       if (job.action === 'readdress') {
-        // A readdress that failed while the guest was still at its old address
-        // (allocate-ip: conflict/unusable; shutdown: the VM would not stop;
-        // apply: PVE refused, or its config task failed) must not leak the
-        // reservation. A relink or start failure keeps it — the guest is
-        // using it — and the boot reconcile applies the same phase rule.
-        if (ORPHAN_PHASES.has(job.phase) || job.phase === 'apply') await releaseFreshAllocation(job);
-        // Only then is a VM this job shut down started again: nothing was
-        // written, so it comes back at its old address.
-        if (job.phase === 'apply' && stopped.vm) message += await startAgain(job);
+        if (job.phase === 'apply' && facts.writeMayHaveLanded) {
+          // The VM may boot into the new address: releasing it could hand it
+          // to another guest, and starting the VM could bring it up there
+          // unregistered. Neither happens; the operator checks first.
+          const kept = `the config write may have landed: NetBox ip ${job.netboxIpId} (${job.ip}) was kept`
+            + (facts.stoppedVm ? ' and the VM is stopped; check its network in Proxmox before starting it' : '; check its network in Proxmox');
+          appendLog(job, `# ${kept}\n`); persist();
+          message += ` — ${kept}`;
+        } else {
+          // A readdress that failed while the guest was still at its old
+          // address (allocate-ip: conflict/unusable, or a stopped VM found
+          // started; shutdown: the VM would not stop; apply: PVE refused, or
+          // its config task failed, and a VM's config reads back unchanged)
+          // must not leak the reservation. A relink or start failure keeps it
+          // — the guest is using it — and the boot reconcile applies the same
+          // phase rule.
+          if (ORPHAN_PHASES.has(job.phase) || job.phase === 'apply') await releaseFreshAllocation(job);
+          // Only then is a VM this job shut down started again: nothing was
+          // written, so it comes back at its old address.
+          if (job.phase === 'apply' && facts.stoppedVm) message += await startAgain(job);
+        }
       }
       job.status = 'error'; job.error = message; job.finishedAt = now(); persist();
     }
@@ -675,6 +721,15 @@ export function createProxmoxLifecycleManager({
   for (const job of chaseable) {
     const guest = job.kind === 'qemu' ? 'VM' : 'container';
     appendLog(job, `# interrupted at ${job.phase}: NetBox ip ${job.netboxIpId} may be in use by the ${guest} — check it by hand\n`);
+    // A VM that was running (expectState) is shut down by the time its job
+    // reaches apply, and runs again only once start finishes. Interrupted at
+    // start, it never released its old record either: name it as a start
+    // failure does (only the record's own oldIp is known here; the box host
+    // has moved on).
+    if (job.kind === 'qemu' && job.expectState === 'running' && ['apply', 'relink', 'start'].includes(job.phase)) {
+      appendLog(job, '# the VM may be stopped: start it from the Guests tab once its network is checked\n');
+      if (job.phase === 'start') logKeptOldRecord(job, typeof job.oldIp === 'string' ? job.oldIp.split('/')[0] : null);
+    }
   }
   for (const job of orphaned) {
     if (job.phase === 'shutdown') appendLog(job, '# interrupted at shutdown: the VM may have been shut down — nothing was written\n');

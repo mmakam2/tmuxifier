@@ -63,15 +63,25 @@ a change to a module updates its entry here in the same commit.
   `createJob` and again in `runDeprovision`). **Readdress** (`createJob` takes a container or a
   VM): a container runs `inspect` → `allocate-ip` → `apply` → `relink` → `release` → `verify`;
   failures before `relink` release the new allocation, a `relink` failure releases nothing. A
-  stopped VM runs the same phases, with no power call and no `onContainerUp`. A VM running when
+  stopped VM runs the same phases, with no power call and no `onContainerUp`; its state is read
+  once more right before the write, and anything but `stopped` fails the job, still at
+  `allocate-ip` with the allocation released (`guest is now <state>, not stopped — nothing was
+  changed`, plus the inventory's error for `unknown`). A VM running when
   the job starts runs `inspect` → `allocate-ip` → `shutdown` → `apply` → `relink` → `start` →
   `release` → `verify` and is never written while it runs. `shutdown` is a clean `shutdownGuest`
   (no force-stop), its task, and a wait for `stopped` (`shutdownTimeoutMs`); any failure there
   reads `VM did not shut down, nothing was changed (<cause>)`, logs `# last seen state: <state>`,
-  releases the allocation and never starts the VM. An `apply` failure on a VM the job shut down
-  releases the allocation, then starts the VM again best-effort and ends the error with
-  ` — the VM was started again at its old address` or ` — the VM is stopped: start it from the
-  Guests tab`. A `relink` failure leaves it stopped (` — the VM is stopped`). `start` is
+  releases the allocation and never starts the VM. A VM's `apply` failure first reads the config
+  back (`run()`'s catch still decides, from facts `runReaddress` hands it, never a job field).
+  Only `net0` and `ipconfig0` both exactly as `inspect` read them (a missing `ipconfig0` on both
+  sides counts as equal) prove the write did not land: the allocation is released, and a VM the
+  job shut down is then started again best-effort, the error ending ` — the VM was started again
+  at its old address` or ` — the VM is stopped: start it from the Guests tab`. A changed or
+  unreadable config keeps the allocation (`netboxIpId` stays) and starts nothing: the error and
+  one log line say `the config write may have landed: NetBox ip <id> (<cidr>) was kept`, then
+  ` and the VM is stopped; check its network in Proxmox before starting it` for a VM the job shut
+  down, or `; check its network in Proxmox`. A container's `apply` failure releases as before. A
+  `relink` failure leaves the VM stopped (` — the VM is stopped`). `start` is
   `startGuest`, its task and a wait for `running` (a failure: `the new address is written and the
   box points at <new>, but the VM did not start: start it from the Guests tab (<cause>)`), then
   the guest-agent check: `qemuAgentInterfaces` every `pollMs` until `agentIpv4ForMac` names the
@@ -83,7 +93,10 @@ a change to a module updates its entry here in the same commit.
   fires at `verify`. The boot reconcile releases a job interrupted at `allocate-ip` or `shutdown`
   (the latter logs `# interrupted at shutdown: the VM may have been shut down — nothing was
   written`), only logs one interrupted at `apply` or later as possibly in use by the `container`
-  or `VM`, and never starts or stops a guest. A VM's `inspect` reads
+  or `VM`, and never starts or stops a guest. A VM job with `expectState: 'running'` interrupted
+  at `apply`, `relink` or `start` also logs `# the VM may be stopped: start it from the Guests tab
+  once its network is checked`, and at `start` the kept old record, worded as a `start` failure
+  words it (from the record's own `oldNetboxIpId`/`oldIp`). A VM's `inspect` reads
   `net0`'s bridge and tag and cloud-init's `ipconfig0` (`describeQemuNet`: `oldIp` from
   `ipconfig0`, `hostname` from `name`; the guest agent is never asked for the old address) and
   fails with nothing allocated when `net0` is missing, has no bridge (`VM net0 has no bridge`) or
