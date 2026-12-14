@@ -9,17 +9,25 @@
 // the same steps for B: it never shows B unclaimed, and a request another tab holds never opens
 // here. At most one prompt exists: there is one `state` and one `surface`.
 //
-// WHAT COUNTS AS AN ANSWER. Only a click on a button, or Enter/Space on the focused button, which
-// the browser turns into the same click. There is no key handler here, no form (so no submit),
-// no default button on Enter, and Escape and a click on the backdrop do nothing: the prompt ends
-// when the request does, or when one of its two buttons is used. While it is open a focusin guard
-// keeps focus inside it. The terminal behind would otherwise take focus back whenever the stage
-// repaints, and what the operator types would reach the sudo prompt the request came from.
+// WHAT COUNTS AS AN ANSWER. The prompt appears while the operator is typing into the terminal, and
+// a browser clicks whichever button has focus on an Enter keydown (auto-repeat included) and on a
+// Space press. So focus never goes to a button by the prompt's own doing: it goes to the panel on
+// open and on every return to ready, and the operator reaches a button with Tab or the pointer.
+// A click then counts (mayActivate, hostSudo.ts) only after ARM_MS from the prompt opening or
+// returning to ready, and a keyboard click only when a non-repeat Enter/Space keydown began on that
+// same button: the page gathers those facts, this flow decides. There is no form (so no submit),
+// no default button, and Escape and a click on the backdrop do nothing: the prompt ends when the
+// request does, or when one of its two buttons is used. While it is open a focusin guard sends
+// focus back to the panel, since the terminal behind would otherwise take it whenever the stage
+// repaints and what the operator types would reach the sudo prompt the request came from.
 //
 // ENDING. close() is for logout and is idempotent. An ended prompt drops a late result: every
 // prompt carries a token, and a passkey that finishes (or a post that returns) after the prompt
 // closed or another took its place is neither shown nor sent. The answer is posted under the id
-// of the request the ceremony was made for, captured when Approve was pressed.
+// of the request the ceremony was made for, captured when Approve was pressed. The ceremony itself
+// is aborted (an AbortController per ceremony) wherever the prompt ends, so the system sheet does
+// not outlive its request and hold the authenticator against the next one, and its timeout is the
+// time the request has left, counted from when this tab read it.
 //
 // TWO HALVES. createHostSudoPrompt holds the flow and touches no page: what it draws goes through
 // `deps.mountView`, so the flow is tested with a surface that draws nothing. mountPromptSurface is
@@ -30,8 +38,8 @@ import { statusOf } from './http';
 import { registerModal } from './modalRegistry';
 import { hasWebAuthn, serializeAssertion } from './passkeys';
 import {
-  CAVEAT, HEADING, RECHECK_MS, canClaim, hostSudoApi, nextPromptState, promptView, sudoRequestOptions,
-  type HostSudoApi, type PromptEvent, type PromptState, type PromptView, type SudoPending,
+  CAVEAT, HEADING, RECHECK_MS, canClaim, hostSudoApi, mayActivate, nextPromptState, promptView, sudoRequestOptions,
+  type ActivationFacts, type HostSudoApi, type PromptEvent, type PromptState, type PromptView, type SudoPending,
 } from './hostSudo';
 
 /** What a drawn prompt gives back: repaint it for a new view, or take it away. */
@@ -42,8 +50,8 @@ export interface PromptSurface {
 
 /** What the drawn prompt calls: its two buttons, and `dismiss` for the logout teardown. */
 export interface PromptActions {
-  approve(): void;
-  deny(): void;
+  approve(facts: ActivationFacts): void;
+  deny(facts: ActivationFacts): void;
   dismiss(): void;
 }
 
@@ -51,9 +59,14 @@ export interface HostSudoPromptDeps {
   api: HostSudoApi;
   /** True while the page is visible and focused: the only time a request may be claimed. */
   canClaim(): boolean;
-  /** navigator.credentials.get for a public key; a rejection and null both mean "no passkey was used". */
-  assert(options: PublicKeyCredentialRequestOptions): Promise<Credential | null>;
+  /**
+   * navigator.credentials.get for a public key; a rejection and null both mean "no passkey was
+   * used". Aborting the signal withdraws the system sheet.
+   */
+  assert(options: PublicKeyCredentialRequestOptions, signal: AbortSignal): Promise<Credential | null>;
   hasWebAuthn(): boolean;
+  /** Milliseconds, any monotonic-enough clock: arming and the ceremony's time left are read from it. */
+  now(): number;
   /** Runs fn every `ms` until the returned function is called. */
   every(fn: () => void, ms: number): () => void;
   /** Draws the prompt for a claimed request. */
@@ -65,8 +78,9 @@ export function browserHostSudoDeps(): HostSudoPromptDeps {
   return {
     api: hostSudoApi,
     canClaim: () => canClaim(document),
-    assert: (publicKey) => navigator.credentials.get({ publicKey }),
+    assert: (publicKey, signal) => navigator.credentials.get({ publicKey, signal }),
     hasWebAuthn,
+    now: () => Date.now(),
     every: (fn, ms) => { const h = setInterval(fn, ms); return () => clearInterval(h); },
     mountView: mountPromptSurface,
   };
@@ -80,36 +94,46 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
   let epoch = 0;            // bumped by close(): a read that began before it is dropped
   let off = false;          // the feature answered 404: stop asking until close()
   let settledId: string | null = null; // the request this tab just answered or denied: not offered again
+  let armedAt = 0;          // when the prompt last became ready: nothing activates for ARM_MS after
+  let deadlineAt = 0;       // when the open request runs out, by this tab's clock from when it read it
+  let ceremony: AbortController | null = null; // the passkey request in flight, if any
   let running: Promise<void> | null = null;
   let again = false;
 
   const actions: PromptActions = {
-    approve: () => { void approve(); },
-    deny: () => { void deny(); },
+    approve: (facts) => { void approve(facts); },
+    deny: (facts) => { void deny(facts); },
     dismiss: () => teardown(),
   };
+
+  const may = (facts: ActivationFacts): boolean => mayActivate({ now: deps.now(), armedAt, ...facts });
 
   function teardown(): void {
     token += 1;
     state = { kind: 'closed' };
     stopTimer?.();
     stopTimer = null;
+    ceremony?.abort(); // the system sheet goes with the prompt it was opened for
+    ceremony = null;
     const s = surface;
     surface = null;
     s?.dispose();
   }
 
   function apply(e: PromptEvent): void {
+    const was = state.kind;
     state = nextPromptState(state, e);
     if (state.kind === 'closed') { teardown(); return; }
+    if (state.kind === 'ready' && was !== 'ready') armedAt = deps.now();
     const v = promptView(state, deps.hasWebAuthn());
     if (!v) return;
     if (surface) surface.paint(v); else surface = deps.mountView(v, actions);
   }
 
-  /** The prompt for a request this tab has claimed. */
-  function open(p: SudoPending): void {
+  /** The prompt for a request this tab has claimed; `readAt` is when this tab read it. */
+  function open(p: SudoPending, readAt: number): void {
     token += 1;
+    deadlineAt = readAt + p.expiresInMs;
     try {
       apply({ type: 'pending', pending: p });
       stopTimer = deps.every(() => { void check(); }, RECHECK_MS);
@@ -118,15 +142,20 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
     }
   }
 
-  async function approve(): Promise<void> {
-    if (state.kind !== 'ready' || !deps.hasWebAuthn()) return;
+  async function approve(facts: ActivationFacts): Promise<void> {
+    if (state.kind !== 'ready' || !deps.hasWebAuthn() || !may(facts)) return;
     const p = state.pending;
     const mine = token;
     apply({ type: 'approve' });
+    const ac = new AbortController();
+    ceremony = ac;
     // No await before this call: some browsers want the passkey request inside the click's own turn.
     let cred: Credential | null = null;
-    try { cred = await deps.assert(sudoRequestOptions(p)); } catch { cred = null; }
-    if (mine !== token) return; // the prompt ended while the passkey sheet was up: drop what it gave
+    try {
+      cred = await deps.assert(sudoRequestOptions({ ...p, expiresInMs: deadlineAt - deps.now() }), ac.signal);
+    } catch { cred = null; }
+    if (ceremony === ac) ceremony = null;
+    if (mine !== token || ac.signal.aborted) return; // the prompt ended while the passkey sheet was up: drop what it gave
     if (cred === null) { apply({ type: 'cancelled' }); return; }
     let event: PromptEvent;
     try {
@@ -142,8 +171,8 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
     apply(event);
   }
 
-  async function deny(): Promise<void> {
-    if (state.kind !== 'ready') return;
+  async function deny(facts: ActivationFacts): Promise<void> {
+    if (state.kind !== 'ready' || !may(facts)) return;
     const p = state.pending;
     const mine = epoch;
     settledId = p.id;
@@ -170,6 +199,7 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
       return; // a 401 went through http.ts's seam; anything else is the next check's to repair
     }
     if (mine !== epoch) return;
+    const readAt = deps.now();
     if (p === null) { if (state.kind !== 'closed') apply({ type: 'pending', pending: null }); return; }
     if (state.kind !== 'closed' && state.pending.id === p.id) return; // this tab already holds it
     if (p.id === settledId) return; // this tab just answered it; the server has not yet let it go
@@ -178,7 +208,7 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
     let claimed: boolean;
     try { claimed = await deps.api.claim(p.id); } catch { return; }
     if (mine !== epoch || !claimed) return;
-    open(p);
+    open(p, readAt);
   }
 
   function check(): Promise<void> {
@@ -204,15 +234,38 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
   return { check, close };
 }
 
-/** The real prompt: a body-mounted modal. Nothing but its two buttons ends it. */
+/**
+ * The real prompt: a body-mounted modal. Nothing but its two buttons ends it, and focus never goes
+ * to a button by this code's own doing: it sits on the panel (open, every return to ready, and
+ * whenever the page behind tries to take it), and the operator reaches a button with Tab or the
+ * pointer. The surface only gathers the facts of an activation for the flow to judge.
+ */
 export function mountPromptSurface(first: PromptView, on: PromptActions): PromptSurface {
   const title = el('h2', { id: 'hsp-title' }, [HEADING]);
   const command = el('div', { class: 'hsp-command', id: 'hsp-command' });
   const asked = el('p', { class: 'hsp-asked', id: 'hsp-asked' });
   const caveat = el('p', { class: 'hsp-caveat', id: 'hsp-caveat' }, [CAVEAT]);
   const note = el('p', { class: 'hsp-note', role: 'status', 'aria-live': 'polite' });
-  const denyBtn = el('button', { type: 'button', class: 'hsp-deny', onclick: () => on.deny() }, ['Deny']);
-  const approveBtn = el('button', { type: 'button', class: 'hsp-approve', onclick: () => on.approve() }, ['Approve with passkey']);
+
+  // The button an Enter or Space keydown that was not a repeat began on. The click a keyboard press
+  // produces follows that keydown (Enter at once, Space on release); a repeat, any other key or
+  // leaving the button withdraws it, so only a press that began here can act.
+  let keyBeganOn: HTMLElement | null = null;
+  const button = (cls: string, label: string, act: (facts: ActivationFacts) => void): HTMLButtonElement => {
+    const btn: HTMLButtonElement = el('button', { type: 'button', class: cls }, [label]);
+    btn.addEventListener('keydown', (e) => {
+      keyBeganOn = (e.key === 'Enter' || e.key === ' ') && !e.repeat ? btn : null;
+    });
+    btn.addEventListener('blur', () => { if (keyBeganOn === btn) keyBeganOn = null; });
+    btn.addEventListener('click', (e) => {
+      const facts: ActivationFacts = { viaKeyboard: e.detail === 0, keydownOnThisButton: keyBeganOn === btn };
+      keyBeganOn = null;
+      act(facts);
+    });
+    return btn;
+  };
+  const denyBtn = button('hsp-deny', 'Deny', (f) => on.deny(f));
+  const approveBtn = button('hsp-approve', 'Approve with passkey', (f) => on.approve(f));
   const modal = el('div', {
     class: 'modal hsp-modal', 'aria-labelledby': 'hsp-title', 'aria-describedby': 'hsp-command hsp-asked hsp-caveat',
   }, [title, command, asked, caveat, note, el('div', { class: 'modal-actions' }, [denyBtn, approveBtn])]);
@@ -224,8 +277,6 @@ export function mountPromptSurface(first: PromptView, on: PromptActions): Prompt
     denyBtn.disabled = !v.canDeny;
     approveBtn.disabled = !v.canApprove;
   };
-  // Where focus belongs: Approve, or Deny when Approve is off, or the dialog itself when both are.
-  const home = (): HTMLElement => (!approveBtn.disabled ? approveBtn : !denyBtn.disabled ? denyBtn : modal);
   set(first);
 
   // Escape and the backdrop do nothing. registerModal: logout tears this down with the other
@@ -235,23 +286,22 @@ export function mountPromptSurface(first: PromptView, on: PromptActions): Prompt
   });
   const unregister = registerModal(on.dismiss);
   modal.setAttribute('role', 'alertdialog'); // openModal says `dialog`; this one asks a question that must be answered
-  home().focus();
+  // openModal focused its first button; take it back to the panel in the same turn, before any key
+  // typed into the terminal can reach it.
+  modal.focus();
 
   const onFocusIn = (e: FocusEvent): void => {
-    if (e.target instanceof Node && !backdrop.contains(e.target)) home().focus();
+    if (e.target instanceof Node && !backdrop.contains(e.target)) modal.focus();
   };
   document.addEventListener('focusin', onFocusIn);
 
   return {
     paint(v) {
-      // A button about to go disabled gives its focus to the dialog first, so a key press never
-      // lands on the page behind; and focus returns to its home when the buttons come back.
-      const had = document.activeElement;
-      if (had === approveBtn && !v.canApprove) modal.focus();
-      if (had === denyBtn && !v.canDeny) modal.focus();
+      // Every repaint is a change of state (waiting for the passkey, or back to ready): focus is
+      // on the panel after it, never on a button that has just come back.
       set(v);
-      const now = document.activeElement;
-      if (!(now instanceof Node) || !modal.contains(now) || now === modal) home().focus();
+      keyBeganOn = null;
+      modal.focus();
     },
     dispose() {
       document.removeEventListener('focusin', onFocusIn);

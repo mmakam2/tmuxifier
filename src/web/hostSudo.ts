@@ -37,6 +37,33 @@ export function canClaim(doc: { visibilityState: string; hasFocus(): boolean }):
 
 /** How often an open prompt asks the server whether its request is still pending. */
 export const RECHECK_MS = 2000;
+
+/**
+ * After the prompt opens, and after it returns to ready from a cancelled or failed try, nothing
+ * activates for this long. The operator is usually typing into the terminal when it appears, and
+ * the browser turns a stray Enter (or a Space) into a click on whichever button has focus.
+ */
+export const ARM_MS = 700;
+
+/** What the page knows about one activation of a button. */
+export interface ActivationFacts {
+  /** The click came from the keyboard (`event.detail === 0`), not a pointer. */
+  viaKeyboard: boolean;
+  /** An Enter or Space keydown that was not a repeat began on this same button while it had focus. */
+  keydownOnThisButton: boolean;
+}
+
+/**
+ * Whether a click on Approve or Deny counts. Never inside the arming window (a pointer click
+ * included: a click aimed at the terminal can land on a button that just appeared under the
+ * pointer). After it, a pointer click counts; a click from the keyboard counts only when its own
+ * non-repeat key press began on that button, so a key typed ahead into the terminal, an
+ * auto-repeat, or a key pressed on the other button never does.
+ */
+export function mayActivate(f: ActivationFacts & { now: number; armedAt: number }): boolean {
+  if (!(f.now - f.armedAt >= ARM_MS)) return false;
+  return f.viaKeyboard ? f.keydownOnThisButton : true;
+}
 const LONGEST_MS = 60000; // the helper's own deadline
 const SHORTEST_MS = 1000;
 

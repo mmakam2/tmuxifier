@@ -1,7 +1,7 @@
 import { test, expect, afterEach } from 'vitest';
 import {
   canClaim, sudoRequestOptions, nextPromptState, promptView, askedFrom, commandText, asPending, hostSudoApi,
-  CANCELLED_NOTE, FAILED_NOTE, NO_WEBAUTHN_NOTE, WAITING_NOTE, CAVEAT, RECHECK_MS,
+  CANCELLED_NOTE, FAILED_NOTE, NO_WEBAUTHN_NOTE, WAITING_NOTE, CAVEAT, RECHECK_MS, ARM_MS, mayActivate,
 } from '../src/web/hostSudo.ts';
 import { createHostSudoPrompt } from '../src/web/hostSudoPrompt.ts';
 import { onUnauthorized } from '../src/web/http.ts';
@@ -155,6 +155,28 @@ test('a browser without WebAuthn can still deny', () => {
   expect(NO_WEBAUTHN_NOTE).toBe('This browser cannot use passkeys here. Deny to get the password prompt.');
 });
 
+test('mayActivate: nothing activates inside the arming window, a pointer click included', () => {
+  expect(ARM_MS).toBe(700);
+  for (const viaKeyboard of [false, true]) {
+    for (const keydownOnThisButton of [false, true]) {
+      expect(mayActivate({ now: 1000, armedAt: 1000, viaKeyboard, keydownOnThisButton })).toBe(false);
+      expect(mayActivate({ now: 1000 + ARM_MS - 1, armedAt: 1000, viaKeyboard, keydownOnThisButton })).toBe(false);
+      // A clock that went backwards is no reason to activate.
+      expect(mayActivate({ now: 500, armedAt: 1000, viaKeyboard, keydownOnThisButton })).toBe(false);
+    }
+  }
+});
+
+test('mayActivate: after the window a pointer click activates, a keyboard click only after its own key press', () => {
+  const at = { now: 1000 + ARM_MS, armedAt: 1000 };
+  expect(mayActivate({ ...at, viaKeyboard: false, keydownOnThisButton: false })).toBe(true);
+  expect(mayActivate({ ...at, viaKeyboard: true, keydownOnThisButton: true })).toBe(true);
+  // A click from the keyboard with no non-repeat Enter/Space keydown that began on this button:
+  // typed ahead into the terminal, a repeat, or a key pressed on the other button.
+  expect(mayActivate({ ...at, viaKeyboard: true, keydownOnThisButton: false })).toBe(false);
+  expect(mayActivate({ now: 99999, armedAt: 1000, viaKeyboard: true, keydownOnThisButton: false })).toBe(false);
+});
+
 test('the caveat says the text is the asker\'s own words', () => {
   expect(CAVEAT).toBe('Shown as the request states it. Approving gives root to whatever asked.');
   expect(RECHECK_MS).toBe(2000);
@@ -276,6 +298,8 @@ const deferred = () => {
 };
 const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
 const bytes = (...b) => new Uint8Array(b).buffer;
+// A pointer click, the facts the page gathers for it.
+const CLICK = { viaKeyboard: false, keydownOnThisButton: false };
 const credential = (id = 'cred-1') => ({
   id, type: 'public-key',
   response: { clientDataJSON: bytes(1), authenticatorData: bytes(2), signature: bytes(3), userHandle: null },
@@ -287,10 +311,10 @@ const credential = (id = 'cred-1') => ({
  */
 function harness(over = {}) {
   const h = {
-    pending, canClaim: true, claimOk: true, webauthn: true, readHeld: null,
+    pending, canClaim: true, claimOk: true, webauthn: true, readHeld: null, now: 10000,
     pendingError: null, claimError: null, answerError: null, denyError: null, answerOk: true, denyOk: true,
     assertImpl: async () => credential(),
-    log: { pendings: 0, claims: [], answers: [], denies: [], asserts: [], overlap: 0 },
+    log: { pendings: 0, claims: [], answers: [], denies: [], asserts: [], signals: [], overlap: 0 },
     mounts: [], timers: [],
     ...over,
   };
@@ -312,7 +336,8 @@ function harness(over = {}) {
       async deny(id) { h.log.denies.push(id); if (h.denyError) throw h.denyError; return h.denyOk; },
     },
     canClaim: () => h.canClaim,
-    assert: (options) => { h.log.asserts.push(options); return h.assertImpl(options); },
+    assert: (options, signal) => { h.log.asserts.push(options); h.log.signals.push(signal); return h.assertImpl(options, signal); },
+    now: () => h.now,
     hasWebAuthn: () => h.webauthn,
     every: (fn, ms) => { const t = { fn, ms, stopped: false }; h.timers.push(t); return () => { t.stopped = true; }; },
     mountView: (first, actions) => {
@@ -326,8 +351,13 @@ function harness(over = {}) {
   h.shown = (s = h.mounts.at(-1)) => s.paints.at(-1) ?? s.first;
   /** The re-check timer of the latest prompt fires once. */
   h.recheck = async () => { h.timers.at(-1).fn(); await tick(); };
-  /** The prompt is open for `pending`, as after a successful claim. */
-  h.open = async () => { await h.prompt.check(); expect(h.mounts).toHaveLength(1); return h.mounts[0]; };
+  /** The prompt is open for `pending`, as after a successful claim, and by default already armed (ARM_MS later). */
+  h.open = async ({ armed = true } = {}) => {
+    await h.prompt.check();
+    expect(h.mounts).toHaveLength(1);
+    if (armed) h.now += ARM_MS;
+    return h.mounts[0];
+  };
   return h;
 }
 
@@ -471,7 +501,7 @@ test('another request whose claim is refused leaves nothing on screen', async ()
 test('the same request seen again changes nothing on screen, and keeps its note', async () => {
   const h = harness({ assertImpl: async () => null });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   s.paints.length = 0;
   await h.recheck();
@@ -522,11 +552,14 @@ test('logout (close) takes the prompt down and stops its timer, and the dismiss 
 test('Approve asks for the request\'s own passkeys and posts the answer under its id', async () => {
   const h = harness();
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
+  // The passkey request is made inside the click's own turn (Safari requires the user gesture), so
+  // it is already made here, before anything has been awaited.
+  expect(h.log.asserts).toHaveLength(1);
   expect(h.shown()).toMatchObject({ note: WAITING_NOTE, canApprove: false, canDeny: false });
   await tick();
   expect(h.log.asserts).toHaveLength(1);
-  expect(h.log.asserts[0]).toMatchObject({ rpId: 'tmuxifier.example.com', userVerification: 'required', timeout: 48000 });
+  expect(h.log.asserts[0]).toMatchObject({ rpId: 'tmuxifier.example.com', userVerification: 'required', timeout: 48000 - ARM_MS });
   expect(h.log.asserts[0].allowCredentials).toHaveLength(2);
   expect(h.log.answers).toEqual([['req-1', {
     id: 'cred-1', type: 'public-key',
@@ -540,9 +573,9 @@ test('Approve twice, or Deny while waiting for the passkey, does nothing more', 
   const held = deferred();
   const h = harness({ assertImpl: () => held.promise });
   const s = await h.open();
-  s.actions.approve();
-  s.actions.approve();
-  s.actions.deny();
+  s.actions.approve(CLICK);
+  s.actions.approve(CLICK);
+  s.actions.deny(CLICK);
   await tick();
   expect(h.log.asserts).toHaveLength(1);
   expect(h.log.denies).toEqual([]);
@@ -556,14 +589,15 @@ test('no passkey used (a rejection or nothing) returns the prompt to ready with 
   for (const assertImpl of [async () => null, async () => { throw new DOMException('cancelled', 'NotAllowedError'); }]) {
     const h = harness({ assertImpl });
     const s = await h.open();
-    s.actions.approve();
+    s.actions.approve(CLICK);
     await tick();
     expect(h.shown()).toEqual(expect.objectContaining({ note: CANCELLED_NOTE, canApprove: true, canDeny: true }));
     expect(h.log.answers).toEqual([]);
     expect(s.disposed).toBe(false);
     // And it can be tried again.
     h.assertImpl = async () => credential('cred-2');
-    s.actions.approve();
+    h.now += ARM_MS;
+    s.actions.approve(CLICK);
     await tick();
     expect(h.log.answers.map(([id, a]) => [id, a.id])).toEqual([['req-1', 'cred-2']]);
   }
@@ -572,7 +606,7 @@ test('no passkey used (a rejection or nothing) returns the prompt to ready with 
 test('a request the server refuses the fields of (400) returns to ready like a cancelled passkey', async () => {
   const h = harness({ answerError: httpErr(400) });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   expect(h.shown()).toMatchObject({ note: CANCELLED_NOTE, canApprove: true });
   expect(s.disposed).toBe(false);
@@ -582,7 +616,7 @@ test('a send that fails (5xx, network) returns to ready with its own note', asyn
   for (const answerError of [httpErr(503), new TypeError('Failed to fetch')]) {
     const h = harness({ answerError });
     const s = await h.open();
-    s.actions.approve();
+    s.actions.approve(CLICK);
     await tick();
     expect(h.shown()).toMatchObject({ note: FAILED_NOTE, canApprove: true, canDeny: true });
     expect(s.disposed).toBe(false);
@@ -592,7 +626,7 @@ test('a send that fails (5xx, network) returns to ready with its own note', asyn
 test('a 409 on the answer closes the prompt without an error', async () => {
   const h = harness({ answerOk: false });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   expect(s.disposed).toBe(true);
 });
@@ -600,7 +634,7 @@ test('a 409 on the answer closes the prompt without an error', async () => {
 test('a credential the browser cannot serialize is a failed send, not a crash', async () => {
   const h = harness({ assertImpl: async () => ({ id: 'x', type: 'public-key', response: null }) });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   expect(h.shown()).toMatchObject({ note: FAILED_NOTE });
   expect(h.log.answers).toEqual([]);
@@ -610,11 +644,11 @@ test('without WebAuthn the prompt opens so it can be denied, and Approve asks fo
   const h = harness({ webauthn: false });
   const s = await h.open();
   expect(s.first).toMatchObject({ note: NO_WEBAUTHN_NOTE, canApprove: false, canDeny: true });
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   expect(h.log.asserts).toEqual([]);
   expect(s.disposed).toBe(false);
-  s.actions.deny();
+  s.actions.deny(CLICK);
   await tick();
   expect(h.log.denies).toEqual(['req-1']);
 });
@@ -625,7 +659,7 @@ test('a passkey that finishes after the request ended is dropped, not posted', a
   const held = deferred();
   const h = harness({ assertImpl: () => held.promise });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   h.pending = null;
   await h.recheck();
@@ -639,7 +673,7 @@ test('a passkey that finishes after close() is dropped, and so is one for a repl
   const held = deferred();
   const h = harness({ assertImpl: () => held.promise });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   h.prompt.close();
   held.resolve(credential());
@@ -649,7 +683,7 @@ test('a passkey that finishes after close() is dropped, and so is one for a repl
   const held2 = deferred();
   const h2 = harness({ assertImpl: () => held2.promise });
   const s2 = await h2.open();
-  s2.actions.approve();
+  s2.actions.approve(CLICK);
   await tick();
   h2.pending = other;
   await h2.recheck(); // req-2 replaces req-1, claimed
@@ -664,7 +698,7 @@ test('an answer that returns after the prompt ended repaints nothing', async () 
   const held = deferred();
   const h = harness({ answerOk: held.promise });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   expect(h.log.answers).toHaveLength(1);
   h.pending = null;
@@ -681,7 +715,7 @@ test('an answer that returns after another request took the prompt leaves that p
   const held = deferred();
   const h = harness({ answerOk: held.promise });
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   h.pending = other;
   await h.recheck(); // req-2 replaces req-1, claimed
@@ -692,12 +726,179 @@ test('an answer that returns after another request took the prompt leaves that p
   expect(h.shown()).toMatchObject({ command: 'sudo id', canApprove: true });
 });
 
+// ---- arming: a key meant for the terminal must not answer the prompt ----
+
+test('an activation 100 ms after the prompt opens posts nothing and starts no ceremony', async () => {
+  const h = harness();
+  const s = await h.open({ armed: false });
+  h.now += 100;
+  s.actions.approve(CLICK);
+  s.actions.deny(CLICK);
+  expect(h.log.asserts).toEqual([]);
+  await tick();
+  expect(h.log.denies).toEqual([]);
+  expect(s.disposed).toBe(false);
+  expect(h.shown()).toMatchObject({ note: '', canApprove: true, canDeny: true });
+  h.now += ARM_MS - 100; // armed
+  s.actions.approve(CLICK);
+  expect(h.log.asserts).toHaveLength(1);
+});
+
+test('the same holds after the prompt returns to ready from a cancelled or a failed try', async () => {
+  for (const over of [{ assertImpl: async () => null }, { answerError: httpErr(503) }]) {
+    const h = harness(over);
+    const s = await h.open();
+    s.actions.approve(CLICK);
+    await tick();
+    expect(h.shown()).toMatchObject({ canApprove: true, canDeny: true });
+    expect(h.shown().note).not.toBe('');
+    expect(h.log.asserts).toHaveLength(1);
+    h.now += 100;
+    s.actions.approve(CLICK);
+    s.actions.deny(CLICK);
+    await tick();
+    expect(h.log.asserts).toHaveLength(1);
+    expect(h.log.denies).toEqual([]);
+    expect(s.disposed).toBe(false);
+    h.now += ARM_MS - 100;
+    s.actions.approve(CLICK);
+    expect(h.log.asserts).toHaveLength(2);
+  }
+});
+
+test('a keyboard click needs its own key press on that button, for Approve and for Deny', async () => {
+  const noKey = { viaKeyboard: true, keydownOnThisButton: false };
+  const ownKey = { viaKeyboard: true, keydownOnThisButton: true };
+  const h = harness();
+  const s = await h.open();
+  s.actions.approve(noKey); // a key typed into the terminal, a repeat, or a key pressed on Deny
+  s.actions.deny(noKey);
+  expect(h.log.asserts).toEqual([]);
+  await tick();
+  expect(h.log.denies).toEqual([]);
+  expect(s.disposed).toBe(false);
+  s.actions.approve(ownKey);
+  expect(h.log.asserts).toHaveLength(1);
+
+  const h2 = harness();
+  const s2 = await h2.open();
+  s2.actions.deny(ownKey);
+  await tick();
+  expect(h2.log.denies).toEqual(['req-1']);
+});
+
+test('a prompt that replaces another is armed from its own opening', async () => {
+  const h = harness();
+  const first = await h.open();
+  h.pending = other;
+  await h.recheck(); // req-2 replaces req-1; its prompt opens at the current time
+  const second = h.mounts[1];
+  expect(first.disposed).toBe(true);
+  h.now += 100;
+  second.actions.approve(CLICK);
+  expect(h.log.asserts).toEqual([]);
+  h.now += ARM_MS;
+  second.actions.approve(CLICK);
+  expect(h.log.asserts).toHaveLength(1);
+});
+
+// ---- the ceremony: aborted with its prompt, timed by what is left ----
+
+test('a ceremony is aborted when its prompt ends: the request gone, another request, logout', async () => {
+  const ends = {
+    'the request ended': async (h) => { h.pending = null; await h.recheck(); },
+    'another request': async (h) => { h.pending = other; await h.recheck(); },
+    'close()': async (h) => { h.prompt.close(); },
+    'the page tears it down': async (h) => { h.mounts[0].actions.dismiss(); },
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const held = deferred();
+    const h = harness({ assertImpl: () => held.promise });
+    const s = await h.open();
+    s.actions.approve(CLICK);
+    const signal = h.log.signals[0];
+    expect(signal, name).toBeInstanceOf(AbortSignal);
+    expect(signal.aborted, name).toBe(false);
+    await end(h);
+    expect(signal.aborted, name).toBe(true);
+  }
+});
+
+test('an aborted ceremony is dropped silently: no cancelled note, nothing posted', async () => {
+  const aborts = (options, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  });
+  const h = harness({ assertImpl: aborts });
+  const s = await h.open();
+  s.actions.approve(CLICK);
+  const paints = s.paints.length;
+  h.prompt.close();
+  await tick();
+  expect(s.paints.length).toBe(paints);
+  expect(s.disposed).toBe(true);
+  expect(h.log.answers).toEqual([]);
+});
+
+test('a ceremony that finished is not aborted later, and the next prompt has a signal of its own', async () => {
+  const h = harness({ assertImpl: async () => null });
+  const s = await h.open();
+  s.actions.approve(CLICK);
+  await tick();
+  h.prompt.close();
+  expect(h.log.signals[0].aborted).toBe(false);
+
+  const held = deferred();
+  const h2 = harness({ assertImpl: () => held.promise });
+  const s2 = await h2.open();
+  s2.actions.approve(CLICK);
+  h2.pending = other;
+  await h2.recheck(); // req-2 replaces req-1
+  h2.now += ARM_MS;
+  h2.assertImpl = async () => null;
+  h2.mounts[1].actions.approve(CLICK);
+  expect(h2.log.signals[0].aborted).toBe(true);
+  expect(h2.log.signals[1].aborted).toBe(false);
+  void s;
+});
+
+test('the passkey request gets the time the request has left, not the time it had when it was read', async () => {
+  const h = harness({ assertImpl: async () => null });
+  const s = await h.open(); // read at 10000 with 48 000 ms left; now 10700
+  h.now += 20000; // 20 700 ms since the read
+  s.actions.approve(CLICK);
+  expect(h.log.asserts[0].timeout).toBe(48000 - 20700);
+  await tick();
+  h.now += 10000 + ARM_MS; // armed again, 31 400 ms since the read
+  s.actions.approve(CLICK);
+  expect(h.log.asserts[1].timeout).toBe(48000 - 31400);
+  await tick();
+  h.now += 60000; // long past it: never below 1 s
+  s.actions.approve(CLICK);
+  expect(h.log.asserts[2].timeout).toBe(1000);
+});
+
+// ---- the wiring that cannot be reached from here ----
+
+test('a Host Shell nudge asks for the prompt at once, ahead of the live queue (read from main.ts)', async () => {
+  // main.ts builds the whole app at import, so the wiring is pinned in the source: the helper
+  // waits only 3 s for a claim, and the queue can hold a nudge back for longer than that.
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/web/main.ts', import.meta.url), 'utf8');
+  const block = /onBox:\s*\(id\)\s*=>\s*\{([^}]*)\}/.exec(src);
+  expect(block, 'startLive wires onBox with a block').not.toBeNull();
+  const body = block[1];
+  const check = body.indexOf('hostSudoPrompt?.check()');
+  expect(body).toMatch(/id === '__local__'/);
+  expect(check).toBeGreaterThan(-1);
+  expect(body.indexOf('queue.push(id)')).toBeGreaterThan(check);
+});
+
 // ---- Deny ----
 
 test('Deny posts the denial under the request\'s id and closes', async () => {
   const h = harness();
   const s = await h.open();
-  s.actions.deny();
+  s.actions.deny(CLICK);
   expect(s.disposed).toBe(true);
   await tick();
   expect(h.log.denies).toEqual(['req-1']);
@@ -708,7 +909,7 @@ test('Deny posts the denial under the request\'s id and closes', async () => {
 test('a request this tab just denied is not offered again while the server still lists it', async () => {
   const h = harness();
   const s = await h.open();
-  s.actions.deny();
+  s.actions.deny(CLICK);
   await tick();
   await h.prompt.check();
   await h.prompt.check();
@@ -719,7 +920,7 @@ test('a request this tab just denied is not offered again while the server still
 test('a denial the server did not hear offers the request again', async () => {
   const h = harness({ denyError: new TypeError('Failed to fetch') });
   const s = await h.open();
-  s.actions.deny();
+  s.actions.deny(CLICK);
   await tick();
   await tick();
   expect(s.disposed).toBe(true);
@@ -730,7 +931,7 @@ test('a denial the server did not hear offers the request again', async () => {
 test('an answered request is not offered again either', async () => {
   const h = harness();
   const s = await h.open();
-  s.actions.approve();
+  s.actions.approve(CLICK);
   await tick();
   expect(s.disposed).toBe(true);
   await h.prompt.check();
@@ -740,7 +941,7 @@ test('an answered request is not offered again either', async () => {
 test('close() forgets what this tab settled, so a later login can be asked the same id again', async () => {
   const h = harness();
   const s = await h.open();
-  s.actions.deny();
+  s.actions.deny(CLICK);
   await tick();
   h.prompt.close();
   await h.prompt.check();

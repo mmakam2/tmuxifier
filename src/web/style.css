@@ -841,7 +841,7 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .hsp-modal > * { flex: 0 0 auto; }
 .hsp-command { max-height: 6.5em; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-top-color: var(--seam); border-radius: var(--r-well); background: var(--screen); box-shadow: var(--recess); color: var(--text); font-family: var(--face-code); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .hsp-asked { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
-.hsp-caveat { margin: 0; font-size: 11px; line-height: 1.5; color: var(--dim); }
+.hsp-caveat { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .hsp-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
 .modal-actions .hsp-approve {
   border-color: var(--commit-deep); border-bottom-color: var(--commit-edge);

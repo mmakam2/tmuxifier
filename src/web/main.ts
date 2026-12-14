@@ -1028,9 +1028,10 @@ async function pollHealth() {
 // came back and whatever changed meanwhile was never announced).
 // It waits for any fleet-wide read already in flight (see fleetReads).
 async function liveRefresh(ids: string[] | null) {
-  // A host `sudo` asks for a passkey through the Host Shell's id and waits only 3 s for a tab to
-  // claim it, so this goes first and never waits behind the fleet reads below.
-  if (ids === null || ids.includes('__local__')) void hostSudoPrompt?.check();
+  // A nudge for the Host Shell asks for the host-sudo prompt at once, in startLive's onBox, ahead
+  // of this queue. What reaches here as `null` is a reconnect (or a burst) that nobody announced:
+  // ask again, and ahead of the fleet reads below.
+  if (ids === null) void hostSudoPrompt?.check();
   while (fleetReads.size) await Promise.allSettled([...fleetReads]);
   if (ids === null) { await pollStatus(); return; }
   const known = new Set([...allBoxes.map((b) => b.id), '__local__']);
@@ -1077,7 +1078,13 @@ function startLive() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   liveLink = openLiveLink({
     makeSocket: () => new WebSocket(`${proto}://${location.host}/live`) as unknown as LiveSocket,
-    onBox: (id) => queue.push(id),
+    // A host `sudo` asks for a passkey through the Host Shell's id and waits only 3 s for a tab to
+    // claim it, while the queue holds a nudge back for the rest of its 1 s gap and for a refresh
+    // still running. So the prompt is asked first; check() coalesces with any other asker.
+    onBox: (id) => {
+      if (id === '__local__') void hostSudoPrompt?.check();
+      queue.push(id);
+    },
     onReconnect: () => queue.pushAll(),
   });
 }
