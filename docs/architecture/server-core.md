@@ -64,6 +64,62 @@ injected as arguments — that is what makes them testable without mocks. Follow
 - `secretBox.js` — AES-256-GCM seal/open, key HKDF-derived from `cookieSecret`.
 - `tlsPin.js` — `tlsProbe`/`pinnedSocket`/`normFp`: pin mode verifies the fingerprint on each
   request's own connection instead of chain verification (used by Proxmox, NetBox, UniFi).
+- `hostSudo.js` — the server's end of passkey-approved `sudo` on its own host: a relay between the
+  root helper (`deploy/tmuxifier-sudo-helper.mjs`, run by PAM) and a browser tab.
+  `createHostSudo({ socketPath, liveClients, publish, … })` → `{ listen, close, pending, claim,
+  answer, deny }`; `now`, `setTimeoutFn`, `clearTimeoutFn` and `log` are injected, and the
+  limits (`claimMs` 3 s, `deadlineMs` 60 s, `coolMs` 30 s, `longCoolMs` 5 min, `streak` 3,
+  `quietMs` 10 min) are options. **It relays and never verifies**: no crypto, no look at
+  `passkeyStore`, no check that an answer's credential id was one the request listed; the helper
+  verifies the signature against keys it holds itself, and nothing here is part of the argument
+  that an approval is genuine. The socket is `0600` but reachable by anything running as the
+  service user, so `command` and `tty` are forgeable claims.
+  - **Wire.** One JSON line each way over a unix socket (`data/host-sudo.sock`). In:
+    `{v:1, nonce (base64url, 32 bytes), rpId (1-253 of [a-z0-9.-]), credentialIds (1-16
+    base64url strings of 1-1024), command, tty}`; a missing `command`/`tty` is `''`. Out:
+    `{"v":1,"status":"none"|"denied"|"version"}` or `{"v":1,"status":"answer","id":<credential
+    id>,"clientDataJSON":…,"authenticatorData":…,"signature":…}`. A `v` other than 1 is answered
+    `version` and logs one fixed line. Anything else malformed closes the socket with no
+    answer. The request line is at most 4096 bytes with its newline (the helper's own cap; a
+    longer one, or an unfinished one that has buffered that much, is dropped at once), a
+    connection has 2 s to send it, at most 32 are open, bytes after the first line are
+    discarded, and nothing from a request reaches `log`. `command` is cut to 256 and `tty` to 64
+    by `cleanText(text, max)` (exported): it drops C0/C1 controls, DEL, U+2028/2029, U+061C,
+    U+200E/F and the bidi embeddings, overrides and isolates, then a result over the cap becomes
+    `max - 1` units plus U+2026 without a trailing half of a surrogate pair. It is the helper's
+    own rule plus three marks, kept as a separate copy because the server must not trust that
+    the text came through the helper.
+  - **One request.** The state is idle or one pending request (id: 16 random bytes,
+    base64url). A request that arrives while one is pending, while `liveClients()` is 0, or
+    while cooling is answered `none` on its own connection before anything is published; it
+    never touches the pending one. An accepted request calls `publish()` once, and ends exactly
+    one way, clearing both its timers: `answer()` (the `answer` line), `deny()` (`denied`),
+    nobody `claim`ed it within `claimMs` or `deadlineMs` passed since it arrived (`none`), the
+    asker hung up (nothing written), or `close()` (`none`). Every answer line is followed by the
+    connection ending. `pending()` is `null` or a fresh `{ id, challenge (= the nonce), rpId,
+    credentialIds, command, tty, expiresInMs }` each call. `claim`/`answer`/`deny` take
+    untrusted strings and answer `false` for anything but the pending id; `claim` is `true`
+    again for a request already claimed; an `answer` or `deny` of an unclaimed request claims
+    it. `answer` validates its four fields as base64url of 1-4096 characters and refuses an
+    answer whose line would pass 16384 bytes with its newline (what the helper reads), leaving
+    the request pending.
+  - **The limiter** (`newLimiter`, `isCooling`, `limiterEnded`, `limiterAnswered`: pure values,
+    unit-tested alone). Only a request that was **claimed** counts: a denial, the deadline or the
+    asker hanging up starts 30 s of cooling and adds one to a streak, and the third in a row
+    starts 5 min instead and the streak starts over (the hang-up counts, or a process could
+    connect, flash a prompt and hang up forever without cooling). A relayed answer resets the
+    streak and starts no cooling. Requests nobody claimed (no `/live` client, nobody claimed in
+    3 s, a hang-up first) never cool and never touch the streak. 10 minutes with nothing that
+    counts reset the streak, computed from `now()` at the next one that counts. This is its one
+    protection, against a flood, and holds only while the server is intact.
+  - **The socket file.** `listen()` rejects a path over 107 bytes, a missing parent folder
+    (the caller creates `data/`) and a second call; it replaces a stale non-directory at the path
+    and never a directory, and the socket is `0600`. libuv unlinks the path a server was bound to
+    when it closes, whatever file is there by then, so the server binds a hidden private name
+    beside the public one (`.host-sudo.sock`) and the public name is a hard link to the same
+    socket: `close()` removes the public name only while it is still that file (same `dev` and
+    `ino`), so a newer instance's socket is never deleted. Test: `test/hostSudo.test.js`
+    (a real socket, a manual clock).
 
 ### Auth
 
