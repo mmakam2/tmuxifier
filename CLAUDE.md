@@ -38,6 +38,13 @@ secrets or PII is gitignored **and ships with a placeholder counterpart** in the
 (`.env` → `.env.example`; `config.json` → camelCase keys in `.env.example`; `tls/` → steps in
 `docs/DEPLOY.md`; `data/*` → created at runtime).
 
+**The one exception is root-owned.** Passkey approval for `sudo` installs a helper
+(`/usr/local/lib/tmuxifier-sudo/`, a copy of `deploy/tmuxifier-sudo-helper.mjs`), its
+configuration (`/etc/tmuxifier-sudo/config.json`) and its state (`/var/lib/tmuxifier-sudo/`).
+They cannot live in the repo folder: the service user owns it, and root must never run or trust a
+file that user can write. The operator installs them by hand (`docs/DEPLOY.md`, "Passkey approval
+for sudo (optional)"); they hold no secret, and the server never reads or writes them.
+
 ## Commands
 
 ```bash
@@ -242,6 +249,18 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   its main process. F4 and F5 are measured facts in
   `docs/superpowers/specs/2026-11-30-server-sandbox-design.md`; the facts file,
   `docs/superpowers/specs/2026-11-30-server-sandbox-facts.md`, numbers its own U1-U6.
+- **The server never decides a sudo approval.** The helper (`deploy/tmuxifier-sudo-helper.mjs`,
+  run by PAM from a root-owned copy) verifies each passkey assertion over its own nonce against
+  root-owned keys, trusts nothing it reads from the socket, and any failure is the password
+  prompt: every path exits 1 except a verified approval whose records are written. It is one
+  file, imports only `node:` built-ins and nothing from the checkout. `hostSudo.js` and its three
+  routes relay and limit prompts: no crypto, no `passkeyStore`, browser sessions only (never in
+  `DEVICE_ALLOWED_ROUTES` or the MCP `ROUTES`), and the command a prompt shows is the asker's
+  claim, never evidence. Its limiter protects only while the server is intact. A change to the
+  helper bumps `HELPER_VERSION` and adds its sha256 to `deploy/tmuxifier-sudo-helper.versions.json`
+  (a test pins it; an older entry is never edited), and the release notes carry that sha256
+  (Shipping). The limits are stated in
+  `docs/DEPLOY.md` and are not to be rounded up.
 
 ## Architecture map
 
@@ -257,6 +276,9 @@ every module listed under it.
 - `config.js` / `envFile.js` / `configFile.js` — config merge; `hostRunner` is `direct` or
   `user-manager`, any other value refuses to load.
 - `hostRunner.js` — the way out of the server's sandbox, the only builder of `systemd-run --user`.
+- `hostSudo.js` — the relay between the root `sudo` helper and a browser tab (passkey approval of
+  the host's `sudo`): one pending request over `data/host-sudo.sock` and the prompt limiter. It
+  relays and never verifies.
 - `jsonFile.js` (atomic, `0o600`, quarantines a corrupt file), `debouncedJsonStore.js` (the six
   job stores; each must be wired into `shutdown.js`'s `registerShutdownFlush`),
   `agentSeenStore.js`, `secretBox.js` (AES-256-GCM seal), `tlsPin.js`, `concurrency.js`,
@@ -273,7 +295,7 @@ every module listed under it.
 - Route groups, each with its gates and status codes in the area file: auth, setup, tmux
   (sessions, window, kill, probe), app/MCP reads (pane, keys, pane-kind), devices and the APK
   build (`apkBuild.js`), Proxmox, Host Shell, term close codes (`4000` release, `4005` no
-  session), live, agent mail, agent workers.
+  session), live, agent mail, agent workers, host sudo approval.
 - `/api/` answers `Cache-Control: no-store` unless a route set its own.
 
 ### Boxes, SSH, tmux, terminals — `boxes-ssh-tmux.md`
@@ -404,6 +426,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Settings** — `settingsUi.ts`, one `settings*.ts` per tab, `settingsForm.ts`,
   `settingsProxmox.ts` over `settingsProxmoxView.ts`, and the fetch layers `netbox.ts`,
   `devices.ts`, `passkeys.ts`.
+- **Host sudo approval** — `hostSudo.ts` (pure: who may claim, the prompt's state and words,
+  `mayActivate`, the routes) and `hostSudoPrompt.ts` (the prompt: never focuses a button, counts
+  no activation for its first 700 ms, command and terminal as `textContent` only).
 
 ### Android app and MCP server — `android-mcp.md`
 
@@ -473,6 +498,7 @@ PREV="$(git describe --tags --abbrev=0 "$VERSION^")"  # the release before this 
 REPO_URL="$(gh repo view --json url --jq .url)"
 NOTES="$(mktemp)"                      # outside the repo, so git add -A never stages it
 git log --no-merges --format='--- %s%n%b' "$PREV..$VERSION"  # what the notes are written from
+git diff --stat "$PREV" "$VERSION" -- deploy/tmuxifier-sudo-helper.mjs  # any output: Upgrading gives the helper's sha256
 # Write the release notes into "$NOTES" (rules below), then scrub them as you scrubbed the diff.
 test -s "$NOTES"
 gh release create "$VERSION" --title "$VERSION" --notes-file "$NOTES"
@@ -493,7 +519,11 @@ claim nothing those do not say. The shape, with only the sections that apply:
   introduced folds into that entry.
 - `### Upgrading`: whenever the operator must act or could be surprised: rerun setup on boxes,
   install the unit again, a new or renamed setting, a file that moved, an app release that is or
-  is not needed. When a root install and the sandboxed unit differ, say both.
+  is not needed. When a root install and the sandboxed unit differ, say both. When
+  `deploy/tmuxifier-sudo-helper.mjs` changed since the previous tag, say so and give its sha256,
+  the newest entry of `deploy/tmuxifier-sudo-helper.versions.json`: an operator who installed
+  passkey approval for `sudo` copies the helper again and compares it with that value
+  (`docs/DEPLOY.md`, "Passkey approval for sudo (optional)").
 - `### Internal`: tests, tooling and developer docs, briefly.
 - Issues by number (`Fixes #38`). Links into `docs/` are pinned to the tag
   (`$REPO_URL/blob/$VERSION/docs/DEPLOY.md#anchor`): a relative link does not resolve in a
@@ -544,7 +574,10 @@ What must hold:
   deployment. A non-root sandboxed unit (no secrets in it; `HOME` set so ssh children find
   `~/.ssh`; a marked, removable host access block), its tmux socket directory entry, and the
   guide's install, verify, move-from-root steps and the sandbox's limits. The unit is pinned by
-  `test/deployUnit.test.js`.
+  `test/deployUnit.test.js`. `deploy/tmuxifier-sudo-helper.mjs` (+ `.versions.json`) is the root
+  PAM helper of passkey approval for `sudo`, which the operator copies out of the checkout (the
+  guide's "Passkey approval for sudo (optional)" section: install, limits, removal); its sha256
+  per `HELPER_VERSION` is pinned by `test/hostSudoHelperEnroll.test.js`.
 - `DESIGN.md` — visual authority for the Instrument (root) theme and the themes engine's token
   contract. Read it before changing anything the operator looks at.
 - `PRODUCT.md` — what Tmuxifier is for and who it is for.

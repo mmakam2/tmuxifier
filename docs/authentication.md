@@ -229,6 +229,30 @@ Two more things worth knowing about the security model:
   deny sign-in — under **Require a passkey** that would deny everyone, and the
   `TMUXIFIER_PASSKEY_ONLY=off` switch above is the remedy.
 
+### Approving `sudo` on the Tmuxifier host
+
+With an optional root-side install, a passkey can also approve `sudo` in the Host Shell of the
+sandboxed unit, on the Tmuxifier host only (never on a box), in place of the service user's
+password, which stays as the fallback. It is off unless you set
+`TMUXIFIER_HOST_SUDO_APPROVAL=on` **and** do the install in
+[DEPLOY.md](DEPLOY.md#passkey-approval-for-sudo-optional), where you also choose, as root, which
+of your passkeys may approve. That section is the full description; in short:
+
+- When `sudo` waits, a Tmuxifier tab that is visible and focused shows **Approve sudo on this
+  host?** with the command and terminal as the request states them, **Deny** and **Approve with
+  passkey**. The focus is never on a button, and nothing counts for the first 0.7 s, so typing
+  meant for the terminal cannot answer it. A denial, no tab to ask, or no answer in 60 seconds
+  leads to the password prompt.
+- A root-owned helper on the host checks the passkey signature over its own nonce. The server
+  only relays, and it refuses device tokens: the Android app and the MCP server can neither see
+  nor answer a request.
+- A passkey you add or remove in Settings → Passkeys changes nothing for `sudo` until you enroll
+  again as root: a removed passkey, a lost one for example, keeps approving `sudo` until then.
+- **A borrowed tap is enough.** The server controls the page, so it can ask your browser for a
+  signature over a waiting `sudo`'s nonce whenever you are about to tap your passkey anyway, a
+  sign-in included. And the prompt's text is not evidence: anything running as the service user
+  can make a request show any command. Approve only a prompt you caused just now.
+
 ## Device tokens (Android app)
 
 The Tmuxifier Android app doesn't carry a browser cookie — it authenticates every request with a

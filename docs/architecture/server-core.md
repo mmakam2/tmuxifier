@@ -96,9 +96,13 @@ injected as arguments — that is what makes them testable without mocks. Follow
     approves what they were shown, and the helper checks a signature that is valid. So an
     approval is root for whatever runs as the service user at that moment: the passkey proves the
     operator was present and tapped, not what they approved. The design
-    (`docs/superpowers/specs/2026-12-13-host-sudo-passkey-design.md`) states the same limit; this
-    module adds nothing to it and takes nothing away. `cleanText` keeps the text from moving a
-    cursor or reordering a prompt; it does not make the text true.
+    (`docs/superpowers/specs/2026-12-13-host-sudo-passkey-design.md`) calls this text context,
+    not a guarantee, since any process running as the service user can send a request with text
+    of its choosing. It does not describe standing in front of the socket: this limit follows
+    from the design's rule that the server is not trusted (it and the browser only carry
+    messages). This module adds nothing to the limit and takes nothing away. The operator's statement of it is
+    `docs/DEPLOY.md`, "Passkey approval for sudo (optional)". `cleanText` keeps the text from
+    moving a cursor or reordering a prompt; it does not make the text true.
   - **Wire.** One JSON line each way over a unix socket (`data/host-sudo.sock`). In:
     `{v:1, nonce (base64url, 32 bytes), rpId (1-253 of [a-z0-9.-]), credentialIds (1-16
     base64url strings of 1-1024), command, tty}`; a missing `command`/`tty` is `''`. Out:
@@ -143,7 +147,9 @@ injected as arguments — that is what makes them testable without mocks. Follow
     the folder plus `/.hs-` and 8 hex characters, 13 bytes, so a folder longer than 94 bytes is
     refused even for a short socket name), a missing parent folder (the caller creates `data/`), a
     second call, and anything at the path that is not a socket (a regular file, a directory or a
-    symlink is somebody's and is never replaced or removed). The socket is `0600`. libuv unlinks
+    symlink is somebody's). That last is a check made when `listen()` starts, not a guarantee:
+    the service user owns the folder and can put a file or symlink at the path later, and the
+    rename below replaces one put there after the check. The socket is `0600`. libuv unlinks
     the name a server was bound to when it closes, whatever file is there by then, so a server
     bound to the public name would delete a newer instance's socket as it closed. `listen()`
     therefore binds a name no other instance uses (`.hs-` + 8 random hex characters, fresh per
@@ -154,7 +160,10 @@ injected as arguments — that is what makes them testable without mocks. Follow
     socket no path leads to, until it closes), and libuv's own unlink finds nothing at the
     temporary name. After `close()`, and after a `listen()` that failed, the folder holds no file
     of this instance; after a crash it holds the public socket, which the next `listen()`
-    replaces. Test: `test/hostSudo.test.js` (a real socket, a manual clock).
+    replaces, and a crash between the bind and the rename also leaves the temporary `.hs-<8 hex>`
+    socket beside it. Nothing removes that one (each `listen()` picks a fresh name), and it is
+    harmless: nothing connects to it. Test: `test/hostSudo.test.js` (a real socket, a manual
+    clock).
 
 ### Auth
 

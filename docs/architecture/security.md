@@ -100,17 +100,20 @@ unit's private `/tmp`; `~/.ssh` is bound read-only and the server's `known_hosts
 `data/known_hosts`; `systemd-analyze security` measured 1.6 against 9.4 for the old root unit)
 with `TMUXIFIER_HOST_RUNNER=user-manager`. The Host Shell is that user's shell, outside the
 sandbox: `sudo` asks for its password, and no sudo rule beyond exactly
-`systemctl restart tmuxifier` is documented, because the server can type into that shell. The limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up. A fully
+`systemctl restart tmuxifier` is documented, because the server can type into that shell
+(passkey approval, below, keeps that password as its fallback). The limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up. A fully
 compromised server still has the fleet SSH key, the key that opens every sealed secret and the
 Proxmox token; the fleet key also opens any account on the host that trusts it, so the install
 checks that none does and that the host is not in its own box list. With the host access block
 it can type into the Host Shell and ask the service user's systemd manager to run anything, so
 it reaches root on the host by three routes: capturing the sudo password wherever the operator
-types it as the service user (the server can edit that user's rc files); typing into a pane that
+types it as the service user, unless an approval is used for that `sudo` (the server can edit
+that user's rc files); typing into a pane that
 is already root or still holds a sudo ticket (the install guide asks the operator to use `sudo`
 for single commands, `sudo -k` after, and to `exit` any root shell); and root running anything
 from the checkout, which the service user owns (`npm`, `git`, a unit file installed from
-`deploy/`). Without the block it has no way of its own outside the sandbox, on one condition:
+`deploy/`, the sudo helper copied from it). Passkey approval adds a fourth, the borrowed tap
+(below). Without the block it has no way of its own outside the sandbox, on one condition:
 the fleet key opens no account on the host. With the block it can still write `~/.ssh` through
 the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
 stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can
@@ -120,6 +123,31 @@ config value that names a file must name one the sandbox can see: inside the rep
 the service user's `~/.ssh` (the unit binds that directory, read-only). An existing root install
 keeps working unchanged (`direct` is the default, `~/.ssh/known_hosts` included); moving to the
 sandboxed unit is opt-in.
+
+**Passkey approval for `sudo`** (optional; `docs/DEPLOY.md`, "Passkey approval for sudo
+(optional)"). **The server never decides an approval.** A root-owned helper that PAM runs for the
+service user's `sudo` verifies a passkey signature over its own nonce against root-owned public
+keys, trusts nothing it reads from the socket, and any failure is the password prompt.
+`hostSudo.js` and its three routes relay and never verify (no crypto, no `passkeyStore`), and
+refuse device tokens. What it gains: nothing reusable crosses the server for an approved `sudo`,
+and the password is typed through it less often. What stays: **a borrowed tap is enough**, the
+fourth route to root. The server controls the page, so it can ask the browser for a signature
+over a waiting helper's nonce at any moment the operator is about to tap a passkey anyway, a
+login included; WebAuthn cannot tell the two purposes apart (same relying party, same
+credential). The prompt's command and terminal are the request's claim, not evidence: anything
+running as the service user can make a request say anything and can stand in front of the socket
+(it owns the folder), so an approval is root for whatever runs as that user at that moment. One
+root session is permanent; a root pane or a `sudo` ticket is still root for the server; the
+password remains as the fallback; installing the helper trusts the checkout at that moment, as
+installing the unit file does; the prompt limiter protects only while the server is intact; a
+passkey removed in Settings keeps approving until the operator enrolls again. The helper
+(`/usr/local/lib/tmuxifier-sudo/`), its configuration (`/etc/tmuxifier-sudo/config.json`) and its
+state (`/var/lib/tmuxifier-sudo/`) are root-owned and outside the repo folder and the sandbox's
+writable paths. Besides the helper's code and the configuration's names (the service user, the
+socket path, the relying party id, the state directory) they hold only public keys with their
+labels, sign counters, once-per-`sudo` marks and an approval log, which records approvals given,
+not commands that ran. No secret is among them. The claim is no worse than typing the password through the server, and better in that
+nothing reusable crosses it; not that the host is safe from a compromised server.
 
 **Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
 legacy `TMUXIFIER_WHISPER_BIN`/`MODEL` pin them); `TMUXIFIER_VOICE=off` hard-disables. Transcripts

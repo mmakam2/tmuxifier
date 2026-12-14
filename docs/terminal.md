@@ -389,7 +389,10 @@ checkout, which the service user owns. The server can type into any pane, so do 
 `sudo` passwordless for the service user (the one safe exception is
 `systemctl restart tmuxifier`, described in DEPLOY.md). Use `sudo` for a single command where
 you can, end the ticket with `sudo -k`, and when you do open a root shell with `sudo -i`, `exit`
-it when you are done: a root pane left open is root for the server. Pasting a file into the Host
+it when you are done: a root pane left open is root for the server. Optionally, `sudo` here can
+wait for a passkey approval in the browser instead, with the password kept as the fallback:
+[DEPLOY.md](DEPLOY.md#passkey-approval-for-sudo-optional) has the root-side install and what it
+does and does not protect. Pasting a file into the Host
 Shell writes to the service user's `~/.tmuxifier-uploads`, which has to exist when the service
 starts.
 

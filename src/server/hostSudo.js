@@ -26,10 +26,14 @@ import path from 'node:path';
 // then approves what they were shown, and the helper checks a signature that is valid. So an
 // approval is root for whatever runs as the service user at that moment. The passkey proves the
 // operator was present and tapped, not what they approved. The design
-// (docs/superpowers/specs/2026-12-13-host-sudo-passkey-design.md) states the same limit; this
-// module adds nothing to it and takes nothing away. The text is cleaned again here (cleanText)
-// and rendered as text, so it cannot move a cursor or reorder a prompt; that does not make it
-// true.
+// (docs/superpowers/specs/2026-12-13-host-sudo-passkey-design.md) calls this text context, not a
+// guarantee, since any process running as the service user can send a request with text of its
+// choosing. It does not describe standing in front of the socket: this limit follows from the
+// design's rule that the server is not trusted (it and the browser only carry messages). This
+// module adds nothing to the limit and takes nothing away. The operator's statement of it, with the install,
+// is docs/DEPLOY.md, section "Passkey approval for sudo (optional)". The text is cleaned again
+// here (cleanText) and rendered as text, so it cannot move a cursor or reorder a prompt; that
+// does not make it true.
 //
 // ONE REQUEST AT A TIME. The state is idle or one pending request. A request that arrives while
 // one is pending, while nobody has Tmuxifier open (`liveClients()` is 0) or while a cooling
@@ -68,6 +72,8 @@ import path from 'node:path';
 // THE SOCKET FILE. Created `0600`. The parent folder is the caller's to create (the server makes
 // `data/`), so a missing one rejects. Only a socket at the path is replaced: a regular file, a
 // directory or a symlink there is somebody's, and listen() rejects before it binds anything.
+// That is a check made when listen() starts, not a guarantee: the service user owns the folder,
+// and the rename below replaces a file or symlink put at the path after the check.
 // libuv unlinks the name a server was bound to when that server closes, whatever file is there by
 // then, so a server bound to the public name would delete a newer instance's socket when it
 // closed. So listen() binds a name beside the public one that no other instance uses
@@ -77,7 +83,9 @@ import path from 'node:path';
 // path only while it still has the noted `dev` and `ino`; libuv's own unlink then finds nothing
 // at the temporary name. After close(), and after a listen() that failed, the folder holds
 // no file of this instance; after a crash it holds the public socket, which the next listen()
-// replaces. The socket path and the temporary name's path (the folder plus 13 bytes) must each
+// replaces, and a crash between the bind and the rename also leaves the temporary socket. Nothing
+// removes that one (every listen() picks a fresh name) and nothing connects to it, so it is
+// harmless. The socket path and the temporary name's path (the folder plus 13 bytes) must each
 // fit 107 bytes, and both are checked before anything is bound.
 //
 // Tests: test/hostSudo.test.js (a real socket, an injected clock and timers).

@@ -43,6 +43,9 @@ They are the only parts of that home the unit shows the server:
 | `~/.tmuxifier-agent` | read-only | the Host Shell's agent state markers |
 | `~/.codex/auth.json` | read-only, when present at start | seeding a box with your Codex login (restart the service after `codex login`, see [Limits to know](#limits-to-know)) |
 
+The optional [passkey approval for sudo](#passkey-approval-for-sudo-optional) adds root-owned
+files outside both, under `/usr/local/lib`, `/etc` and `/var/lib`; that section lists them.
+
 **Secrets at rest live in `.env` (password hash, cookie secret, Claude OAuth token) and in three
 `data/` files sealed with AES-256-GCM: `proxmox.json`, `netbox.json`, and `services.json`.** All
 three derive their key from `TMUXIFIER_COOKIE_SECRET`, so rotating that secret makes every one of
@@ -401,7 +404,10 @@ sudo usermod -aG sudo tmuxifier      # the group is called wheel on Fedora and R
 Give the user a `sudo` password and keep it that way. The Host Shell is this user's shell, and
 the server can type into it, so passwordless `sudo` would hand root back to the server. For the
 same reason use `sudo` for a single command where you can, and `exit` any root shell you open
-with `sudo -i` when you are done: a root pane left open is root for the server. The one
+with `sudo -i` when you are done: a root pane left open is root for the server. [Passkey approval
+for sudo](#passkey-approval-for-sudo-optional), if you add it later, keeps this password as its
+fallback and is not passwordless `sudo`: a root-owned helper checks a passkey signature for each
+`sudo` itself, and that section says what it does and does not protect. The one
 exception worth making is a sudoers line for exactly one command, so that you (or a deploy
 recipe) can restart the service without a password. A server restarting itself gains nothing.
 Check the path with `command -v systemctl`. Stage the line first in `/etc/sudoers.d/` under a
@@ -647,7 +653,7 @@ Against *full* code execution in the server it changes the result on the host, n
 
 | A compromised server can… | Host access block present | Block removed |
 | --- | --- | --- |
-| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout | no, on one condition |
+| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout. With [passkey approval for sudo](#passkey-approval-for-sudo-optional), a fourth: a borrowed passkey tap | no, on one condition |
 | run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, on one condition |
 | change its own code or config | through the Host Shell, when the service user owns the checkout | no, on one condition |
 | read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no, on one condition |
@@ -690,6 +696,12 @@ box list) is a way back to the host that no unit file can close.
   with `sudo -k` when you are done, and when you open a root shell with `sudo -i`, `exit` it when
   you are done. The Host Shell's tmux session survives restarts, so a forgotten root shell stays
   open.
+- **Passkey approval for `sudo`, if you install it, changes the first route and adds a fourth.**
+  The password is typed through the server less often, and nothing reusable crosses the server
+  for an approved `sudo`. But a borrowed tap is enough: the server controls the page, so it can
+  get a passkey signature for a waiting `sudo` whenever you are about to tap anyway, and the
+  command a prompt shows is whatever a process running as the service user made it say. The full
+  list is under [What it does and does not protect](#what-it-does-and-does-not-protect).
 - **Root must not run anything from the checkout.** With the host access block present a
   compromised server is the service user, who owns the checkout, so anything root later
   executes from it is root for the server: `npm install` or `npm run build` as root, `git` as
@@ -812,6 +824,438 @@ beside it as `data/known_hosts.old`.
 
 A root install without the sandbox is unchanged: it keeps `~/.ssh/known_hosts`, shared with
 your ordinary ssh.
+
+## Passkey approval for sudo (optional)
+
+Under the sandboxed unit the Host Shell is the service user's shell, and `sudo` there asks for
+that user's password. With this installed, every `sudo` the service user runs first asks the
+browser: approve it with a passkey and the command runs as root with no password prompt. When
+no approval comes (you deny it, no tab is there to ask, the server is not running, 60 seconds
+pass), `sudo` asks for the password as it did before. The password stays: this does not make
+`sudo` passwordless.
+
+It is opt-in and takes a root-side install you do by hand: one line in each of two PAM files, a
+root-owned helper script and its configuration. Setting `TMUXIFIER_HOST_SUDO_APPROVAL` alone
+changes nothing about `sudo`. It is for the sandboxed unit only: under a root unit the Host Shell
+is root already.
+
+**How it works.** The PAM line runs a root-owned helper, `tmuxifier-sudo-helper.mjs`, before the
+password is asked for. The helper makes a fresh random nonce and sends it through a unix socket
+in `data/` to the server; the server shows the request in a browser tab, your passkey signs the
+nonce there, and the answer comes back the same way. **The helper decides, not the server and
+not the browser.** It checks the signature itself, against public keys in a root-owned
+configuration you write with it, and it trusts nothing it reads from the socket: any failure is
+the password prompt. Root never runs a file from the checkout: the helper is a copy outside it.
+
+**What was rehearsed.** The steps below were run in substance (not word for word) on Ubuntu 26.04,
+in a container, with Node 26.15.0 and both of its `sudo`s: sudo-rs 0.2.13, the default, and
+classic sudo 1.9.17p2, with the same PAM line. A stand-in answered for the server and the
+browser. The other half was tested separately: the real helper, started the way PAM starts it,
+with the real server and a real browser answering with a virtual authenticator, but no `sudo`.
+Not rehearsed: another distribution, Node version or a host that is not
+a container, a `targetpw` or `rootpw` sudoers policy, and a real browser with the real server and
+the real `sudo` together. Where a sentence below names a `sudo`, that is the one it was measured
+on. On your host, the proof is the three checks of step 7.
+
+### What it does and does not protect
+
+Read this before you install it. A compromised server can already capture the `sudo` password
+wherever you type it as the service user (see [Limits to know](#limits-to-know)): in the Host
+Shell every keystroke passes through the server. Measured against that:
+
+- **Nothing reusable crosses the server for an approved `sudo`.** The server sees one signature
+  over one nonce the helper chose, good for one `sudo` call.
+- **The password is typed through the server far less often**, so there is less to capture.
+
+What stays true:
+
+- **A borrowed tap is enough.** The server controls the page. It can ask your browser for a
+  signature over a waiting helper's nonce at any moment you are about to tap your passkey anyway,
+  a sign-in included. WebAuthn cannot tell the two purposes apart: same relying party, same
+  credential.
+- **The prompt's text is not evidence.** The command and the terminal the prompt shows come from
+  the request, and anything running as the service user can make a request say anything. That
+  user owns the folder the socket lives in, so such a process can also stand in front of the
+  socket: take a real `sudo`'s request and show it under a harmless command. An approval is
+  therefore root for whatever is running as the service user at that moment, and the passkey
+  proves that you tapped, not what you approved. **Approve only a prompt you caused just now.**
+- **One root session is permanent.** Whoever gets root once can keep it.
+- **A root pane, or a pane holding a `sudo` ticket, is still root for the server**, as it is
+  without this. An approval leaves `sudo`'s usual ticket behind, as a typed password does: the
+  next `sudo` in the same terminal does not ask. The optional line under [Keeping it
+  working](#keeping-it-working) stops the service user's `sudo` from keeping tickets.
+- **The password remains** as the fallback, no weaker and no stronger than before. Wherever you
+  still type it, it can be captured as before.
+- **Installing the helper trusts the checkout at that moment**, as installing the unit file does:
+  the helper is copied, and `data/passkeys.json` is read, out of a folder the service user owns.
+  The checksum in step 3 checks the helper against the release; only you can check the passkey
+  list (step 4).
+- **The prompt limiter is the server's.** The pause after a denial (under [What you will
+  see](#what-you-will-see)) protects you from a flood of prompts only while the server is intact.
+  A compromised server shows whatever prompts it likes.
+- **The approval log records approvals given, not commands that ran**, and the command in each of
+  its lines is the same unverified text the prompt showed.
+- **A passkey removed in Settings still approves `sudo`** until you enroll again (step 4).
+
+So the claim is: no worse than typing the password through the server, and better in that
+nothing reusable crosses it. Not: the host is safe from a compromised server.
+
+### What you will see
+
+When the service user runs `sudo`:
+
+- If no answer has come after about 0.4 s, `sudo` prints `waiting for approval in Tmuxifier`
+  (sudo-rs puts `[sudo] ` in front of it) and waits.
+- A Tmuxifier tab shows a dialog, **Approve sudo on this host?**, with the command and the
+  terminal as the request states them (`asked from /dev/pts/4`), the line *Shown as the request
+  states it. Approving gives root to whatever asked.*, and two buttons, **Deny** and **Approve
+  with passkey**. A command longer than 256 characters is cut and ends in `…`. Approve opens your
+  browser's passkey sheet, and user verification (your PIN or biometric) is required. After an
+  approval, `sudo` runs the command as root with no password prompt; after a denial, the password
+  prompt follows at once.
+- **Which tab.** Only a tab that is visible and focused when the request arrives (normally the
+  one you typed `sudo` in), or that gains focus within about 3 s, takes the request and shows the
+  dialog. A tab in the background or in a minimised window does not. Two focused tabs, on two
+  machines, both show it, and the first answer counts. With no Tmuxifier tab open, or with the
+  server not running, the password prompt follows at once (measured on sudo-rs); with tabs open
+  but none of them visible and focused, it follows after about 3 s.
+- **Typing cannot answer it.** The dialog can appear while you are still typing into the
+  terminal, so it never puts the focus on a button: the focus is on the dialog itself, and no
+  click or key counts for the first 0.7 s (and again for 0.7 s after a passkey attempt that was
+  cancelled or failed). Tab moves through the dialog, the command box (a long command scrolls
+  there), **Deny** and **Approve with passkey**, in that order. A key counts only when its own
+  press began on the button it activates: a key typed ahead into the terminal, an auto-repeat or
+  a key pressed on the other button never does. Escape and a click outside the dialog do
+  nothing. One consequence: assistive technology that activates a button without a key
+  press or a pointer press on it cannot answer the prompt, **Deny** included. For such a user the
+  password prompt remains the way in, once the request ends.
+- **Not in the phone app.** The Android app never shows the prompt and cannot answer it: the
+  routes refuse device tokens. It is a feature of signed-in browser sessions.
+- **A browser without passkeys** still shows the dialog, with Approve off and a note to deny to
+  get the password prompt.
+- **No answer** within 60 seconds: the password prompt appears. An open dialog asks the server
+  every 2 s whether its request is still pending, and closes when it is not.
+- **A pause after a refusal.** When a request a tab had shown ends in a denial, at its deadline,
+  or because the `sudo` that asked is gone (Ctrl-C, for one), no new request is shown for 30 s;
+  after three in a row, for 5 minutes. During that time `sudo` goes straight to the password
+  prompt. An approval resets the count, and so do 10 minutes with none of these. This limiter
+  lives in the server and protects only while the server is intact.
+- **Ctrl-C** at a waiting `sudo` ends the wait within half a second, and the request to Tmuxifier
+  is closed. Ctrl-\ does the same.
+  - sudo-rs (Ubuntu 26.04's default) then exits with no password prompt and no message, and the
+    command does not run.
+  - Classic sudo 1.9.17p2, when the wait ended without an approval, then shows its password
+    prompt; typing the right password and Enter, or pressing Ctrl-C again, ends it without
+    running the command.
+  - An approval that arrives within that half second can still be recorded as approved. Where an
+    approval came after Ctrl-C in the rehearsal (on both `sudo`s, before the wait was made to end
+    on Ctrl-C), `sudo` exited on the interrupt and the command did not run.
+- **Wrong passwords.** Three wrong passwords still make one browser request.
+- **Closing the terminal.** Closing a browser tab does not end a Host Shell pane (tmux keeps
+  it), so a waiting `sudo` keeps waiting. Ending the pane or its session while `sudo` waits: on
+  sudo-rs the request ends with it; on classic `sudo` the request stays open until it is
+  answered or 60 seconds pass. Nothing runs either way.
+- **What never asks.** `sudo -n` never asks the browser. Only the configured service user's own
+  `sudo` is asked about: on sudo-rs 0.2.13, other users' `sudo` and root's `sudo -u tmuxifier`
+  never ask the browser.
+
+### What it installs
+
+| Path | Owner and mode | Holds |
+| --- | --- | --- |
+| `/usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs` | `root:root`, `0755` (its directory too) | the helper, a copy of `deploy/tmuxifier-sudo-helper.mjs` |
+| `/etc/tmuxifier-sudo/config.json` | `root:root`, `0644`; directory `0755` | the service user's name, the socket path, the relying party id, the state directory, and each enrolled passkey's id, label and public key |
+| `/var/lib/tmuxifier-sudo/` | `root:root`, `0700`; files `0600` | `counters.json` (each passkey's sign counter), `asked/` (a mark for each `sudo` call that ended without an approval, so that one call asks once; a later run removes marks older than 10 minutes) and `approvals.log` |
+| one line in `/etc/pam.d/sudo` and one in `/etc/pam.d/sudo-i` | the files' own | the line that runs the helper |
+| `data/host-sudo.sock` in the checkout | the service user, `0600` | the server's end of the socket, present while the server runs with the setting on |
+
+None of them holds a credential: code, names, public keys, counters, marks and a log. The log
+keeps each approved command line as the prompt showed it, so a secret typed on a `sudo` command
+line ends up there, readable by root only. The root-owned files live outside the repo folder
+because the service user owns that folder, and root must not run or trust a file that user can
+write. The helper refuses (and `sudo` asks for the password) when its own
+file, the configuration or the configuration's directory is not owned by root or is writable by
+group or others, and when group or others can write the state directory. Each line of
+`approvals.log` reads `<time> approved label="<label>" tty="<terminal>" command="<command>"`.
+
+### Before you start
+
+- The sandboxed unit, installed and checked ([Install the service](#install-the-service),
+  [Verify](#verify)).
+- Passkeys that work: Tmuxifier reached at `https://<your domain>` ([Passkeys and the relying
+  party id](#passkeys-and-the-relying-party-id)), and at least one passkey enrolled in
+  **Settings → Passkeys**, on the device you will approve with.
+- The service user's password. It stays the fallback, and step 7 uses it.
+- An admin account whose `sudo` gives you a root shell **outside the Host Shell** (over ssh, or
+  at the console). Do not use the Host Shell for the root shells below: a root pane there is root
+  for the server.
+- PAM files with an `@include common-auth` line, as on Ubuntu 26.04 (step 6 checks).
+
+### Installing it
+
+The commands assume this guide's names; change `SVC_USER` and `REPO` if yours differ, and set
+them again if you open a new shell.
+
+**1. Keep a root shell open.** Open two terminals as your admin account. In the first, run
+`sudo -i` and leave it there until step 7 has passed: it is your way back if `sudo` stops
+working. Run the steps below in the second, also as root:
+
+```bash
+sudo -i
+SVC_USER=tmuxifier; REPO=/opt/tmuxifier
+```
+
+**2. Check the interpreter.** PAM will run `/usr/bin/node` as root, so that file, and every
+directory on the way to it, must belong to root and be writable by no one else:
+
+```bash
+N=$(readlink -f /usr/bin/node); echo "$N"
+P=$N; while :; do stat -c '%U:%G %A %n' "$P"; [ "$P" = / ] && break; P=$(dirname "$P"); done
+```
+
+On a system-wide install it prints:
+
+```text
+/usr/bin/node
+root:root -rwxr-xr-x /usr/bin/node
+root:root drwxr-xr-x /usr/bin
+root:root drwxr-xr-x /usr
+root:root drwxr-xr-x /
+```
+
+Every line must show the owner `root` and no `w` in the group or other places of the mode (its
+6th and 9th characters). If the first line is not `/usr/bin/node`, then `/usr/bin/node` is a
+link: `namei -l /usr/bin/node` lists every link and directory on the way, and each directory must
+pass the same test. A `node` under a home directory (an nvm install, for one), in the checkout,
+or anywhere the service user can write must not be used: stop here. If your root-owned `node` is
+elsewhere, use its path wherever `/usr/bin/node` appears below.
+
+**3. Copy the helper and compare its checksum.**
+
+```bash
+install -d -o root -g root -m 0755 /usr/local/lib/tmuxifier-sudo
+install -o root -g root -m 0755 "$REPO/deploy/tmuxifier-sudo-helper.mjs" /usr/local/lib/tmuxifier-sudo/
+stat -c '%U:%G %a %n' /usr/local /usr/local/lib /usr/local/lib/tmuxifier-sudo \
+  /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs      # root:root 755 on every line
+sha256sum /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs
+```
+
+Compare the hash with the one published for your release. The release notes give it under
+Upgrading in each release that changed the helper, and the same value is the newest entry of
+`deploy/tmuxifier-sudo-helper.versions.json` at your release's tag on GitHub. Read it there, not
+in the checkout on this host: the service user can rewrite both files in the checkout. The hash
+is taken of the copy you just installed, so it checks the bytes root will run, whatever happens
+to the checkout afterwards. If the two differ, remove the copy (`rm -r
+/usr/local/lib/tmuxifier-sudo`) and stop. A checkout between two releases has no published value
+to compare with.
+
+**4. Enroll the passkeys that may approve.** This reads the passkeys the server stores and
+writes the ones you pick, with the relying party id and the socket path, into the configuration.
+Run it in a terminal: it asks.
+
+```bash
+/usr/bin/node /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs enroll \
+  --passkeys "$REPO/data/passkeys.json" --service-user "$SVC_USER" \
+  --socket "$REPO/data/host-sudo.sock" --config /etc/tmuxifier-sudo/config.json
+```
+
+It lists each passkey with the date it was added, its key's fingerprint and its label, and asks
+which to enroll (fingerprints shortened here):
+
+```text
+Passkeys of tmuxifier.example.com:
+ 1. 2026-12-01  SHA256:…  "laptop"
+ 2. 2026-12-10  SHA256:…  "phone"
+Enroll which passkeys? Numbers separated by commas, or "all": 1
+enrolled 1 of 2 passkeys (1) for tmuxifier.example.com
+```
+
+Instead of answering the question you can pass `--pick 1,2` or `--all`: on a terminal it then
+lists what that comes to under `To be written:` and asks `Write these 2 passkeys? [y/N]`
+(`Write this 1 passkey? [y/N]` for one), and anything but `y` or `yes` writes nothing.
+
+**Judge the list by what you know, not by what it shows.** `data/passkeys.json` is written by the
+server, so enrolling trusts that file as it is right now, and Settings → Passkeys reads the same
+file, so it is no second opinion. The label comes last, in quotes, because it is your own text
+from Settings and proves nothing; the fingerprint tells two keys with the same label apart, and
+nothing independent shows it to you. Compare the list with nothing but your own knowledge of
+which passkeys you enrolled, and when. If it holds one you do not recognise, enroll nothing and
+find out why.
+
+`enroll` creates the configuration and the state directory itself. Check them:
+
+```bash
+stat -c '%U:%G %a %n' /etc/tmuxifier-sudo /etc/tmuxifier-sudo/config.json /var/lib/tmuxifier-sudo
+# root:root 755 /etc/tmuxifier-sudo
+# root:root 644 /etc/tmuxifier-sudo/config.json
+# root:root 700 /var/lib/tmuxifier-sudo
+```
+
+**5. Turn the server's side on.** Add the setting to `.env` as the service user, then restart the
+service. Wait until no setup, provision, lifecycle, fleet, voice-install or apk-build job is
+running: a restart interrupts them.
+
+```bash
+printf '\nTMUXIFIER_HOST_SUDO_APPROVAL=on\n' | sudo -u "$SVC_USER" tee -a "$REPO/.env" > /dev/null
+grep -n '^TMUXIFIER_HOST_SUDO_APPROVAL' "$REPO/.env"    # one line, ending in =on
+systemctl restart tmuxifier
+ls -l "$REPO/data/host-sudo.sock"     # after a few seconds: srw------- 1 tmuxifier tmuxifier 0 … host-sudo.sock
+```
+
+If `grep` shows more than one line, the last one counts: keep only the `=on` one. If the socket
+is missing, the server says why in one line, which
+`journalctl -u tmuxifier -b | grep 'host sudo approval is off'` shows: for example
+`host sudo approval is off: passkeys need a domain name (see TMUXIFIER_RP_ID)`. On its own this
+step changes nothing about `sudo`.
+
+**6. Add the PAM line.** It goes directly above `@include common-auth` in both files, so that the
+helper runs before the password is asked for: `sufficient` makes an approval enough, and any
+other result goes on to the password as before. Stage each file beside a copy of the original,
+read the difference, and only then install:
+
+```bash
+grep -c tmuxifier-sudo-helper /etc/pam.d/sudo /etc/pam.d/sudo-i   # :0 for both; otherwise the line is there already: stop
+install -d -o root -g root -m 0700 /root/tmuxifier-sudo-pam
+LINE='auth sufficient pam_exec.so quiet seteuid stdout /usr/bin/node /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs auth --config /etc/tmuxifier-sudo/config.json'
+for f in sudo sudo-i; do
+  cp -p "/etc/pam.d/$f" "/root/tmuxifier-sudo-pam/$f.orig"
+  grep -c '^@include common-auth$' "/etc/pam.d/$f"
+  awk -v line="$LINE" '/^@include common-auth$/ { print line } { print }' "/etc/pam.d/$f" > "/root/tmuxifier-sudo-pam/$f.new"
+  diff "/etc/pam.d/$f" "/root/tmuxifier-sudo-pam/$f.new"
+done
+```
+
+For each file `grep` prints `1` and `diff` shows exactly one added line (`8a9` on Ubuntu 26.04's
+own files):
+
+```text
+1
+8a9
+> auth sufficient pam_exec.so quiet seteuid stdout /usr/bin/node /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs auth --config /etc/tmuxifier-sudo/config.json
+```
+
+If a `grep` prints anything but `1`, or a `diff` shows anything else, stop: these are not the
+files this was rehearsed on, and nothing has changed yet. Otherwise install the staged files:
+
+```bash
+for f in sudo sudo-i; do install -o root -g root -m 0644 "/root/tmuxifier-sudo-pam/$f.new" "/etc/pam.d/$f"; done
+```
+
+**7. Check it, before you close the root shells.** Three checks, in this order. The first two run
+in the Host Shell, in a browser tab you keep focused.
+
+*Approved.* In the Host Shell:
+
+```bash
+sudo -k; sudo true; echo "exit $?"
+```
+
+`waiting for approval in Tmuxifier` appears (with `[sudo] ` in front on sudo-rs), and so does the
+dialog, showing `sudo true`. Approve with your passkey: the Host Shell prints `exit 0`, with no
+password prompt. If the password prompt comes instead, after about 3 s no tab took the request
+(keep the Host Shell's tab focused); at once, the server's side is off (step 5). In the root
+shell, the approval is in the log:
+
+```bash
+tail -n 1 /var/lib/tmuxifier-sudo/approvals.log   # … approved label="<your label>" tty="/dev/pts/<n>" command="sudo true"
+```
+
+Then run `sudo -k` in the Host Shell, to end the ticket the approval left.
+
+*Denied: the password still works.* In the Host Shell, run the same
+`sudo -k; sudo true; echo "exit $?"`, and this time press **Deny**. The password prompt follows
+at once (`[sudo: authenticate] Password:` on sudo-rs, `[sudo] password for tmuxifier:` on
+classic `sudo`). Type the service user's password: the Host Shell prints `exit 0`. Then
+`sudo -k`. For the next 30 s a new `sudo` goes straight to the password prompt (the pause after a
+refusal); that is expected.
+
+*Server stopped: the password prompt at once.* In the root shell:
+
+```bash
+systemctl stop tmuxifier
+su - "$SVC_USER" -c 'sudo -k; sudo true; echo "exit $?"'   # the password prompt at once; type the password: exit 0
+systemctl start tmuxifier
+ls -l "$REPO/data/host-sudo.sock"     # back after a few seconds
+```
+
+When all three have passed, you can close both root shells. If one fails, first put the original
+PAM files back from the root shell, which leaves `sudo` as it was, then find out why:
+
+```bash
+for f in sudo sudo-i; do cp -p "/root/tmuxifier-sudo-pam/$f.orig" "/etc/pam.d/$f"; done
+```
+
+### Removing it
+
+Delete the two PAM lines **first**, then the helper. With a PAM line still in place and the
+helper file gone, `sudo` prints Node's error, about 20 lines, before the password prompt
+(measured for the service user's `sudo` on sudo-rs). Deleting the line, rather than copying the
+original back, keeps whatever a package upgrade has changed in the file since. From a root shell
+outside the Host Shell, with `SVC_USER` and `REPO` set as in step 1:
+
+```bash
+for f in sudo sudo-i; do
+  grep -v 'tmuxifier-sudo-helper\.mjs' "/etc/pam.d/$f" > "/root/tmuxifier-sudo-pam/$f.removed"
+  diff "/etc/pam.d/$f" "/root/tmuxifier-sudo-pam/$f.removed"   # only the helper's line, marked <
+done
+```
+
+If each `diff` shows only that line, install the staged files and check:
+
+```bash
+for f in sudo sudo-i; do install -o root -g root -m 0644 "/root/tmuxifier-sudo-pam/$f.removed" "/etc/pam.d/$f"; done
+grep -c tmuxifier-sudo-helper /etc/pam.d/sudo /etc/pam.d/sudo-i   # :0 for both
+```
+
+In the Host Shell, `sudo -k; sudo true` now asks for the password, with no waiting line. Then
+remove the rest, and turn the server's side off:
+
+```bash
+rm -r /usr/local/lib/tmuxifier-sudo /etc/tmuxifier-sudo
+rm -r /var/lib/tmuxifier-sudo            # the approval log goes with it: copy it first to keep the record
+rm -f /etc/sudoers.d/tmuxifier-sudo      # only if you added the optional line below and want it gone
+rm -r /root/tmuxifier-sudo-pam           # the staged and original PAM files, once you no longer want them
+sudo -u "$SVC_USER" sed -i '/^TMUXIFIER_HOST_SUDO_APPROVAL=/d' "$REPO/.env"
+systemctl restart tmuxifier             # the socket is gone after the restart
+```
+
+### Keeping it working
+
+- **Package upgrades.** `/etc/pam.d/sudo` and `/etc/pam.d/sudo-i` belong to a package
+  (`sudo-common` on Ubuntu 26.04), and you have edited them, so an upgrade of that package may
+  ask whether to keep your version. Keeping it keeps the line. Taking the package's version drops
+  the line: `sudo` asks for the password as before, and step 6 puts it back.
+- **Adding or removing a passkey.** What you change in Settings → Passkeys does not reach `sudo`
+  by itself. A passkey added there does not approve `sudo` until you run step 4 again, and a
+  passkey removed there, a lost one for example, **keeps approving `sudo` until you run step 4
+  again**. Enrolling again replaces the whole list. The same holds after a change of hostname,
+  which means new passkeys (see [Passkeys and the relying party
+  id](#passkeys-and-the-relying-party-id)).
+- **A release that changes the helper.** The installed helper is a copy and does not change with
+  `git pull`. When a release's notes say under Upgrading that the helper changed, run step 3 again
+  and compare the new checksum. Until you do, the old copy keeps working as long as the server
+  still speaks its protocol version; once the server does not, every request is refused, `sudo`
+  asks for the password, and the server logs
+  `host sudo: refused a request with an unsupported version`.
+
+**Optional: no `sudo` tickets for the service user.** Recommended once approvals are cheap: with
+this line every `sudo` of the service user asks again, so no pane holds a ticket the server could
+ride. Stage it under a name with a dot, which `sudo` ignores, check it, and only then give it its
+final name, as in step 1 of [Install the service](#install-the-service) (as root, with `SVC_USER`
+set as in step 1 above):
+
+```bash
+F=/etc/sudoers.d/tmuxifier-sudo
+echo "Defaults:$SVC_USER timestamp_timeout=0" > "$F.new"
+chown root:root "$F.new" && chmod 0440 "$F.new"
+if visudo -cf "$F.new"; then mv "$F.new" "$F"; else rm "$F.new"; fi
+visudo -c                               # … parsed OK
+```
+
+On sudo-rs 0.2.13 this line makes every `sudo` ask again. Classic sudo 1.9.17p2 accepts the line;
+its effect there was not measured. `parsed OK` shows only that the line parses, so check the
+effect yourself: in the Host Shell, approve one `sudo true`, then run another, and it shows the
+dialog again.
 
 ## Running without host access
 
@@ -1000,6 +1444,13 @@ sudo rm "$NEW_UNIT" "$NEW_TMPF"
 ```
 
 `.env`, `tls/`, and `data/` are gitignored, so `git pull` never touches your secrets or state.
+
+**Passkey approval for `sudo`, if you installed it.** Its helper is a copy too, in
+`/usr/local/lib/tmuxifier-sudo/`, and `git pull` does not change it. When the release notes say
+under Upgrading that the helper changed, copy it again and compare its checksum (step 3 of
+[Installing it](#installing-it)). Until you do, the old copy keeps working as long as the server
+still speaks its protocol version; once the server does not, `sudo` asks for the password and
+the server logs `host sudo: refused a request with an unsupported version`.
 
 **The unit now binds `~/.ssh` read-only.** If your installed unit still has
 `BindPaths=/home/tmuxifier/.ssh`, the comparison above shows that line changing to

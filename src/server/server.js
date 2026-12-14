@@ -588,7 +588,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   // bound its socket; then all three answer 404, after the login and device checks, so the
   // feature's presence is shown only to a signed-in browser. The state-changing POSTs are under
   // the global Origin hook (requireTrustedOrigin) like every other POST.
-  const HOST_SUDO_BODY_MAX = 32 * 1024; // an answer is four base64url fields of at most 4096 characters, about 17 KiB
+  const HOST_SUDO_BODY_MAX = 32 * 1024; // the relay takes an answer line of at most 16384 bytes, so a body it can use is about 16 KiB
   const HOST_SUDO_BAD = { error: 'bad request' };
   const HOST_SUDO_GONE = { error: 'gone' };
   const hostSudoRefused = (req, reply) => {
