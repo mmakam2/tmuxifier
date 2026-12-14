@@ -12,7 +12,8 @@
 // WHAT COUNTS AS AN ANSWER. The prompt appears while the operator is typing into the terminal, and
 // a browser clicks whichever button has focus on an Enter keydown (auto-repeat included) and on a
 // Space press. So focus never goes to a button by the prompt's own doing: it goes to the panel on
-// open and on every return to ready, and the operator reaches a button with Tab or the pointer.
+// open and on every return to ready, and the operator reaches a button with Tab (panel, the command
+// box, Deny, Approve) or the pointer.
 // A click then counts (mayActivate, hostSudo.ts) only after ARM_MS from the prompt opening or
 // returning to ready, and a keyboard click only when a non-repeat Enter/Space keydown began on that
 // same button: the page gathers those facts, this flow decides. There is no form (so no submit),
@@ -242,7 +243,15 @@ export function createHostSudoPrompt(deps: HostSudoPromptDeps): { check(): Promi
  */
 export function mountPromptSurface(first: PromptView, on: PromptActions): PromptSurface {
   const title = el('h2', { id: 'hsp-title' }, [HEADING]);
-  const command = el('div', { class: 'hsp-command', id: 'hsp-command' });
+  // A Tab stop always, so the order is the same in every browser and for every command: panel, this
+  // box, Deny, Approve. A long command scrolls inside it, and a keyboard user has to be able to read
+  // all of it before approving (Chromium makes a scroller focusable only when it overflows, which
+  // would change the order with the command's length). No key on it does anything but the browser's
+  // own scrolling: it has no handler, and the focus ring is the global `[tabindex]:focus-visible` one.
+  // The text sits in a span of its own because the dialog's description names that span: a
+  // described-by target that has an `aria-label` contributes the label, not its text.
+  const commandText = el('span', { id: 'hsp-command-text' });
+  const command = el('div', { class: 'hsp-command', id: 'hsp-command', tabindex: '0', role: 'group', 'aria-label': 'Command' }, [commandText]);
   const asked = el('p', { class: 'hsp-asked', id: 'hsp-asked' });
   const caveat = el('p', { class: 'hsp-caveat', id: 'hsp-caveat' }, [CAVEAT]);
   const note = el('p', { class: 'hsp-note', role: 'status', 'aria-live': 'polite' });
@@ -267,11 +276,11 @@ export function mountPromptSurface(first: PromptView, on: PromptActions): Prompt
   const denyBtn = button('hsp-deny', 'Deny', (f) => on.deny(f));
   const approveBtn = button('hsp-approve', 'Approve with passkey', (f) => on.approve(f));
   const modal = el('div', {
-    class: 'modal hsp-modal', 'aria-labelledby': 'hsp-title', 'aria-describedby': 'hsp-command hsp-asked hsp-caveat',
+    class: 'modal hsp-modal', 'aria-labelledby': 'hsp-title', 'aria-describedby': 'hsp-command-text hsp-asked hsp-caveat',
   }, [title, command, asked, caveat, note, el('div', { class: 'modal-actions' }, [denyBtn, approveBtn])]);
 
   const set = (v: PromptView): void => {
-    command.textContent = v.command;
+    commandText.textContent = v.command;
     asked.textContent = v.asked;
     note.textContent = v.note;
     denyBtn.disabled = !v.canDeny;

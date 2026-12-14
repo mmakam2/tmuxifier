@@ -104,11 +104,14 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   browser clicks the focused button on Enter (auto-repeat included) and on Space, so focus never goes
   to a button by the prompt's own doing: it is on the panel (`tabindex="-1"`) when the prompt opens,
   on every return to `ready` after a cancelled or failed try, and whenever the terminal behind tries
-  to take it (a `focusin` guard); the operator reaches a button with Tab (panel, Deny, Approve) or the
-  pointer, with or without WebAuthn. A click on Approve or Deny counts only through `mayActivate`: not
-  within `ARM_MS` of the prompt opening or returning to `ready` (a pointer click included), and a
-  keyboard click (`event.detail === 0`) only when a non-repeat Enter or Space keydown began on that
-  same button. The surface only gathers those facts; the flow decides, with `deps.now`. There is no
+  to take it (a `focusin` guard); the operator reaches a button with Tab (panel, the command box,
+  Deny, Approve; the command box is a Tab stop, `tabindex="0"` with `aria-label="Command"`, always,
+  so a long command can be scrolled and read in full before approving and the order never depends on
+  the browser or the command's length: Chromium alone would make it a stop only when it overflows)
+  or the pointer, with or without WebAuthn. A click on Approve or Deny counts only through
+  `mayActivate`: not within `ARM_MS` of the prompt opening or returning to `ready` (a pointer click
+  included), and a keyboard click (`event.detail === 0`) only when a non-repeat Enter or Space keydown
+  began on that same button. The surface only gathers those facts; the flow decides, with `deps.now`. There is no
   form and no default button; Escape and the backdrop do nothing (`openModal`'s `closeOnEscape` and
   `closeOnBackdrop` off). Without WebAuthn the prompt still opens so the operator can deny.
   **The ceremony.** `navigator.credentials.get` is called inside the click's own turn (no await
@@ -117,8 +120,13 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   aborted, so the system sheet does not outlive its request, and the aborted result is dropped
   silently (never the cancelled note). Its `timeout` is the time left, counted from when this tab
   read the request, so a retry gets less than the first try. `command`, `tty` and notes are
-  `textContent` only; the caveat (`--muted`) says they are the asker's own words. Styles are the
-  `hsp-*` block beside `.modal-actions` in `style.css`.
+  `textContent` only (the command in `#hsp-command-text`, inside the focusable `#hsp-command`: the
+  dialog's description names the span, because a described-by target with an `aria-label` gives the
+  label and not its text); the caveat (`--muted`) says they are the asker's own words. Styles are the
+  `hsp-*` block beside `.modal-actions` in `style.css`; the command box's focus ring is the global
+  `[tabindex]:focus-visible` one. The browser half is pinned by `test/e2e/hostSudo.spec.ts`: the real
+  helper, the relay and a virtual authenticator (focus, the Tab order, keys typed at once, the
+  `focusin` guard, a phone-sized screen, text from the host shown as text, keyboard deny).
 - **Agent state** — `agentState.ts` (pure, over the per-pane `agents` map and the `panes` map of
   the panes that run no agent: `AGENT_PRECEDENCE`,
   `latestAgents`, `latestPanes`, `agentRows` (the naming rule, pinned equal to the MCP server's copy by
