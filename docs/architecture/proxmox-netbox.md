@@ -63,16 +63,36 @@ a change to a module updates its entry here in the same commit.
   `createJob` and again in `runDeprovision`). **Readdress** (`createJob` takes a container or a
   VM): a container runs `inspect` → `allocate-ip` → `apply` → `relink` → `release` → `verify`;
   failures before `relink` release the new allocation, a `relink` failure releases nothing. A
-  stopped VM runs the same phases, with no power call and no `onContainerUp`; for now a running VM
-  is written the same way while it runs (no shutdown or start yet). A VM's `inspect` reads
+  stopped VM runs the same phases, with no power call and no `onContainerUp`. A VM running when
+  the job starts runs `inspect` → `allocate-ip` → `shutdown` → `apply` → `relink` → `start` →
+  `release` → `verify` and is never written while it runs. `shutdown` is a clean `shutdownGuest`
+  (no force-stop), its task, and a wait for `stopped` (`shutdownTimeoutMs`); any failure there
+  reads `VM did not shut down, nothing was changed (<cause>)`, logs `# last seen state: <state>`,
+  releases the allocation and never starts the VM. An `apply` failure on a VM the job shut down
+  releases the allocation, then starts the VM again best-effort and ends the error with
+  ` — the VM was started again at its old address` or ` — the VM is stopped: start it from the
+  Guests tab`. A `relink` failure leaves it stopped (` — the VM is stopped`). `start` is
+  `startGuest`, its task and a wait for `running` (a failure: `the new address is written and the
+  box points at <new>, but the VM did not start: start it from the Guests tab (<cause>)`), then
+  the guest-agent check: `qemuAgentInterfaces` every `pollMs` until `agentIpv4ForMac` names the
+  new address for `net0`'s MAC, bounded by `agentConfirmMs` (90 s). Another address still
+  answering when time is up fails the job (`VM started but answers at <seen>, not <new> — …`);
+  no answer, a disabled agent (`qemuAgentEnabled`) or an unreadable MAC is logged and the job goes
+  on. A failure at `start` releases nothing and logs the kept old record (`# kept NetBox ip <id>
+  (<address>): the move was not confirmed`); the box points at the new address. `onContainerUp`
+  fires at `verify`. The boot reconcile releases a job interrupted at `allocate-ip` or `shutdown`
+  (the latter logs `# interrupted at shutdown: the VM may have been shut down — nothing was
+  written`), only logs one interrupted at `apply` or later as possibly in use by the `container`
+  or `VM`, and never starts or stops a guest. A VM's `inspect` reads
   `net0`'s bridge and tag and cloud-init's `ipconfig0` (`describeQemuNet`: `oldIp` from
   `ipconfig0`, `hostname` from `name`; the guest agent is never asked for the old address) and
   fails with nothing allocated when `net0` is missing, has no bridge (`VM net0 has no bridge`) or
   the VM has no cloud-init drive (`VM has no cloud-init drive — its address cannot be changed
   from Tmuxifier`). Its `apply` is one `setQemuConfig` with both `net0` (`rewriteQemuNet0`: only
   bridge and tag) and `ipconfig0` (`rewriteIpconfig0`: only `ip`/`gw`, IPv6 keys kept); a task-id
-  answer is polled before the phase advances. Its `relink` failure reads `VM is now set to <new>
-  but the box still points at <old> — …`. `vlan`
+  answer (`isUpid`) is polled before the phase advances, any other answer is a finished
+  synchronous write. Its `relink` failure reads `VM is now set to <new> but the box still points
+  at <old> — …`. `vlan`
   is the only client value reaching PVE/NetBox and is integer-checked before any I/O; refused while
   a setup job runs. `expectState` (`running`/`stopped`, the state the dialog chose its text from)
   is compared, never sent anywhere. It has four answers: any other value, or the key on another

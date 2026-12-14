@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { createNetboxClient } from './netboxApi.js';
 import { newestFirst } from './jobOrder.js';
-import { pollPveTask } from './pveTask.js';
+import { pollPveTask, isUpid } from './pveTask.js';
 import {
   parseNet0, describeNet0, buildNet0Readdress, fingerprintComplete,
   describeQemuNet, qemuHasCloudInit, rewriteQemuNet0, rewriteIpconfig0, QEMU_NO_CLOUDINIT,
+  qemuAgentEnabled, macOfNet0, agentIpv4ForMac,
 } from './proxmoxParams.js';
 import { isCidr, isIp, isDnsLabel } from './proxmoxValidate.js';
 
@@ -31,6 +32,12 @@ const parseExpectState = (value) => {
   return value;
 };
 const NETBOX_REQUIRED = 'readdress requires the NetBox integration — configure it in Settings (⚙)';
+// Readdress phases at which the guest still holds its old address and nothing
+// was written to PVE (a VM that would not shut down included): the fresh
+// allocation is used by nothing, so a failure releases it and so does the boot
+// reconcile. `apply` is not here: a job interrupted mid-write may have left the
+// new config on PVE, so only run()'s catch, on a write that failed, releases there.
+const ORPHAN_PHASES = new Set(['allocate-ip', 'shutdown']);
 
 export function createProxmoxLifecycleManager({
   boxStore, proxmoxStore, inventory, makeClient, removeLinkedBox, knownHosts = null,
@@ -52,10 +59,14 @@ export function createProxmoxLifecycleManager({
   // can start looking for it instead of waiting out its own poll interval.
   // Best-effort and fire-and-forget: see runRoutine.
   onContainerUp = null,
+  // How long a readdress of a running VM asks the guest agent, after the
+  // start, whether the VM came up at its new address (measured: 13-16 s after
+  // the start request). No answer in time is not a failure: see confirmMove.
+  agentConfirmMs = 90000,
 }) {
   const jobs = new Map();
   const settles = new Map();
-  const orphaned = []; // readdress jobs interrupted at allocate-ip: a reservation nothing else can reclaim
+  const orphaned = []; // readdress jobs interrupted at allocate-ip or shutdown: a reservation nothing else can reclaim
   const chaseable = []; // readdress jobs interrupted at apply or later: PVE may or may not have written the config
   for (const job of load() || []) {
     // One bad history row must never keep the server from booting: the store
@@ -69,7 +80,7 @@ export function createProxmoxLifecycleManager({
     if (!TERMINAL.has(job.status)) {
       job.status = 'interrupted';
       job.finishedAt = job.finishedAt || now();
-      if (job.action === 'readdress' && job.netboxIpId) (job.phase === 'allocate-ip' ? orphaned : chaseable).push(job);
+      if (job.action === 'readdress' && job.netboxIpId) (ORPHAN_PHASES.has(job.phase) ? orphaned : chaseable).push(job);
     }
     jobs.set(job.id, job);
   }
@@ -337,9 +348,10 @@ export function createProxmoxLifecycleManager({
           ipconfig0: rewriteIpconfig0(ipconfig0, { ip: res.address, gateway: res.gateway }),
         };
         const answer = await client.setQemuConfig(job.node, job.vmid, params);
-        // Synchronous on PVE (measured); a task id is polled like any other,
-        // so the write is confirmed before the caller advances the phase.
-        if (typeof answer === 'string') {
+        // Synchronous on PVE (measured): any answer but a task id means the
+        // write is done. A task id is polled like any other, so the write is
+        // confirmed before the caller advances the phase.
+        if (isUpid(answer)) {
           appendLog(job, `# config ${answer}\n`); persist();
           await pollTask(client, job, answer);
         }
@@ -348,13 +360,97 @@ export function createProxmoxLifecycleManager({
     };
   }
 
+  // A running VM's `shutdown` phase: a clean shutdown, never a force-stop,
+  // then PVE must report it stopped. Any failure means nothing was written.
+  // The VM may still be running or may have stopped late, so the state it is
+  // seen in now goes to the log; the job never starts it again from here.
+  async function shutDownVm(client, job, box) {
+    try {
+      const upid = await client.shutdownGuest(job.kind, job.node, job.vmid);
+      appendLog(job, `# shutdown ${upid}\n`); persist();
+      await pollTask(client, job, upid);
+      await waitForState(job, 'stopped', shutdownTimeoutMs);
+    } catch (error) {
+      try {
+        const seen = await inventory.refreshBox(box);
+        appendLog(job, `# last seen state: ${seen.state}\n`); persist();
+      } catch { /* best-effort */ }
+      throw new Error(`VM did not shut down, nothing was changed (${error.message})`);
+    }
+  }
+
+  // Start a VM and wait until PVE reports it running: a readdress's `start`
+  // phase, and the restart after a failed `apply` (startAgain).
+  async function startVm(client, job) {
+    const upid = await client.startGuest(job.kind, job.node, job.vmid);
+    appendLog(job, `# start ${upid}\n`); persist();
+    await pollTask(client, job, upid);
+    await waitForState(job, 'running');
+  }
+
+  // After a failed `apply` on a VM this job shut down. Nothing was written, so
+  // it comes back at its old address as the same cloud-init instance (same
+  // host keys). Best-effort; answers what run() appends to the error.
+  async function startAgain(job) {
+    try {
+      const { client } = await resolveTarget(job);
+      await startVm(client, job);
+      return ' — the VM was started again at its old address';
+    } catch (error) {
+      appendLog(job, `# could not start the VM again: ${error?.message || error}\n`); persist();
+      return ' — the VM is stopped: start it from the Guests tab';
+    }
+  }
+
+  // Once a restarted VM runs: ask its guest agent for the address of the NIC
+  // with net0's MAC until it names the new one or agentConfirmMs has passed.
+  // The agent comes up a while after the VM, so a failing call or no usable
+  // address is only "nothing yet". An answer naming another address when time
+  // is up means the image did not apply the new cloud-init network config: the
+  // job fails and the old record stays. No answer at all, or no agent to ask,
+  // goes on unconfirmed, as a container's move always does. The answer is
+  // guest-supplied: only agentIpv4ForMac reads it.
+  async function confirmMove(client, job, config, newHost) {
+    const unconfirmed = (why) => { appendLog(job, `# ${why} — releasing the old address without confirming the move\n`); persist(); };
+    if (!qemuAgentEnabled(config)) return unconfirmed('guest agent is not enabled for this VM');
+    const mac = macOfNet0('qemu', config.net0);
+    if (!mac) return unconfirmed('net0 has no readable MAC');
+    const deadline = Date.now() + agentConfirmMs;
+    let seen = null;
+    for (;;) {
+      let data = null;
+      try { data = await client.qemuAgentInterfaces(job.node, job.vmid); } catch { /* not up yet */ }
+      const address = agentIpv4ForMac(data, mac);
+      if (address === newHost) { appendLog(job, `# guest agent confirms ${newHost}\n`); persist(); return; }
+      if (address) seen = address;
+      if (Date.now() > deadline) break;
+      await sleep(pollMs);
+    }
+    if (seen) {
+      throw new Error(`VM started but answers at ${seen}, not ${newHost} — its image did not apply the new cloud-init network config; it is on VLAN ${job.vlan} and the box points at ${newHost}`);
+    }
+    appendLog(job, `# guest agent did not confirm the move within ${agentConfirmMs / 1000}s — releasing the old address anyway\n`); persist();
+  }
+
+  // A `start` failure releases nothing: nothing confirmed the guest left its
+  // old address. Name what the release phase would have freed.
+  function logKeptOldRecord(job, oldAddr) {
+    const addr = job.oldIp || oldAddr;
+    const kept = job.oldNetboxIpId ? `NetBox ip ${job.oldNetboxIpId}${addr ? ` (${addr})` : ''}`
+      : oldAddr ? `every NetBox ip record for ${oldAddr}` : null;
+    if (kept) { appendLog(job, `# kept ${kept}: the move was not confirmed\n`); persist(); }
+  }
+
   // Move the guest (a container, or a VM through cloud-init) to a new
   // NetBox-managed VLAN/IP. Phase order is the safety argument: the new address
   // is allocated BEFORE the old is touched, PVE is written BEFORE the box is
   // re-pointed, and the old record is released only AFTER the box owns the new
   // one — so a failure at any phase leaves exactly one address registered to
-  // the guest, never zero.
-  async function runReaddress(job) {
+  // the guest, never zero. A VM that was running is never written while it
+  // runs: it is shut down after allocate-ip, started after relink, and its old
+  // record is released only once its guest agent has not contradicted the move.
+  // `stopped.vm` tells run()'s catch that this job shut the VM down.
+  async function runReaddress(job, stopped) {
     const { box, client } = await resolveTarget(job);
     const current = await inventory.refreshBox(box);
     if (current.state === 'unknown') throw new Error(current.error || 'Proxmox state unavailable');
@@ -368,6 +464,10 @@ export function createProxmoxLifecycleManager({
 
     job.phase = 'inspect'; persist();
     const vm = job.kind === 'qemu';
+    // A VM running now is shut down before the write and started after the
+    // relink, so the write always lands on a stopped VM (the path measured end
+    // to end); how PVE applies a net0 change to a running VM is never relied on.
+    const cycle = vm && current.state === 'running';
     const config = await client.guestConfig(job.kind, job.node, job.vmid);
     const guest = vm ? inspectVm(config) : inspectContainer(config);
     // The address the old record is swept by and whose known_hosts entry goes:
@@ -413,6 +513,12 @@ export function createProxmoxLifecycleManager({
     // belongs to whatever used it before (the provisioning rule). Best-effort.
     if (knownHosts) { try { await knownHosts.forget(newHost, box.port); } catch { /* best-effort */ } }
 
+    if (cycle) {
+      job.phase = 'shutdown'; persist();
+      await shutDownVm(client, job, box);
+      stopped.vm = true;
+    }
+
     job.phase = 'apply'; persist();
     const applied = await guest.write(client, job, res);
     // Advance the phase the instant PVE confirms the write, before the log
@@ -425,13 +531,28 @@ export function createProxmoxLifecycleManager({
     try {
       after = await boxStore.readdressBox(job.boxId, { host: newHost, netboxIpId: res.id });
     } catch (error) {
-      // The only failure after the guest has moved (a VM's config now names
+      // The first failure after the guest has moved (a VM's config now names
       // the new address). Both addresses are now genuinely claimed somewhere,
-      // so run() releases nothing at this phase.
+      // so run() releases nothing at this phase. A VM this job shut down is
+      // left stopped: the operator fixes the box host first either way.
       const moved = vm ? `VM is now set to ${newHost}` : `container is now at ${newHost}`;
-      throw new Error(`${moved} but the box still points at ${box.host} — edit the box host by hand (${error.message})`);
+      const left = cycle ? ' — the VM is stopped' : '';
+      throw new Error(`${moved} but the box still points at ${box.host} — edit the box host by hand (${error.message})${left}`);
     }
     appendLog(job, `# box ${box.label} now ${newHost}\n`); persist();
+
+    if (cycle) {
+      job.phase = 'start'; persist();
+      try {
+        await startVm(client, job).catch((error) => {
+          throw new Error(`the new address is written and the box points at ${newHost}, but the VM did not start: start it from the Guests tab (${error.message})`);
+        });
+        await confirmMove(client, job, config, newHost);
+      } catch (error) {
+        logKeptOldRecord(job, oldAddr);
+        throw error;
+      }
+    }
 
     job.phase = 'release'; persist();
     // keepId guards the case NetBox hands the guest its own current address
@@ -440,8 +561,9 @@ export function createProxmoxLifecycleManager({
     await releaseNetboxRecords(job, { ipId: job.oldNetboxIpId, hostIp: oldAddr, keepId: job.netboxIpId });
 
     job.phase = 'verify'; persist();
-    // The old address is free in NetBox now: the guest's identity has
-    // verifiably left it (a stopped VM's next boot reads the new config). Best-effort.
+    // The old address is free in NetBox now: the guest's identity has left it
+    // (a stopped VM's next boot reads the new config; a restarted one is at the
+    // new address, or its agent could not say). Best-effort.
     if (knownHosts && oldAddr) { try { await knownHosts.forget(oldAddr, box.port); } catch { /* best-effort */ } }
     if (onReaddress) { try { await Promise.resolve(onReaddress({ before: box, after })).catch(() => {}); } catch { /* best-effort */ } }
     if (current.state === 'running' && onContainerUp) {
@@ -450,19 +572,26 @@ export function createProxmoxLifecycleManager({
   }
 
   async function run(job) {
+    const stopped = { vm: false }; // set by runReaddress once it has shut a VM down
     try {
       if (job.action === 'deprovision') await runDeprovision(job);
-      else if (job.action === 'readdress') await runReaddress(job);
+      else if (job.action === 'readdress') await runReaddress(job, stopped);
       else await runRoutine(job);
       job.phase = 'done'; job.status = 'done'; job.finishedAt = now(); persist();
     } catch (error) {
-      // A readdress that failed while the guest was still at its old address
-      // (allocate-ip: conflict/unusable; apply: PVE refused, or its config
-      // task failed) must not leak the reservation. A relink failure keeps
-      // it — the guest is using it — and the boot reconcile applies the same
-      // phase rule.
-      if (job.action === 'readdress' && (job.phase === 'allocate-ip' || job.phase === 'apply')) await releaseFreshAllocation(job);
-      job.status = 'error'; job.error = error instanceof Error ? error.message : 'lifecycle action failed'; job.finishedAt = now(); persist();
+      let message = error instanceof Error ? error.message : 'lifecycle action failed';
+      if (job.action === 'readdress') {
+        // A readdress that failed while the guest was still at its old address
+        // (allocate-ip: conflict/unusable; shutdown: the VM would not stop;
+        // apply: PVE refused, or its config task failed) must not leak the
+        // reservation. A relink or start failure keeps it — the guest is
+        // using it — and the boot reconcile applies the same phase rule.
+        if (ORPHAN_PHASES.has(job.phase) || job.phase === 'apply') await releaseFreshAllocation(job);
+        // Only then is a VM this job shut down started again: nothing was
+        // written, so it comes back at its old address.
+        if (job.phase === 'apply' && stopped.vm) message += await startAgain(job);
+      }
+      job.status = 'error'; job.error = message; job.finishedAt = now(); persist();
     }
   }
 
@@ -541,8 +670,16 @@ export function createProxmoxLifecycleManager({
 
   // Boot reconcile for readdress reservations. Fire-and-forget so a slow or
   // unreachable NetBox cannot delay boot; awaited by _reconciled() in tests.
-  for (const job of chaseable) appendLog(job, `# interrupted at ${job.phase}: NetBox ip ${job.netboxIpId} may be in use by the container — check it by hand\n`);
-  if (chaseable.length) persist();
+  // It never starts or stops a guest, whatever the phase: a VM interrupted at
+  // shutdown or start is left as PVE has it.
+  for (const job of chaseable) {
+    const guest = job.kind === 'qemu' ? 'VM' : 'container';
+    appendLog(job, `# interrupted at ${job.phase}: NetBox ip ${job.netboxIpId} may be in use by the ${guest} — check it by hand\n`);
+  }
+  for (const job of orphaned) {
+    if (job.phase === 'shutdown') appendLog(job, '# interrupted at shutdown: the VM may have been shut down — nothing was written\n');
+  }
+  if (chaseable.length || orphaned.length) persist();
   const reconciled = orphaned.length
     ? (async () => { for (const job of orphaned) await releaseFreshAllocation(job); persist(); })()
     : Promise.resolve();

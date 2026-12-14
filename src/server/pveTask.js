@@ -1,3 +1,7 @@
+// A PVE call that answers a task id runs in the background and must be polled;
+// one that answers anything else (a synchronous config write answers null) is done.
+export const isUpid = (value) => typeof value === 'string' && value.startsWith('UPID:');
+
 // Shared PVE task poller for the provision and lifecycle job managers
 // (previously duplicated line-for-line in both). Tails the task log through
 // onLog, and tolerates up to maxPollFailures consecutive taskStatus errors —

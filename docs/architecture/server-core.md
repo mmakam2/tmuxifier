@@ -60,7 +60,7 @@ injected as arguments — that is what makes them testable without mocks. Follow
   `pane` branch passes, and `localShellActions.paneSnapshot` always. A device read (app, MCP) runs
   its own capture, so it can never return a screen from before keys the caller just sent.
 - `jobOrder.js` — `newestFirst` job comparator. `pveTask.js` — `pollPveTask`, the shared PVE task
-  poller.
+  poller, and `isUpid`, which tells a task id (poll it) from a synchronous answer (done).
 - `secretBox.js` — AES-256-GCM seal/open, key HKDF-derived from `cookieSecret`.
 - `tlsPin.js` — `tlsProbe`/`pinnedSocket`/`normFp`: pin mode verifies the fingerprint on each
   request's own connection instead of chain verification (used by Proxmox, NetBox, UniFi).
