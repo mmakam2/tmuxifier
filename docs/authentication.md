@@ -240,9 +240,11 @@ of your passkeys may approve. That section is the full description; in short:
 
 - When `sudo` waits, a Tmuxifier tab that is visible and focused shows **Approve sudo on this
   host?** with the command and terminal as the request states them, **Deny** and **Approve with
-  passkey**. The focus is never on a button, and nothing counts for the first 0.7 s, so typing
-  meant for the terminal cannot answer it. A denial, no tab to ask, or no answer in 60 seconds
-  leads to the password prompt.
+  passkey**. A denial, no tab to ask, or no answer in 60 seconds leads to the password prompt.
+- **Typing alone cannot approve.** An approval needs your passkey itself, with your PIN or
+  biometric. The dialog never puts the focus on a button and ignores every click and key for its
+  first 0.7 s. After that, Tab reaches the buttons and an Enter or Space pressed on one counts,
+  so keys typed blind into the page can deny a request or open the passkey sheet.
 - A root-owned helper on the host checks the passkey signature over its own nonce. The server
   only relays, and it refuses device tokens: the Android app and the MCP server can neither see
   nor answer a request.

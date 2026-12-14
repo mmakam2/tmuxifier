@@ -43,7 +43,9 @@ secrets or PII is gitignored **and ships with a placeholder counterpart** in the
 configuration (`/etc/tmuxifier-sudo/config.json`) and its state (`/var/lib/tmuxifier-sudo/`).
 They cannot live in the repo folder: the service user owns it, and root must never run or trust a
 file that user can write. The operator installs them by hand (`docs/DEPLOY.md`, "Passkey approval
-for sudo (optional)"); they hold no secret, and the server never reads or writes them.
+for sudo (optional)"), and the server never reads or writes them. They hold no credential (public
+keys, counters and a log); the log can hold what was typed on a `sudo` command line, readable by
+root only.
 
 ## Commands
 

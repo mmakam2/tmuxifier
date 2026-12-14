@@ -144,9 +144,11 @@ passkey removed in Settings keeps approving until the operator enrolls again. Th
 (`/usr/local/lib/tmuxifier-sudo/`), its configuration (`/etc/tmuxifier-sudo/config.json`) and its
 state (`/var/lib/tmuxifier-sudo/`) are root-owned and outside the repo folder and the sandbox's
 writable paths. Besides the helper's code and the configuration's names (the service user, the
-socket path, the relying party id, the state directory) they hold only public keys with their
-labels, sign counters, once-per-`sudo` marks and an approval log, which records approvals given,
-not commands that ran. No secret is among them. The claim is no worse than typing the password through the server, and better in that
+socket path, the relying party id, the state directory), they hold no credential (public keys,
+counters and a log); the log can hold what was typed on a `sudo` command line, readable by root
+only. The log records approvals given, not commands that ran; its command is the `sudo` command line as the root-run
+helper read it on the host, never the socket's text, so one that differs from what the prompt
+showed is a sign that something stood in front of the socket. The claim is no worse than typing the password through the server, and better in that
 nothing reusable crosses it; not that the host is safe from a compromised server.
 
 **Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
