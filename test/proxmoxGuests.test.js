@@ -47,9 +47,12 @@ test('actionsForGuest: a template offers nothing, in any state', () => {
   expect(actionsForGuest({ state: 'missing', template: true })).toEqual([]);
 });
 
-test('actionsForGuest: a non-template guest falls through to actionsForState', () => {
-  expect(actionsForGuest({ state: 'stopped', template: false })).toEqual(['start', 'deprovision']);
-  expect(actionsForGuest({ state: 'running', template: false })).toEqual(['shutdown', 'stop', 'reboot', 'deprovision']);
+test('actionsForGuest: a non-template guest takes the actions of its state, plus readdress when PVE can see it running or stopped', () => {
+  expect(actionsForGuest({ state: 'stopped', template: false })).toEqual(['start', 'readdress', 'deprovision']);
+  expect(actionsForGuest({ state: 'running', template: false })).toEqual(['shutdown', 'stop', 'reboot', 'readdress', 'deprovision']);
+  expect(actionsForGuest({ state: 'missing', template: false })).toEqual(actionsForState('missing'));
+  expect(actionsForGuest({ state: 'unknown', template: false })).toEqual([]);
+  expect(actionsForGuest({ state: 'mismatch', template: false })).toEqual([]);
 });
 
 test('kindLabel uses PVE shorthand', () => {
@@ -64,11 +67,14 @@ test('the filter matches the kind label the row displays', () => {
   expect(guestMatches(guest(), '')).toBe(true);
 });
 
-test('readdress is offered to a running or stopped container, before deprovision, and never to a VM, template, missing or unknown guest', () => {
+test('readdress is offered to a running or stopped guest of either kind, before deprovision, and never to a template, missing or unknown guest', () => {
   expect(actionsForGuest({ state: 'running', template: false, kind: 'lxc' })).toEqual(['shutdown', 'stop', 'reboot', 'readdress', 'deprovision']);
   expect(actionsForGuest({ state: 'stopped', template: false, kind: 'lxc' })).toEqual(['start', 'readdress', 'deprovision']);
   expect(actionsForGuest({ state: 'missing', template: false, kind: 'lxc' })).toEqual(['deprovision']);
   expect(actionsForGuest({ state: 'unknown', template: false, kind: 'lxc' })).toEqual([]);
-  expect(actionsForGuest({ state: 'running', template: false, kind: 'qemu' })).toEqual(['shutdown', 'stop', 'reboot', 'deprovision']);
+  expect(actionsForGuest({ state: 'running', template: false, kind: 'qemu' })).toEqual(['shutdown', 'stop', 'reboot', 'readdress', 'deprovision']);
+  expect(actionsForGuest({ state: 'stopped', template: false, kind: 'qemu' })).toEqual(['start', 'readdress', 'deprovision']);
+  expect(actionsForGuest({ state: 'missing', template: false, kind: 'qemu' })).toEqual(['deprovision']);
+  expect(actionsForGuest({ state: 'running', template: true, kind: 'qemu' })).toEqual([]);
   expect(actionsForGuest({ state: 'stopped', template: true, kind: 'lxc' })).toEqual([]);
 });

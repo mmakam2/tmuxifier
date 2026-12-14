@@ -237,9 +237,17 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   VM form's migration notes, three of which refuse Save, and `vmSaveBlocked`, which also holds
   Save until a template is chosen and its facts are in; the Template VM rows, where a saved template
   the cluster no longer lists by vmid **and** name stays selected as `(saved)`; the VM spec),
-  `proxmoxGuests.ts` (no lifecycle actions for `mismatch`/`unknown`/templates; readdress for
-  running/stopped LXC only),
-  `proxmoxReaddress.ts`, `proxmoxActivity.ts`, `lifecyclePoll.ts`,
+  `proxmoxGuests.ts` (no lifecycle actions for `mismatch`/`unknown`/templates; readdress for any
+  running/stopped guest, container or VM),
+  `proxmoxReaddress.ts` (the Re-address dialog, one for both kinds. Pure half: `readdressNoun`,
+  `readdressWarning(kind, state)` — a running VM is told Proxmox restarts it, its tmux sessions and
+  agents end and it comes back with new SSH host keys; a running container is re-plugged live; a
+  stopped guest takes the change at its next start — and `readdressSubmitLabel`, which reads
+  `Restart and re-address` for a running VM only. The request carries `expectState`, the state those
+  words were chosen from, so a guest that changed state under an open dialog is a 409 shown in the
+  dialog, never handled under the wrong words. A route refusal, such as a VM with no cloud-init
+  drive, is shown as the dialog's error and the Apply button stays disabled; unit tests
+  `test/proxmoxReaddress.test.js`), `proxmoxActivity.ts`, `lifecyclePoll.ts`,
   `proxmoxAssociation.ts` (Edit Box's Proxmox section. The box's stored link is only where it
   starts: a linked box's summary reads `GET /api/boxes/:id/proxmox` when it is built and every 10 s
   while the summary is what the section shows, so a migrated guest's node appears without a reload,
