@@ -1678,11 +1678,15 @@ test('POST /api/upload returns 413 over the configured limit and 502 on ssh fail
   expect(res.json().error).toContain('upload failed');
 });
 
-test('GET /api/boxes/:id/proxmox/net reads the container net0 through PVE and gates VMs and unlinked boxes', async () => {
+test('GET /api/boxes/:id/proxmox/net reads the container net0 through PVE, gates unlinked boxes and reads a VM through its cloud-init config', async () => {
   const stubs = proxmoxStubs();
   const configCalls = [];
   stubs.makeProxmoxClient = () => ({
-    guestConfig: async (kind, node, vmid) => { configCalls.push([kind, node, vmid]); return { hostname: 'dev-01', net0: 'name=eth0,bridge=vmbr0,gw=192.168.20.1,hwaddr=BC:24:11:AA:BB:CC,ip=192.168.20.5/24,tag=20,type=veth' }; },
+    guestConfig: async (kind, node, vmid) => {
+      configCalls.push([kind, node, vmid]);
+      if (kind === 'qemu') return { name: 'vm-01', net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=20', ipconfig0: 'ip=192.168.20.6/24,gw=192.168.20.1', ide2: 'ceph:vm-200-cloudinit,media=cdrom' };
+      return { hostname: 'dev-01', net0: 'name=eth0,bridge=vmbr0,gw=192.168.20.1,hwaddr=BC:24:11:AA:BB:CC,ip=192.168.20.5/24,tag=20,type=veth' };
+    },
   });
   const store = createStore({ dataDir: dir });
   const ct = await store.addBox({ host: '192.168.20.5', label: 'ct', proxmox: { hostId: 'H1', node: 'pve', vmid: 131, kind: 'lxc' } }, { trustedProxmox: true });
@@ -1696,26 +1700,50 @@ test('GET /api/boxes/:id/proxmox/net reads the container net0 through PVE and ga
   expect(res.statusCode).toBe(200);
   expect(res.json()).toEqual({ hostname: 'dev-01', bridge: 'vmbr0', vlan: 20, ip: '192.168.20.5/24', gateway: '192.168.20.1' });
   expect(configCalls).toEqual([['lxc', 'pve', 131]]);
-  expect((await app.inject({ method: 'GET', url: `/api/boxes/${vm.id}/proxmox/net`, headers })).statusCode).toBe(409);
+  const vmRes = await app.inject({ method: 'GET', url: `/api/boxes/${vm.id}/proxmox/net`, headers });
+  expect(vmRes.statusCode).toBe(200);
+  expect(vmRes.json()).toEqual({ hostname: 'vm-01', bridge: 'vmbr0', vlan: 20, ip: '192.168.20.6/24', gateway: '192.168.20.1' });
+  expect(configCalls).toContainEqual(['qemu', 'pve', 200]);
   expect((await app.inject({ method: 'GET', url: `/api/boxes/${plain.id}/proxmox/net`, headers })).statusCode).toBe(409);
   expect((await app.inject({ method: 'GET', url: '/api/boxes/nope/proxmox/net', headers })).statusCode).toBe(404);
-  expect(configCalls).toHaveLength(1); // the refusals never reached PVE
+  expect(configCalls).toHaveLength(2); // the refusals never reached PVE
 });
 
-test('GET /api/boxes/:id/proxmox/net maps a PVE failure to 502 and a config without net0 to 409', async () => {
+test('GET /api/boxes/:id/proxmox/net maps a PVE failure to 502 and a config without net0 or, for a VM, without a cloud-init drive to 409', async () => {
   const stubs = proxmoxStubs();
   let mode = 'throw';
-  stubs.makeProxmoxClient = () => ({ guestConfig: async () => { if (mode === 'throw') throw new Error('pveproxy down'); return { hostname: 'dev-01' }; } });
+  stubs.makeProxmoxClient = () => ({
+    guestConfig: async (kind) => {
+      if (mode === 'throw') throw new Error('pveproxy down');
+      if (kind !== 'qemu') return { hostname: 'dev-01' };
+      if (mode === 'nodrive') return { name: 'vm-01', net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=20', ipconfig0: 'ip=192.168.20.6/24,gw=192.168.20.1' };
+      if (mode === 'badnet') return { name: 'vm-01', net0: 'bridge', ide2: 'ceph:vm-200-cloudinit,media=cdrom' };
+      return { name: 'vm-01', ide2: 'ceph:vm-200-cloudinit,media=cdrom' };
+    },
+  });
   const store = createStore({ dataDir: dir });
   const ct = await store.addBox({ host: '192.168.20.5', label: 'ct', proxmox: { hostId: 'H1', node: 'pve', vmid: 131, kind: 'lxc' } }, { trustedProxmox: true });
+  const vm = await store.addBox({ host: '192.168.20.6', label: 'vm', proxmox: { hostId: 'H1', node: 'pve', vmid: 200, kind: 'qemu' } }, { trustedProxmox: true });
   app = await makeApp({ ...stubs, store });
   const cookie = await login();
   const headers = { cookie: `${cookie.name}=${cookie.value}` };
   const down = await app.inject({ method: 'GET', url: `/api/boxes/${ct.id}/proxmox/net`, headers });
   expect(down.statusCode).toBe(502);
   expect(down.json().error).toContain('pveproxy down');
+  const vmDown = await app.inject({ method: 'GET', url: `/api/boxes/${vm.id}/proxmox/net`, headers });
+  expect(vmDown.statusCode).toBe(502);
+  expect(vmDown.json().error).toContain('pveproxy down');
   mode = 'nonet';
   expect((await app.inject({ method: 'GET', url: `/api/boxes/${ct.id}/proxmox/net`, headers })).statusCode).toBe(409);
+  const noNet = await app.inject({ method: 'GET', url: `/api/boxes/${vm.id}/proxmox/net`, headers });
+  expect(noNet.statusCode).toBe(409);
+  expect(noNet.json().error).toBe('VM has no net0 interface');
+  mode = 'nodrive';
+  const noDrive = await app.inject({ method: 'GET', url: `/api/boxes/${vm.id}/proxmox/net`, headers });
+  expect(noDrive.statusCode).toBe(409);
+  expect(noDrive.json().error).toBe('VM has no cloud-init drive — its address cannot be changed from Tmuxifier');
+  mode = 'badnet'; // a net0 the parser refuses stays a 502, as for a container
+  expect((await app.inject({ method: 'GET', url: `/api/boxes/${vm.id}/proxmox/net`, headers })).statusCode).toBe(502);
 });
 
 test('POST /api/proxmox/lifecycle-jobs passes a readdress vlan through to the manager untouched', async () => {

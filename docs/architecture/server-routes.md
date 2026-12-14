@@ -80,12 +80,18 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `{ link, guest }`, the stored link as it then stands and the cluster's reading of the guest. 404
   unknown box, 409 unlinked; a cluster that cannot be read is a 200 whose `guest` is `unknown` with
   the `error`, the link untouched. Pinned by `test/proxmoxRoutes.test.js`.
-  `GET /api/boxes/:id/proxmox/net` reads a linked container's live `net0`.
+  `GET /api/boxes/:id/proxmox/net` is the Re-address dialog's read of a linked guest's live network,
+  `{ hostname, bridge, vlan, ip, gateway }`. A container answers from its `net0`; a VM from `net0`
+  (bridge, tag) and cloud-init's `ipconfig0` (`describeQemuNet`; `ip`/`gateway` are null for dhcp).
+  409 for an unlinked box, a container without `net0`, a VM without `net0` (`VM has no net0
+  interface`) and a VM without a cloud-init drive (`QEMU_NO_CLOUDINIT`: nothing would apply a
+  rewritten `ipconfig0`, so the dialog shows the reason and never enables Apply); 502 for a PVE
+  failure or a `net0` the parser refuses.
   `POST /api/proxmox/lifecycle-jobs` `{ boxId, action, confirmName?, vlan?, expectState? }`
   passes the body to `createJob` whole; `vlan` and `expectState` (`running`/`stopped`) belong to
-  `readdress` only (400 on any other action). `expectState` is required for a VM link (400) and a
-  409 `guest is now <state> — reopen Re-address` when the guest has moved since the dialog read
-  it; `proxmox-netbox.md` has the full rule.
+  `readdress` only (400 on any other action). `expectState` is required for a VM link (400); a
+  request whose state differs from the guest's is a 409 `guest is now <state> — reopen
+  Re-address`; `proxmox-netbox.md` has the full rule.
   `GET /api/proxmox/hosts/:id/nodes/:node/storage` answers `rootdir`/`vztmpl`/`images` groups
   (`images` rows carry PVE's `shared`). The preset form's two template reads,
   `GET /api/proxmox/hosts/:id/vm-templates` (`vmTemplatesOf`: the provision job's own rule, rows
