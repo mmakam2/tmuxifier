@@ -9,13 +9,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { makeAssertion, makeAuthenticator } from './helpers/webauthnFixtures.js';
+import {
+  HELPER, RP, SERVICE_USER, answerFor, approver, authenticator, cleanups, credentialOf, makeWorld, pamEnv, peer, runCleanups, runHelper,
+} from './helpers/hostSudoHelperBench.js';
+import { makeAuthenticator } from './helpers/webauthnFixtures.js';
 
-const HELPER = path.resolve(import.meta.dirname, '../deploy/tmuxifier-sudo-helper.mjs');
 const HELPER_URL = pathToFileURL(HELPER).href;
 
 let tmp;
@@ -44,11 +45,20 @@ function run(file, args = []) {
 }
 
 describe('a run of the helper as a script fails closed', () => {
-  test.each(['auth', 'enroll', 'bogus'])('by its real path with `%s` exits 1 and prints nothing', (arg) => {
+  test.each(['auth', 'bogus'])('by its real path with `%s` exits 1 and prints nothing', (arg) => {
     const r = run(HELPER, [arg]);
     expect(r.status).toBe(1);
     expect(r.stdout).toBe('');
     expect(r.stderr).toBe('');
+  });
+
+  // Unlike `auth`, `enroll` is run by a person at a terminal, so it says what
+  // was wrong, in one fixed line on stderr.
+  test('by its real path with `enroll` and nothing else exits 1 and explains on stderr only', () => {
+    const r = run(HELPER, ['enroll']);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/^[^\n]+\n$/);
   });
 
   test('by its real path with no arguments exits 1', () => {
@@ -104,8 +114,8 @@ describe('importing the helper runs nothing', () => {
 // The `auth` run: the real helper process, spawned the way `pam_exec` spawns
 // it (an environment of exactly the five PAM_* variables, stdin a pipe whose
 // write end is already closed), against a real unix socket peer and a real
-// fixture authenticator. Every test gets its own temp dir (a short path: unix
-// socket paths stop near 100 bytes) holding a 0700 config dir, a 0700 state
+// fixture authenticator. Every test gets its own world (test/helpers/
+// hostSudoHelperBench.js): a temp dir holding a 0700 config dir, a 0700 state
 // dir, the socket path and a COPY of the helper owned by this user and not
 // writable by group or others, because the helper refuses to run from a file
 // that is (a checkout made under umask 002 gives the tracked file mode 664).
@@ -119,9 +129,6 @@ describe('importing the helper runs nothing', () => {
 // to, and the approve test is the control showing the same fixture approves.
 // ---------------------------------------------------------------------------
 
-const RP = 'localhost';
-const ORIGIN = 'http://localhost';
-const SERVICE_USER = os.userInfo().username;
 const WAITING = 'waiting for approval in Tmuxifier\n';
 // Built from code points, not escapes or literals: a bidi override in a source
 // file is itself a hazard, and this file should be readable as it is.
@@ -129,12 +136,8 @@ const chars = (...codes) => String.fromCodePoint(...codes);
 const RLO = chars(0x202e);
 // What the helper puts at the end of a command line or terminal name it cut.
 const CUT = chars(0x2026);
-const authenticator = makeAuthenticator();
 
-const cleanups = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
+afterEach(runCleanups);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, ms = 5000) {
@@ -145,28 +148,11 @@ async function waitFor(predicate, ms = 5000) {
   }
 }
 
-const credentialOf = (auth, extra = {}) => ({
-  id: auth.id, label: 'laptop', alg: -7, jwk: auth.publicKey.export({ format: 'jwk' }), ...extra,
-});
-
-// A fresh world for one run. `over` replaces config fields.
+// A fresh world for one run, with a config written. `over` replaces config fields.
 function fresh(over = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-'));
-  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const cfgDir = path.join(dir, 'cfg');
-  const stateDir = path.join(dir, 'state');
-  fs.mkdirSync(cfgDir, { mode: 0o700 });
-  fs.mkdirSync(stateDir, { mode: 0o700 });
-  const helper = path.join(dir, 'helper.mjs');
-  fs.copyFileSync(HELPER, helper);
-  fs.chmodSync(helper, 0o644);
-  const world = {
-    dir, cfgDir, stateDir, helper,
-    socketPath: path.join(dir, 's'),
-    configPath: path.join(cfgDir, 'config.json'),
-  };
+  const world = makeWorld();
   world.config = {
-    version: 1, serviceUser: SERVICE_USER, socketPath: world.socketPath, rpId: RP, stateDir,
+    version: 1, serviceUser: SERVICE_USER, socketPath: world.socketPath, rpId: RP, stateDir: world.stateDir,
     credentials: [credentialOf(authenticator)], ...over,
   };
   writeConfig(world, world.config);
@@ -178,81 +164,12 @@ function writeConfig(world, config) {
   fs.writeFileSync(world.configPath, typeof config === 'string' ? config : JSON.stringify(config), { mode: 0o600 });
 }
 
-// What pam_exec hands the helper, and nothing else (M8).
-const pamEnv = (over = {}) => ({
-  PAM_RUSER: SERVICE_USER, PAM_SERVICE: 'sudo', PAM_TTY: '/dev/pts/9', PAM_TYPE: 'auth', PAM_USER: SERVICE_USER, ...over,
-});
-
-// `{ code, signal, stdout, stderr, ms }`. The default deadline is short so a
-// helper that hangs fails the test in seconds, not after the real 60 s.
-async function runHelper(world, { env = pamEnv(), args } = {}) {
-  const argv = args ?? ['--config', world.configPath, '--deadline-ms', '20000'];
-  const r = await new Promise((resolve, reject) => {
-    const started = Date.now();
-    const child = spawn(process.execPath, [world.helper, 'auth', ...argv], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-    child.stdin.end(); // how pam_exec runs it: stdin is at end-of-file at once (M9)
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.stderr.on('data', (d) => { stderr += d; });
-    const guard = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('the helper did not exit')); }, 30000);
-    child.on('error', reject);
-    child.on('close', (code, signal) => {
-      clearTimeout(guard);
-      resolve({ code, signal, stdout, stderr, ms: Date.now() - started });
-    });
-  });
-  expect(r.stderr, 'the helper writes nothing to stderr').toBe('');
-  return r;
-}
-
-// A listener on the config's socket path. `handler(req, reply, sock)` gets each
-// request object; `reply` writes an object as one JSON line, or a string raw.
-async function peer(world, handler = () => {}) {
-  const p = { requests: [], connections: 0, closedAt: [] };
-  const sockets = new Set();
-  const server = net.createServer((sock) => {
-    p.connections += 1;
-    sockets.add(sock);
-    sock.on('error', () => {});
-    sock.on('close', () => { sockets.delete(sock); p.closedAt.push(Date.now()); });
-    sock.setEncoding('utf8');
-    let buf = '';
-    sock.on('data', (d) => {
-      buf += d;
-      const i = buf.indexOf('\n');
-      if (i < 0) return;
-      const req = JSON.parse(buf.slice(0, i));
-      buf = buf.slice(i + 1);
-      p.requests.push(req);
-      handler(req, (msg) => sock.write(typeof msg === 'string' ? msg : `${JSON.stringify(msg)}\n`), sock);
-    });
-  });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(world.socketPath, resolve); });
-  cleanups.push(() => new Promise((resolve) => {
-    for (const s of sockets) s.destroy();
-    server.close(() => resolve());
-  }));
-  return p;
-}
-
-// What the browser would send back: the request's nonce signed for its rpId.
-function answerFor(req, { signCount = 1, auth = authenticator, ...over } = {}) {
-  const a = makeAssertion({
-    authenticator: auth, challenge: Buffer.from(req.nonce, 'base64url'), origin: ORIGIN, rpId: req.rpId, signCount, ...over,
-  });
-  const { clientDataJSON, authenticatorData, signature } = a.response;
-  return { v: 1, status: 'answer', id: a.id, clientDataJSON, authenticatorData, signature };
-}
-
-const approver = () => (req, reply) => reply(answerFor(req));
-
 // Runs the helper under a stand-in for `sudo` whose command line is
 // `<node> <script> <argument>`, so a test chooses what the helper reads from
 // /proc/<ppid>/cmdline. The stand-in starts the helper the way pam_exec does
-// and exits when it does. The peer answers `none`. Resolves once the stand-in
-// has gone: `{ p, script }`.
-async function runUnderParent(world, argument) {
+// and exits with the helper's own status. The peer answers `none`. Resolves
+// once the stand-in has gone: `{ p, script, code }`.
+async function runUnderParent(world, argument, env = pamEnv()) {
   const p = await peer(world, (req, reply) => reply({ v: 1, status: 'none' }));
   const script = path.join(world.dir, 'p.mjs');
   fs.writeFileSync(script, [
@@ -260,16 +177,16 @@ async function runUnderParent(world, argument) {
     'const a = JSON.parse(process.env.SPEC);',
     "const c = spawn(process.execPath, a.argv, { env: a.env, stdio: ['pipe', 'ignore', 'ignore'] });",
     'c.stdin.end();',
-    "c.on('close', () => process.exit(0));",
+    "c.on('close', (code) => process.exit(code ?? 1));",
   ].join('\n'));
-  const spec = { argv: [world.helper, 'auth', '--config', world.configPath, '--deadline-ms', '20000'], env: pamEnv() };
-  await new Promise((resolve, reject) => {
+  const spec = { argv: [world.helper, 'auth', '--config', world.configPath, '--deadline-ms', '20000'], env };
+  const code = await new Promise((resolve, reject) => {
     const parent = spawn(process.execPath, [script, argument], { env: { SPEC: JSON.stringify(spec) }, stdio: 'ignore' });
     const guard = setTimeout(() => { parent.kill('SIGKILL'); reject(new Error('the stand-in did not exit')); }, 30000);
     parent.on('error', reject);
-    parent.on('exit', () => { clearTimeout(guard); resolve(); });
+    parent.on('exit', (status) => { clearTimeout(guard); resolve(status); });
   });
-  return { p, script };
+  return { p, script, code };
 }
 
 // A refusal test: an approving peer is up, the run must still exit 1 with
@@ -718,22 +635,62 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       expect(p.requests[0].command).toBe(`${process.execPath} ${script} -i`);
     });
 
-    test('the 4096-byte limit counts bytes: a cut command of three-byte characters can push a request over it', async () => {
-      const ids = (n) => Array.from({ length: 3 }, (_, i) => credentialOf(authenticator, { id: `${'A'.repeat(n)}${i}` }));
-      // Control: a request of about 3.7 KB with an ordinary command is sent.
-      const fits = fresh({ credentials: ids(1100) });
-      const sent = await runUnderParent(fits, 'x');
+    // An id of exactly `len` base64url characters, made distinct by `i`. A
+    // length of 4n + 1 is not base64url at all and the helper refuses it.
+    const idOf = (len, i) => `${'A'.repeat(len - 1)}${i.toString(16)}`;
+    const credentialsOf = (ids) => ids.map((id) => credentialOf(authenticator, { id }));
+
+    // The limit is on the bytes of the request line, newline included. What the
+    // request weighs depends on this machine (the node binary's path and the
+    // temp dir are in the command line), so every size here is computed from
+    // `Buffer.byteLength` of the line the helper must build, never counted by
+    // hand: the id length that lands one step over the limit is searched for,
+    // and the step before it must be sent.
+    test('the 4096-byte limit counts bytes: a request just over it is not sent, one just under it is', async () => {
+      const snowman = chars(0x2603);
+      // The terminal name is cleaned to 63 snowmen and the mark: 64 characters
+      // of three bytes each, 128 bytes more than the same characters would be.
+      // The command stays ordinary, so this holds whatever the paths are.
+      const tty = snowman.repeat(100);
+      const cleanedTty = `${snowman.repeat(63)}${CUT}`;
+      const idsOf = (len) => [0, 1, 2].map((i) => idOf(len, i));
+      const lineFor = (ids, command) => `${JSON.stringify({
+        v: 1, nonce: 'A'.repeat(43), rpId: RP, credentialIds: ids, command, tty: cleanedTty,
+      })}\n`;
+      // The stand-in's command line, as the helper cleans and cuts it. Every
+      // world's dir has a name of the same length, so one probe stands for all.
+      const probe = fresh();
+      const full = `${process.execPath} ${path.join(probe.dir, 'p.mjs')} x`;
+      const command = full.length > 256 ? `${full.slice(0, 255)}${CUT}` : full;
+      const size = (len) => Buffer.byteLength(lineFor(idsOf(len), command));
+
+      let over = 4;
+      while (over % 4 === 1 || size(over) <= 4096) over += 1;
+      let under = over - 1;
+      while (under % 4 === 1) under -= 1;
+      expect(size(under)).toBeLessThanOrEqual(4096);
+      expect(size(over)).toBeGreaterThan(4096);
+      // The case is only worth anything if the request would fit were its
+      // characters counted instead of its bytes.
+      expect(lineFor(idsOf(over), command).length).toBeLessThanOrEqual(4096);
+
+      const env = pamEnv({ PAM_TTY: tty });
+      const fits = fresh();
+      writeConfig(fits, { ...fits.config, credentials: credentialsOf(idsOf(under)) });
+      const sent = await runUnderParent(fits, 'x', env);
       expect(sent.p.requests).toHaveLength(1);
-      expect(Buffer.byteLength(JSON.stringify(sent.p.requests[0]))).toBeLessThan(4096);
-      // The same config under a parent whose command line is 300 snowmen: the
-      // command is 255 characters and a mark, 768 bytes, and the line is over.
-      const over = fresh({ credentials: ids(1100) });
-      const refused = await runUnderParent(over, chars(0x2603).repeat(300));
+      expect(sent.p.requests[0].tty).toBe(cleanedTty);
+      expect(Buffer.byteLength(`${JSON.stringify(sent.p.requests[0])}\n`)).toBe(size(under));
+
+      const exceeds = fresh();
+      writeConfig(exceeds, { ...exceeds.config, credentials: credentialsOf(idsOf(over)) });
+      const refused = await runUnderParent(exceeds, 'x', env);
       expect(refused.p.connections).toBe(0);
+      expect(refused.code).toBe(1);
     });
 
     test('a request that would exceed 4096 bytes is not sent: exit 1', async () => {
-      const credentials = Array.from({ length: 16 }, (_, i) => credentialOf(authenticator, { id: `${'A'.repeat(1300)}${i.toString(16)}` }));
+      const credentials = credentialsOf(Array.from({ length: 16 }, (_, i) => idOf(1300, i)));
       const world = fresh({ credentials });
       const p = await peer(world, approver());
       const r = await runHelper(world);
@@ -743,7 +700,7 @@ describe('the `auth` run', { timeout: 30000 }, () => {
     });
 
     test('a request of many credentials that still fits is sent whole', async () => {
-      const credentials = Array.from({ length: 8 }, (_, i) => credentialOf(authenticator, { id: `${'A'.repeat(300)}${i}` }));
+      const credentials = credentialsOf(Array.from({ length: 8 }, (_, i) => idOf(300, i)));
       credentials.push(credentialOf(authenticator));
       const world = fresh({ credentials });
       const p = await peer(world, (req, reply) => reply(answerFor(req)));
@@ -822,6 +779,28 @@ describe('the `auth` run', { timeout: 30000 }, () => {
     });
 
     const good = () => credentialOf(authenticator);
+
+    // Rider 1 (checkCredential): an id the server could never have sent back as
+    // a credential id is a fault of the file, and so is a list that names one
+    // credential twice (which of the two keys would approve is not defined).
+    test('a credential id of 4n + 1 characters, which no base64url text can have, is exit 1 and no connection', async () => {
+      const world = fresh();
+      writeConfig(world, { ...world.config, credentials: [good(), { ...good(), id: 'AAAAA' }] });
+      await expectRefusedBeforeConnecting(world);
+    });
+
+    test.each([['+'], ['/'], ['=']])('a credential id with %s in it (not base64url) is exit 1 and no connection', async (ch) => {
+      const world = fresh();
+      writeConfig(world, { ...world.config, credentials: [good(), { ...good(), id: `AA${ch}A` }] });
+      await expectRefusedBeforeConnecting(world);
+    });
+
+    test('two credentials with the same id are exit 1 and no connection', async () => {
+      const world = fresh();
+      writeConfig(world, { ...world.config, credentials: [good(), { ...good(), label: 'the same id again' }] });
+      await expectRefusedBeforeConnecting(world);
+    });
+
     test.each([
       ['another version', { version: 2 }],
       ['no version', { version: undefined }],
@@ -944,9 +923,34 @@ describe('loadConfig', () => {
 
 describe('the helper source keeps one way to approve', () => {
   const src = fs.readFileSync(HELPER, 'utf8');
-  test('exit code 0 is assigned in exactly one place and process.exit is never called', () => {
-    expect(src.match(/exitCode\s*=\s*0\b/g)).toHaveLength(1);
+  // `auth`: 0 means "approved, become root". `enroll`: 0 means "the configuration
+  // is in place". Each is the last statement of its own run and the only
+  // assignment of 0 there; nothing else in the file may set it.
+  test('exit code 0 is assigned in exactly two places, the last statement of each run, and process.exit is never called', () => {
+    expect(src.match(/exitCode\s*=\s*0\b/g)).toHaveLength(2);
     expect(src).not.toMatch(/process\.exit\s*\(/);
+    for (const fn of ['async function runAuth(', 'async function runEnroll(']) {
+      const start = src.indexOf(fn);
+      expect(start, fn).toBeGreaterThan(-1);
+      const body = src.slice(start, src.indexOf('\n}\n', start));
+      expect(body.match(/exitCode\s*=\s*0\b/g), fn).toHaveLength(1);
+      expect(body.trimEnd().endsWith('process.exitCode = 0;'), `${fn} ends with it`).toBe(true);
+    }
+  });
+
+  // The `auth` run reads one JSON file it trusts and one line from a socket it
+  // does not; it has no use for a CBOR reader and must never grow one.
+  test('the verification core, the `auth` run and the configuration reader contain no CBOR reader and no key conversion', () => {
+    // From the first line of code (the file's own header says where the reader
+    // is) to the header of the reader.
+    const start = src.indexOf('export const PROTOCOL_VERSION');
+    const end = src.indexOf('// The COSE key reader');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const auth = src.slice(start, end);
+    expect(auth).toContain('async function runAuth(');
+    expect(auth).not.toMatch(/cbor|cose/i);
+    expect(auth).not.toContain('readItem');
   });
 
   test.each([[HELPER], [import.meta.filename]])('%s holds no raw control, bidi or separator character', (file) => {

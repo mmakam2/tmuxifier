@@ -10,9 +10,11 @@
 // moved or tampered with. Do not import from src/server/ even though the login
 // verifier (src/server/webauthn.js) has the same rules; a test pins this.
 //
-// The file has two parts: the verification core, and below it the `auth` run
+// The file has three parts: the verification core, and below it the `auth` run
 // that PAM executes (configuration, the once-per-`sudo` mark, the socket
-// exchange, the records).
+// exchange, the records); then the `enroll` run an operator starts once, with
+// `sudo`, to write that configuration from the server's passkey store, and the
+// COSE key reader it needs. The `auth` run reads no CBOR; a test pins that.
 //
 // The verification core mirrors `makeOriginCheck` and
 // `verifyAssertion` of src/server/webauthn.js:
@@ -35,6 +37,7 @@ import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 export const PROTOCOL_VERSION = 1;
@@ -56,6 +59,9 @@ const MIN_NONCE_BYTES = 16;
 
 const b64uChars = (bytes) => Math.ceil((bytes * 4) / 3);
 const B64U = /^[A-Za-z0-9_-]+$/;
+// Text that base64url can have written: its alphabet, and a length that leaves
+// no dangling single character (Buffer.from would drop that silently).
+const isB64u = (text) => typeof text === 'string' && B64U.test(text) && text.length % 4 !== 1;
 
 // Same rule as `makeOriginCheck` in src/server/webauthn.js, plus a refusal of
 // any origin that is not a string (a one-element array would otherwise be
@@ -73,7 +79,7 @@ function decodeField(value, maxChars) {
   if (typeof value !== 'string' || value.length === 0 || value.length > maxChars) throw new Error('malformed answer');
   // A dangling single character cannot be base64url; Buffer.from would drop it
   // silently instead of refusing.
-  if (value.length % 4 === 1 || !B64U.test(value)) throw new Error('malformed answer');
+  if (!isB64u(value)) throw new Error('malformed answer');
   return Buffer.from(value, 'base64url');
 }
 
@@ -213,13 +219,17 @@ const KEY_TYPES = new Map([[-7, ['EC', 'P-256']], [-8, ['OKP', 'Ed25519']], [-25
 function checkCredential(c) {
   const bad = () => new Error('bad configuration');
   if (!isObject(c) || typeof c.id !== 'string' || typeof c.label !== 'string') throw bad();
-  if (!B64U.test(c.id) || c.id.length > b64uChars(MAX_ID_BYTES)) throw bad();
+  if (!isB64u(c.id) || c.id.length > b64uChars(MAX_ID_BYTES)) throw bad();
   const want = KEY_TYPES.get(c.alg);
   if (!want || !isObject(c.jwk) || c.jwk.kty !== want[0] || (want[1] !== null && c.jwk.crv !== want[1])) throw bad();
   // A key that will not import is a fault of the file, found now and not in
   // the middle of an approval.
   try { createPublicKey({ key: c.jwk, format: 'jwk' }); } catch { throw bad(); }
 }
+
+// Owned by `euid` and writable by neither group nor others: what the helper's
+// own file, its configuration and that file's directory must be.
+const isClosed = (st, euid) => st.uid === euid && (st.mode & 0o022) === 0;
 
 // Reads and validates the root-owned configuration. `euid` is the uid that
 // must own the file, its directory and this script: root under PAM, the
@@ -229,17 +239,16 @@ function checkCredential(c) {
 export function loadConfig(configPath, { euid }) {
   const bad = () => new Error('bad configuration');
   if (typeof configPath !== 'string' || !path.isAbsolute(configPath) || !Number.isInteger(euid)) throw bad();
-  const closed = (st) => st.uid === euid && (st.mode & 0o022) === 0;
 
-  if (!closed(fs.statSync(fileURLToPath(import.meta.url)))) throw new Error('unsafe helper file');
+  if (!isClosed(fs.statSync(fileURLToPath(import.meta.url)), euid)) throw new Error('unsafe helper file');
   const dir = fs.statSync(path.dirname(configPath));
-  if (!dir.isDirectory() || !closed(dir)) throw new Error('unsafe configuration directory');
+  if (!dir.isDirectory() || !isClosed(dir, euid)) throw new Error('unsafe configuration directory');
 
   let text;
   const fd = fs.openSync(configPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     const st = fs.fstatSync(fd);
-    if (!st.isFile() || !closed(st) || st.size > MAX_CONFIG_BYTES) throw new Error('unsafe configuration file');
+    if (!st.isFile() || !isClosed(st, euid) || st.size > MAX_CONFIG_BYTES) throw new Error('unsafe configuration file');
     text = fs.readFileSync(fd, 'utf8');
   } finally {
     fs.closeSync(fd);
@@ -252,7 +261,13 @@ export function loadConfig(configPath, { euid }) {
   if (!nonEmpty(config.socketPath) || !path.isAbsolute(config.socketPath)) throw bad();
   if (!nonEmpty(config.stateDir) || !path.isAbsolute(config.stateDir)) throw bad();
   if (!Array.isArray(config.credentials) || config.credentials.length === 0) throw bad();
-  for (const c of config.credentials) checkCredential(c);
+  // Two entries with one id would leave it undefined which key approves.
+  const ids = new Set();
+  for (const c of config.credentials) {
+    checkCredential(c);
+    if (ids.has(c.id)) throw bad();
+    ids.add(c.id);
+  }
   return config;
 }
 
@@ -584,6 +599,388 @@ async function runAuth(args) {
   process.exitCode = 0;
 }
 
+// ---------------------------------------------------------------------------
+// The COSE key reader. Only `enroll` uses it (the `auth` run reads no CBOR, and
+// a test pins that): the server stores a passkey's public key as a COSE_Key,
+// a CBOR map, and `enroll` turns it into the JWK the configuration holds.
+//
+// The bytes come out of the passkey store, which the service user can write,
+// so nothing in them is trusted. The reader knows only what a COSE key for
+// the three supported algorithms is made of: unsigned and negative integers,
+// byte strings, text strings and maps. Everything else (arrays, tags, floats,
+// simple values, indefinite lengths, eight-byte lengths) throws, and so does a
+// map nested deeper than COSE_MAX_DEPTH. A declared length is compared with the
+// bytes that are really there before anything is sliced or looped over, so no
+// length a file claims can read past the buffer or make the reader do more work
+// than the file has bytes. Errors are the one fixed string below.
+// ---------------------------------------------------------------------------
+
+const COSE_MAX_BYTES = 2048; // an RSA-8192 key is about 1050
+const COSE_MAX_DEPTH = 8;
+const RSA_MIN_MODULUS_BYTES = 256; // 2048 bits, the login verifier's floor
+const RSA_MAX_MODULUS_BYTES = 1024;
+const RSA_MAX_EXPONENT_BYTES = 8;
+
+const badKey = () => new Error('bad key');
+
+// The head of one data item: its major type and its argument (a value or a
+// length). Only the forms that carry the argument in the head byte or in one,
+// two or four bytes after it exist here; the eight-byte form, the
+// indefinite-length form and the reserved ones throw.
+function readCborHead(buf, pos) {
+  if (pos >= buf.length) throw badKey();
+  const major = buf[pos] >> 5;
+  const info = buf[pos] & 0x1f;
+  if (info < 24) return [major, info, pos + 1];
+  const size = { 24: 1, 25: 2, 26: 4 }[info];
+  if (size === undefined || pos + 1 + size > buf.length) throw badKey();
+  return [major, buf.readUIntBE(pos + 1, size), pos + 1 + size];
+}
+
+// One data item and the position after it. Maps have integer or text keys, once
+// each.
+function readCborItem(buf, pos, depth) {
+  if (depth > COSE_MAX_DEPTH) throw badKey();
+  const [major, arg, next] = readCborHead(buf, pos);
+  if (major === 0) return [arg, next];
+  if (major === 1) return [-1 - arg, next];
+  if (major === 2 || major === 3) {
+    if (arg > buf.length - next) throw badKey();
+    const bytes = buf.subarray(next, next + arg);
+    return [major === 2 ? bytes : bytes.toString('utf8'), next + arg];
+  }
+  if (major === 5) {
+    // An entry takes two bytes at least, so a count above half of what is left
+    // is a lie, and is refused before the loop that would believe it.
+    if (arg * 2 > buf.length - next) throw badKey();
+    const map = new Map();
+    let at = next;
+    for (let i = 0; i < arg; i += 1) {
+      const [key, afterKey] = readCborItem(buf, at, depth + 1);
+      if (typeof key !== 'number' && typeof key !== 'string') throw badKey();
+      const [value, afterValue] = readCborItem(buf, afterKey, depth + 1);
+      if (map.has(key)) throw badKey();
+      map.set(key, value);
+      at = afterValue;
+    }
+    return [map, at];
+  }
+  throw badKey();
+}
+
+const isBytesOf = (value, length) => Buffer.isBuffer(value) && value.length === length;
+
+// A COSE_Key as the server stores it (exactly the map, no bytes after it) to
+// `{ alg, jwk }`: ES256 on P-256 (`-7`), Ed25519 (`-8`) or RS256 (`-257`).
+// The labels are those of the login verifier's `coseMapToKey`, and so are the
+// key rules; the RSA modulus floor is the same 2048 bits. A label the key does
+// not use is ignored. A key that node:crypto will not import is refused here,
+// so what comes back is always a key.
+export function coseToJwk(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > COSE_MAX_BYTES) throw badKey();
+  const [map, end] = readCborItem(bytes, 0, 0);
+  if (!(map instanceof Map) || end !== bytes.length) throw badKey();
+  const kty = map.get(1);
+  const alg = map.get(3);
+  const b64 = (buf) => buf.toString('base64url');
+  let jwk;
+  if (alg === -7) {
+    const x = map.get(-2);
+    const y = map.get(-3);
+    if (kty !== 2 || map.get(-1) !== 1 || !isBytesOf(x, 32) || !isBytesOf(y, 32)) throw badKey();
+    jwk = { kty: 'EC', crv: 'P-256', x: b64(x), y: b64(y) };
+  } else if (alg === -8) {
+    const x = map.get(-2);
+    if (kty !== 1 || map.get(-1) !== 6 || !isBytesOf(x, 32)) throw badKey();
+    jwk = { kty: 'OKP', crv: 'Ed25519', x: b64(x) };
+  } else if (alg === -257) {
+    const n = map.get(-1);
+    const e = map.get(-2);
+    if (kty !== 3 || !Buffer.isBuffer(n) || !Buffer.isBuffer(e)) throw badKey();
+    // A real modulus of this size has its top bit set, so a leading zero byte
+    // is a smaller key in disguise. An exponent below 3, or an even one, is
+    // not an RSA public exponent: with 1 anyone can forge a signature.
+    if (n.length < RSA_MIN_MODULUS_BYTES || n.length > RSA_MAX_MODULUS_BYTES || n[0] === 0) throw badKey();
+    if (e.length === 0 || e.length > RSA_MAX_EXPONENT_BYTES) throw badKey();
+    const exponent = BigInt(`0x${e.toString('hex')}`);
+    if (exponent < 3n || (exponent & 1n) === 0n) throw badKey();
+    jwk = { kty: 'RSA', n: b64(n), e: b64(e) };
+  } else {
+    throw badKey();
+  }
+  try { createPublicKey({ key: jwk, format: 'jwk' }); } catch { throw badKey(); }
+  return { alg, jwk };
+}
+
+// What the operator compares with what the browser shows: SHA-256 of the key's
+// SubjectPublicKeyInfo, in base64 without padding.
+function fingerprintOf(jwk) {
+  const der = createPublicKey({ key: jwk, format: 'jwk' }).export({ type: 'spki', format: 'der' });
+  return `SHA256:${createHash('sha256').update(der).digest('base64').replace(/=+$/, '')}`;
+}
+
+// ---------------------------------------------------------------------------
+// The `enroll` run: what an operator starts once, with `sudo`, to write the
+// configuration the `auth` run reads, from the server's passkey store.
+//
+//   enroll --passkeys <file> --service-user <name> --socket <path> --config <path>
+//          [--state-dir <dir>] (--all | --pick <n,n>)
+//
+// With neither --all nor --pick and a terminal on stdin it lists the passkeys
+// and asks.
+//
+// The passkey store lives in a directory the service user owns, so everything
+// in it is hostile text on root's terminal: it is read with a size cap and
+// without following a link, every label is passed through `cleanContext` before
+// it is printed or stored, dates are printed only as a `YYYY-MM-DD` formatted
+// here from a validated number, ids and keys are validated and never printed,
+// and every message is a fixed string. The operator is shown a fingerprint of
+// each key, and approves what is listed.
+//
+// Nothing is written until everything has been checked. The configuration is
+// then written beside its final name, checked by `loadConfig` (the code that
+// will read it), and renamed into place; the state directory the `auth` run
+// needs is created (0700) just before that. Exit status 0 is set in one place,
+// after the rename; every other way out is 1.
+// ---------------------------------------------------------------------------
+
+const DEFAULT_STATE_DIR = '/var/lib/tmuxifier-sudo';
+const MAX_STORE_BYTES = 1 << 20;
+const MAX_STORE_ENTRIES = 256; // far above any real store; bounds what is printed
+const MAX_ENROLLED = 16; // the relay accepts at most 16 credential ids
+const LATEST_DATE_MS = 253402300799999; // 9999-12-31T23:59:59.999Z
+const RP_ID = /^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+const SERVICE_USER_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
+const PICK_LIST = /^[1-9][0-9]{0,2}(,[1-9][0-9]{0,2})*$/;
+const ENROLL_USAGE = 'usage: enroll --passkeys <file> --service-user <name> --socket <path> --config <path> [--state-dir <dir>] (--all | --pick <n,n>)';
+
+// A refusal the operator is told about: its message is fixed text.
+class EnrollError extends Error {}
+const refusal = (message) => new EnrollError(message);
+
+const enrollValueFlags = new Map([
+  ['--passkeys', 'passkeys'], ['--service-user', 'serviceUser'], ['--socket', 'socket'],
+  ['--config', 'config'], ['--state-dir', 'stateDir'], ['--pick', 'pick'],
+]);
+
+function parseEnrollArgs(args) {
+  const out = { all: false };
+  for (let i = 0; i < args.length; i += 1) {
+    const key = args[i];
+    if (key === '--all') {
+      if (out.all) throw refusal(ENROLL_USAGE);
+      out.all = true;
+    } else if (enrollValueFlags.has(key)) {
+      const name = enrollValueFlags.get(key);
+      i += 1;
+      if (out[name] !== undefined || typeof args[i] !== 'string') throw refusal(ENROLL_USAGE);
+      out[name] = args[i];
+    } else {
+      throw refusal(ENROLL_USAGE);
+    }
+  }
+  out.stateDir ??= DEFAULT_STATE_DIR;
+  const absolute = (v) => typeof v === 'string' && path.isAbsolute(v) && !v.includes('\0');
+  if (![out.passkeys, out.socket, out.config, out.stateDir].every(absolute)) throw refusal(ENROLL_USAGE);
+  if (typeof out.serviceUser !== 'string' || !SERVICE_USER_NAME.test(out.serviceUser)) throw refusal(ENROLL_USAGE);
+  if (out.all && out.pick !== undefined) throw refusal(ENROLL_USAGE);
+  return out;
+}
+
+// The passkey store as parsed JSON. Opened without following a link and without
+// blocking on a pipe; it must be a regular file of at most MAX_STORE_BYTES, and
+// the read itself stops one byte past that, in case it grew since the check.
+function readStoreFile(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch {
+    throw refusal('cannot open the passkeys file');
+  }
+  let text;
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_STORE_BYTES) throw refusal('the passkeys file is not a regular file of at most 1 MiB');
+    const buf = Buffer.alloc(MAX_STORE_BYTES + 1);
+    let have = 0;
+    while (have < buf.length) {
+      const got = fs.readSync(fd, buf, have, buf.length - have, null);
+      if (got === 0) break;
+      have += got;
+    }
+    if (have > MAX_STORE_BYTES) throw refusal('the passkeys file is not a regular file of at most 1 MiB');
+    text = buf.toString('utf8', 0, have);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw refusal('the passkeys file is not valid JSON');
+  }
+}
+
+const dateOf = (ms) => (Number.isInteger(ms) && ms >= 0 && ms <= LATEST_DATE_MS ? new Date(ms).toISOString().slice(0, 10) : '-');
+
+// One store entry as `{ credential, shown, date, fingerprint }`, or null when it
+// cannot be used. The entry's own `alg`, if it has one, must be the key's.
+function readEntry(raw) {
+  try {
+    if (!isObject(raw) || !isB64u(raw.id) || typeof raw.publicKey !== 'string') return null;
+    if (raw.publicKey.length > b64uChars(COSE_MAX_BYTES) || !isB64u(raw.publicKey)) return null;
+    const { alg, jwk } = coseToJwk(Buffer.from(raw.publicKey, 'base64url'));
+    if (raw.alg !== undefined && raw.alg !== alg) return null;
+    const label = cleanContext(raw.label, MAX_LABEL_CHARS);
+    const credential = { id: raw.id, label, alg, jwk };
+    // The very check the configuration reader will apply.
+    checkCredential(credential);
+    return { credential, shown: label === '' ? '(no label)' : label, date: dateOf(raw.created), fingerprint: fingerprintOf(jwk) };
+  } catch {
+    return null;
+  }
+}
+
+// `{ rpId, entries, skipped }` from the parsed store.
+function readStore(store) {
+  if (!isObject(store)) throw refusal('the passkeys file does not hold a passkey store');
+  if (typeof store.rpId !== 'string' || !RP_ID.test(store.rpId)) throw refusal('the passkeys file has no usable relying party id');
+  if (!Array.isArray(store.credentials) || store.credentials.length === 0) throw refusal('the passkeys file holds no passkeys');
+  if (store.credentials.length > MAX_STORE_ENTRIES) throw refusal('the passkeys file holds too many passkeys');
+  // A repeated id is not something the store writes (it replaces by id); a file
+  // that has one has been edited.
+  const seen = new Set();
+  for (const raw of store.credentials) {
+    if (!isObject(raw) || typeof raw.id !== 'string') continue;
+    if (seen.has(raw.id)) throw refusal('the passkeys file lists one passkey twice');
+    seen.add(raw.id);
+  }
+  const entries = store.credentials.map(readEntry).filter((e) => e !== null);
+  if (entries.length === 0) throw refusal('the passkeys file holds no passkey that can be used');
+  return { rpId: store.rpId, entries, skipped: store.credentials.length - entries.length };
+}
+
+function listLines(entries) {
+  const width = Math.max(...entries.map((e) => e.shown.length));
+  return entries.map((e, i) => `${String(i + 1).padStart(2)}. ${e.shown.padEnd(width)}  ${e.date}  ${e.fingerprint}`);
+}
+
+// "1,3" to [1, 3]: whole numbers of the list, each once, in list order.
+function parseSelection(text, count) {
+  if (typeof text !== 'string' || !PICK_LIST.test(text)) throw refusal('choose passkeys by their numbers in the list, such as 1,3, or all');
+  const picked = text.split(',').map(Number);
+  if (new Set(picked).size !== picked.length || picked.some((n) => n > count)) throw refusal('choose each passkey of the list once, by its number');
+  return picked.sort((a, b) => a - b);
+}
+
+function askLine(prompt) {
+  return new Promise((resolve) => {
+    // Cooked mode: the terminal does its own editing and echo.
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+    let answered = false;
+    rl.once('close', () => { if (!answered) resolve(null); });
+    rl.question(prompt, (answer) => { answered = true; rl.close(); resolve(answer.slice(0, 1024)); });
+  });
+}
+
+async function chooseEntries(options, count) {
+  const every = Array.from({ length: count }, (_, i) => i + 1);
+  let picked;
+  if (options.all) {
+    picked = every;
+  } else if (options.pick !== undefined) {
+    picked = parseSelection(options.pick, count);
+  } else {
+    if (!process.stdin.isTTY) throw refusal('say which passkeys with --all or --pick <n,n>: there is no terminal to ask on');
+    const answer = await askLine('Enroll which passkeys? Numbers separated by commas, or "all": ');
+    if (answer === null) throw refusal('no passkey was chosen');
+    picked = answer.trim() === 'all' ? every : parseSelection(answer.trim(), count);
+  }
+  if (picked.length > MAX_ENROLLED) throw refusal(`at most ${MAX_ENROLLED} passkeys can be enrolled: choose fewer with --pick`);
+  return picked;
+}
+
+function makeDirIfMissing(dir, mode) {
+  try {
+    fs.mkdirSync(dir, { mode });
+    fs.chmodSync(dir, mode); // the umask has no say in it
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+  }
+}
+
+// The directory the `auth` run keeps its records in must exist before that run
+// starts (it creates only what is below it). Made here with mode 0700, or left
+// as it is when it is already ours and closed to group and others.
+function ensureStateDir(dir, euid) {
+  let st;
+  try {
+    st = fs.statSync(dir);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (st === undefined) {
+    fs.mkdirSync(dir, { mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+    return;
+  }
+  try { checkPrivateDir(st, euid); } catch { throw refusal('the state directory is not a directory of this user that others cannot write'); }
+}
+
+// Writes the configuration beside its name, checks it with the reader that will
+// use it, makes the state directory, and renames it into place. Any failure
+// removes what it wrote. A symlink at the final name is replaced, not followed.
+function writeEnrolment({ config, configPath, stateDir, euid }) {
+  makeDirIfMissing(path.dirname(configPath), 0o755);
+  const tmp = path.join(path.dirname(configPath), `.${path.basename(configPath)}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
+  let fd;
+  try {
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644);
+    fs.fchmodSync(fd, 0o644);
+    fs.writeFileSync(fd, `${JSON.stringify(config, null, 2)}\n`);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    try { loadConfig(tmp, { euid }); } catch { throw refusal('the configuration written would not be accepted by the auth run'); }
+    ensureStateDir(stateDir, euid);
+    fs.renameSync(tmp, configPath);
+  } catch (e) {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* nothing to do */ } }
+    try { fs.unlinkSync(tmp); } catch { /* it may not exist */ }
+    throw e;
+  }
+}
+
+async function runEnroll(args) {
+  const out = (text) => process.stdout.write(text);
+  const euid = process.geteuid();
+  const options = parseEnrollArgs(args);
+  // The `auth` run refuses to start from a helper file that is not closed like
+  // this, so a configuration for it would never be read: say so before writing.
+  if (!isClosed(fs.statSync(fileURLToPath(import.meta.url)), euid)) {
+    throw refusal('this helper file is not owned by the current user, or others can write it');
+  }
+
+  const { rpId, entries, skipped } = readStore(readStoreFile(options.passkeys));
+  if (skipped > 0) process.stderr.write(`skipped ${skipped} ${skipped === 1 ? 'entry' : 'entries'} of the passkeys file that cannot be used\n`);
+  out(`Passkeys of ${rpId}:\n${listLines(entries).join('\n')}\n`);
+
+  const picked = await chooseEntries(options, entries.length);
+  const config = {
+    version: 1,
+    serviceUser: options.serviceUser,
+    socketPath: options.socket,
+    rpId,
+    stateDir: options.stateDir,
+    credentials: picked.map((n) => entries[n - 1].credential),
+  };
+  writeEnrolment({ config, configPath: options.config, stateDir: options.stateDir, euid });
+
+  out(`enrolled ${picked.length} of ${entries.length} passkeys (${picked.join(', ')}) for ${rpId}\n`);
+  // The one place in this run where the status becomes 0, and its last
+  // statement: the configuration has been renamed into place.
+  process.exitCode = 0;
+}
+
 // Under `auth sufficient pam_exec.so` an exit status of 0 IS an approval, so
 // the command line must fail closed. Node gives `import.meta.url` the resolved
 // real path but leaves `process.argv[1]` as typed, so comparing them directly
@@ -619,5 +1016,21 @@ if (isMainScript() || process.argv[2] === 'auth' || process.argv[2] === 'enroll'
     // unsettled await and say so on stderr.
     runAuth(process.argv.slice(3)).catch(refuse);
   }
-  // The `enroll` run is added by a later task.
+  if (process.argv[2] === 'enroll') {
+    // `enroll` is run by a person, so it says what went wrong, in a fixed line:
+    // what it says never comes from the passkey store, and a system error only
+    // contributes its code.
+    const report = (e) => {
+      process.exitCode = 1;
+      try {
+        const code = typeof e?.code === 'string' && /^[A-Z0-9_]{1,24}$/.test(e.code) ? ` (${e.code})` : '';
+        process.stderr.write(`tmuxifier-sudo-helper enroll: ${e instanceof EnrollError ? e.message : `failed${code}`}\n`);
+      } catch { /* nobody is listening */ }
+    };
+    process.stdout.on('error', () => {});
+    process.stderr.on('error', () => {});
+    process.on('uncaughtException', report);
+    process.on('unhandledRejection', report);
+    runEnroll(process.argv.slice(3)).catch(report);
+  }
 }
