@@ -87,9 +87,9 @@ Every tool returns compact text. Ids come from `list_boxes` / `list_jobs` / `lis
 | `read_pane` | The visible text of a box's configured session — its active pane — plus scrollback (`lines`, default 200). The first line names the pane captured (`pane:%N`, when tmux reports which pane it read) and that pane's agent state. On an alternate-screen app like Claude Code only the visible screen is returned. |
 | `box_health` | Latest health sample and recent events for one box, with its agent panes listed as `list_boxes` lists them. |
 | `list_fleet_scripts` | Saved Fleet Command scripts with their bodies. |
-| `list_presets` | Proxmox presets, one line each: id, name, `CT` or `VM`, host and node, then a container's OS template (`template=…`) or the template VM a VM is cloned from (`clone-of=<vmid> <name>`; a VM preset with no node of its own reads `node=template node`), size and network — the inputs to `provision_guest`. |
+| `list_presets` | Proxmox presets, one line each: id, name, `CT` or `VM`, host and node, then a container's OS template (`template=…`) or the template VM a VM is cloned from (`clone-of=<vmid> <name>`; a VM preset with no node of its own reads `node=template node`), size and network, and a trailing `ha` when the preset adds its VMs to Proxmox HA — the inputs to `provision_guest`. |
 | `list_guests` | Linked Proxmox guests: CT/VM, vmid, node, state, template flag. |
-| `list_jobs` | Fleet, setup, provision and lifecycle jobs newest first (`kind` filters). |
+| `list_jobs` | Fleet, setup, provision and lifecycle jobs newest first (`kind` filters). A finished provision whose VM could not be added to Proxmox HA reads `phase done, not added to HA`; its log, in `job_status`, has the cause. |
 | `job_status` | One job with its log tail; fleet jobs show per-target stdout/stderr. |
 | `send_text` | Type literal text — whitespace runs, newlines included, collapse to single spaces server-side, so a multi-line prompt arrives as one line. `submit: true` presses Enter afterwards — how you send a prompt to an agent session. |
 | `send_key` | Press one named key: Enter, Escape, Tab, BSpace, Up, Down, Left, Right or C-c — the server's allowlist, mirrored as the tool's enum so an unsupported key is refused without a round trip. |

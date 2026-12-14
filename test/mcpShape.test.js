@@ -270,6 +270,11 @@ test('jobLine renders each kind, deriving fleet counts from targets when the raw
   expect(jobLine('fleet', { id: 'j1', status: 'running', okCount: 0, targetCount: 1, errorCount: 0, scriptName: 'Upgrade', command: 'apt…', createdAt: 'T' })).toBe('fleet j1 running 0/1 ok, 0 failed — Upgrade · T');
   expect(jobLine('setup', { id: 's1', status: 'running', boxLabel: 'web', phase: 'seeding', createdAt: 'T' })).toBe('setup s1 running web phase seeding · T');
   expect(jobLine('provision', { id: 'p1', status: 'error', hostname: 'ct9', phase: 'create', createdAt: 'T' })).toBe('provision p1 error ct9 phase create · T');
+  // a finished provision whose VM could not be added to Proxmox HA says so on its line
+  expect(jobLine('provision', { id: 'p2', status: 'done', hostname: 'vm1', phase: 'done', haFailed: true, createdAt: 'T' })).toBe('provision p2 done vm1 phase done, not added to HA · T');
+  for (const haFailed of [false, undefined, 'yes']) {
+    expect(jobLine('provision', { id: 'p2', status: 'done', hostname: 'vm1', phase: 'done', haFailed, createdAt: 'T' })).toBe('provision p2 done vm1 phase done · T');
+  }
   expect(jobLine('lifecycle', { id: 'l1', status: 'done', action: 'reboot', boxLabel: 'web', phase: 'done', createdAt: 'T' })).toBe('lifecycle l1 done reboot web phase done · T');
 });
 
@@ -301,6 +306,13 @@ test('scriptsText, presetsText and guestsText render their lists', () => {
   expect(presetsText([{ id: 'pr3', name: 'vm', kind: 'qemu', hostId: 'h1', node: 'pve2', templateVmid: 9000, templateName: 'ubuntu-2604-cloud',
     cores: 2, memoryMiB: 2048, diskGiB: 20, net: { bridge: 'vmbr0', ipMode: 'dhcp' } }], hosts))
     .toBe('pr3 vm VM host=pve node=pve2 clone-of=9000 ubuntu-2604-cloud 2c 2048MiB disk 20GiB net vmbr0 dhcp');
+  // a VM preset that adds its VMs to Proxmox HA says so last; only an ha that is exactly true counts
+  const vmPreset = { id: 'pr4', name: 'vm', kind: 'qemu', hostId: 'h1', node: 'pve2', templateVmid: 9000, templateName: 'ubuntu-2604-cloud',
+    cores: 2, memoryMiB: 2048, diskGiB: 20, net: { bridge: 'vmbr0', ipMode: 'dhcp' } };
+  const vmLine = 'pr4 vm VM host=pve node=pve2 clone-of=9000 ubuntu-2604-cloud 2c 2048MiB disk 20GiB net vmbr0 dhcp';
+  expect(presetsText([{ ...vmPreset, ha: true }], hosts)).toBe(`${vmLine} ha`);
+  for (const ha of [false, 'yes', 1, undefined]) expect(presetsText([{ ...vmPreset, ha }], hosts)).toBe(vmLine);
+  expect(presetsText([{ ...presets[0], ha: true }], hosts)).toBe(presetsText(presets, hosts));
   // an explicit lxc kind reads as a container, like a preset from an older server with no kind
   expect(presetsText([{ ...presets[0], kind: 'lxc' }], hosts)).toBe(presetsText(presets, hosts));
   expect(presetsText([], [])).toBe('no presets');

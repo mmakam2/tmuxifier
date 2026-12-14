@@ -37,6 +37,13 @@ provisioning the documented requirement adds `VM.Clone`, `VM.Config.Cloudinit`,
 and `VM.GuestAgent.Audit` for reading a VM's address from its guest agent; these were not each
 verified on their own. Use a privilege-separated token, not full `Administrator`.
 
+**A VM preset with Add to HA needs one more privilege.** Adding a guest to Proxmox HA is, in
+PVE's documentation, `Sys.Console` on `/`, which neither `PVEVMAdmin` nor `PVEAuditor` includes.
+A custom role holding only `Sys.Console`, granted to the token on path `/`, is enough beside the
+two lab roles. Tmuxifier reads the token's own privileges when you press Provision and refuses,
+before anything is built, a token without it (see [VMs in Proxmox HA](#vms-in-proxmox-ha)).
+Presets without Add to HA need nothing new.
+
 **2. Add the host.** **Settings (⚙) → Proxmox**. With no hosts yet the add form is already open;
 otherwise press **+ Add host**. Enter the endpoint (`host:8006`) and click **Inspect** (or press
 Enter in the field): it reads the host's TLS certificate and decides how the host is verified. A
@@ -111,12 +118,14 @@ make one. The form asks for:
   node) that hold VM disks.
 - **Disk GiB**, at least the template's (shown beside the field as `(template: N GiB)`),
   **Cores** and **Memory MiB**.
+- **Add to HA**: off by default. A VM provisioned from the preset is added to Proxmox HA once it
+  is linked; see [VMs in Proxmox HA](#vms-in-proxmox-ha).
 - **Network**: the same group as a container's.
 
 It has no swap, no additional disks and no container features. Everything else about the VM's
 hardware — CPU type, firmware, machine type, the guest-agent flag — comes from the template.
 
-Under the Template VM field the form shows notes about the chosen template. Three of them refuse
+Under the Template VM field the form shows notes about the chosen template. Four of them refuse
 Save:
 
 | Note | What it means |
@@ -124,6 +133,7 @@ Save:
 | *This template has no cloud-init drive. A VM cloned from it cannot be given an address or a key.* | The template lacks the `--ide2 <storage>:cloudinit` drive. **Save refused.** |
 | *CPU type host: live migration only between identical CPUs.* | The template's CPU type is `host`. |
 | *Disk on node-local storage: a live migration copies the disk.* | The storage chosen for the clone (or the template's own, for **same as template**) is not shared. |
+| *HA cannot recover a VM whose disk is on node-local storage. Choose shared storage or untick Add to HA.* | **Add to HA** is ticked and the storage chosen for the clone (or the template's own) is not shared. **Save refused.** |
 | *This template can only be cloned onto pve-a.* | The template's disk is on node-local storage and a different target node is chosen. The note names the template's node. |
 | *A clone onto another node needs shared storage; the chosen storage is local to one node.* | A target node other than the template's is chosen, with a storage that is not shared. PVE refuses such a clone at once. **Save refused.** |
 | *No guest agent: a dhcp address cannot be discovered.* | The template does not enable the guest agent and the IP mode is `dhcp`. |
@@ -188,6 +198,61 @@ usual cause is the early-boot networking described under the `dracut` line of th
   preset either: a saved template the cluster no longer lists under its vmid and name stays
   selected as `<vmid> <name> (saved)`, and when its vmid now names another template the form
   says *VM 9000 is now ubuntu-old, not ubuntu-2604-cloud. Pick a template.*
+
+### VMs in Proxmox HA
+
+A VM preset with **Add to HA** ticked registers every VM provisioned from it as a Proxmox HA
+resource, so you no longer add it by hand under *Datacenter → HA*.
+
+**What is added.** One plain HA resource, `vm:<vmid>`, in the state `started` (`stopped` for a
+preset that does not start its VM), with the hostname as its comment. Nothing else is sent: the
+restart and relocate limits and the failback setting are your cluster's defaults, and no HA rule
+or group names the VM. Placement rules stay yours to add in Proxmox.
+
+**What HA then does** is Proxmox's, not Tmuxifier's:
+
+- When the VM's node **fails**, Proxmox fences the node and starts the VM again on another one.
+  That is a fresh boot from the VM's disk, not a live migration: whatever ran in the VM, its tmux
+  sessions and agents included, starts over. Tmuxifier follows the VM to its new node on the next
+  status poll.
+- When the node is **shut down or rebooted on purpose**, Proxmox live-migrates the VM away first,
+  if the datacenter's HA shutdown policy is `migrate` (*Datacenter → Options → HA Settings*).
+  That policy covers only HA-managed guests, and the work in the VM carries on.
+
+**It needs storage every node reaches.** HA restarts a VM from its disk; a disk only the failed
+node holds cannot be reached. The form refuses to save an HA preset whose disk is known to be on
+node-local storage. The server does not check storage: a preset saved through the API, or a
+storage that changed later, is not caught.
+
+**It needs `Sys.Console` on `/` for the API token** (step 1 above). When you press Provision,
+after the template checks, Tmuxifier reads the token's privileges. A token without it is refused
+with *this preset adds the VM to HA, which needs Sys.Console on / for the API token — nothing was
+provisioned*, and so is a cluster that cannot answer the question (*could not read the API
+token's permissions: … — nothing was provisioned*). No job is created.
+
+**When it is added.** Last: after the VM is started and its box linked and its setup started, in
+a job phase named `ha`. The VM is already running by then, so HA starts nothing and does not move
+it. A VM whose address was not discovered (no box linked) is added too. The job log says:
+
+```
+# added to HA as vm:131 (started)
+```
+
+**When the add fails**, the VM is still a working, linked box and the job still finishes as
+done. The job's status line ends *not added to HA: add it in Proxmox (Datacenter → HA)*, and the
+log has Proxmox's reason:
+
+```
+# WARNING: the VM was not added to HA: Proxmox API error 500: resource ID 'vm:131' already defined. Add it in Proxmox (Datacenter → HA).
+```
+
+If Tmuxifier restarts before the add was recorded, the job is marked interrupted and its log says
+*interrupted before the VM was confirmed in HA: check it in Proxmox (Datacenter → HA)*.
+
+**Afterwards.** Deprovision removes the HA resource together with the VM. Unticking **Add to HA**
+on a preset changes only VMs provisioned later: Tmuxifier neither adds an existing guest to HA nor
+removes one from it, and the Guests tab does not show HA state. Container presets have no such
+option.
 
 ### Shell-framework update clamps
 
