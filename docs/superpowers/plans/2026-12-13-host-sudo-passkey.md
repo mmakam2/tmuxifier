@@ -196,13 +196,15 @@ test('cleanContext', () => {
 
 **Interfaces:**
 - Consumes: `data/passkeys.json` as `passkeyStore.js` writes it: `{ rpId, credentials: [{ id, label, publicKey: <COSE, base64url>, alg, created, … }] }`.
-- Produces: CLI `enroll --passkeys <file> --service-user <name> --socket <path> --config <path> [--state-dir <dir>] (--all | --pick <n,n>)`; with neither flag and a terminal on stdin it lists and asks. Exit 0 on a written config. `coseToJwk(bytes: Buffer): { alg: number, jwk: object }` exported for the test.
+- Produces: CLI `enroll --passkeys <file> --service-user <name> --socket <path> --config <path> [--state-dir <dir>] (--all | --pick <n,n>)`; with neither flag and a terminal on stdin it lists and asks. With `--all` or `--pick` and a terminal on stdin it prints the lines it is about to write, from the same read of the file, and asks `Write these N passkeys? [y/N]`; only `y` or `yes` writes. With no terminal on stdin (a script, a test) the flags write without asking. Exit 0 on a written config. `coseToJwk(bytes: Buffer): { alg: number, jwk: object }` exported for the test.
 
 - [ ] **Step 1: Write the failing tests.**
 
 ```js
 test('--all writes a config the auth run accepts', …);          // enroll, then Task 2's approve flow: exit 0
-test('lists label, date added and fingerprint, one line per passkey', …);   // stdout matches /^ 1\. laptop\s+\d{4}-\d{2}-\d{2}\s+SHA256:[A-Za-z0-9+/]{43}$/m
+test('lists date added, fingerprint and label, one line per passkey', …);   // stdout matches /^ 1\. \d{4}-\d{2}-\d{2}  SHA256:[A-Za-z0-9+/]{43}  "laptop"$/m — the label is last and quoted: it is text from a file the service user writes, and must not be able to sit where the fingerprint is read
+test('a label that imitates a fingerprint or ends in wide blanks cannot move the real date and fingerprint', …);
+test('--all and --pick on a terminal ask before writing; anything but y or yes writes nothing', …);
 test('--pick 2 keeps only the second', …);
 test('enrolls an Ed25519 key that then verifies', …);           // COSE OKP map {1:1, 3:-8, -1:6, -2:x}; sign with node:crypto ed25519; verifyApproval accepts
 test('enrolls an RS256 key', …);                                 // COSE RSA map {1:3, 3:-257, -1:n, -2:e}
