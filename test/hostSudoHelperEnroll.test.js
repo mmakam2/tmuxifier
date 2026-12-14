@@ -117,9 +117,14 @@ describe('enroll writes the configuration', () => {
     expect(p.requests).toHaveLength(1);
     expect(p.requests[0].credentialIds).toEqual([authenticator.id]);
     expect(run.code).toBe(0);
+    // No terminal on stdin (a script): the flags write without asking.
+    expect(r.stdout).not.toContain('[y/N]');
   });
 
-  test('lists label, date added and fingerprint, one line per passkey', () => {
+  // The line is the number, the date, the fingerprint and last the label in
+  // quotes: the label is the only part that came out of the file as text, so
+  // nothing a label says can sit in front of the real date and fingerprint.
+  test('lists date added, fingerprint and label, one line per passkey', () => {
     const phone = makeAuthenticator({ credentialId: Buffer.from('cred-0002') });
     const world = worldWith(storeOf([
       entryOf(authenticator),
@@ -127,14 +132,48 @@ describe('enroll writes the configuration', () => {
     ]));
     const r = enroll(world, baseArgs(world, ['--all']));
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/^ 1\. laptop\s+\d{4}-\d{2}-\d{2}\s+SHA256:[A-Za-z0-9+/]{43}$/m);
-    const lines = r.stdout.split('\n').filter((l) => /^\s*\d+\. /.test(l));
+    expect(r.stdout).toMatch(/^ 1\. \d{4}-\d{2}-\d{2}  SHA256:[A-Za-z0-9+/]{43}  "laptop"$/m);
+    const lines = r.stdout.split('\n').filter((l) => /^ \d+\. /.test(l));
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatch(/^ 1\. laptop\s+2026-12-01\s+SHA256:/);
-    expect(lines[0].endsWith(fingerprintOf(authenticator.publicKey))).toBe(true);
-    expect(lines[1]).toMatch(/^ 2\. phone\s+2026-11-03\s+SHA256:/);
-    expect(lines[1].endsWith(fingerprintOf(phone.publicKey))).toBe(true);
+    expect(lines[0]).toBe(` 1. 2026-12-01  ${fingerprintOf(authenticator.publicKey)}  "laptop"`);
+    expect(lines[1]).toBe(` 2. 2026-11-03  ${fingerprintOf(phone.publicKey)}  "phone"`);
     expect(r.stdout).toContain(RP);
+  });
+
+  test('with ten passkeys the number takes two characters and is not padded', () => {
+    const keys = Array.from({ length: 10 }, (_, i) => makeAuthenticator({ credentialId: Buffer.from(`cred-${String(i).padStart(4, '0')}`) }));
+    const world = worldWith(storeOf(keys.map((a, i) => entryOf(a, { label: `key ${i + 1}` }))));
+    const p = freshPaths(world);
+    const r = enroll(world, argsAt(world, p, ['--pick', '1']));
+    expect(r.status, r.stderr).toBe(0);
+    const lines = r.stdout.split('\n').filter((l) => /^ \d+\. /.test(l));
+    expect(lines).toHaveLength(10);
+    expect(lines[0]).toBe(` 1. 2026-12-01  ${fingerprintOf(keys[0].publicKey)}  "key 1"`);
+    expect(lines[9]).toBe(` 10. 2026-12-01  ${fingerprintOf(keys[9].publicKey)}  "key 10"`);
+  });
+
+  test('a label that imitates a fingerprint or ends in wide blanks cannot move the real date and fingerprint', () => {
+    const fingerprint = fingerprintOf(authenticator.publicKey);
+    const wide = String.fromCharCode(0x3000);
+    const labels = [
+      // (a) the label says what the fingerprint column says (the key is public)
+      `laptop ${fingerprint}`,
+      // (b) the label fills an 80-column row, so that what follows it wraps
+      `${fingerprint}${wide.repeat(13)}`,
+    ];
+    const front = ` 1. 2026-12-01  ${fingerprint}  "`;
+    for (const label of labels) {
+      const world = worldWith(storeOf([entryOf(authenticator, { label })]));
+      const r = enroll(world, baseArgs(world, ['--all']));
+      expect(r.status, r.stderr).toBe(0);
+      const rows = r.stdout.split('\n').filter((l) => /^ \d+\. /.test(l));
+      expect(rows).toHaveLength(1);
+      // The number, the real date and the real fingerprint come first, and the
+      // label's text only after them, inside the quotes, last on the line.
+      expect(rows[0].startsWith(front)).toBe(true);
+      expect(rows[0].slice(front.length)).toBe(`${label}"`);
+      expect(readConfig(world).credentials[0].label).toBe(label);
+    }
   });
 
   test('--pick 2 keeps only the second', () => {
@@ -142,6 +181,7 @@ describe('enroll writes the configuration', () => {
     const world = worldWith(storeOf([entryOf(authenticator), entryOf(phone, { label: 'phone' })]));
     const r = enroll(world, baseArgs(world, ['--pick', '2']));
     expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain('[y/N]');
     const { credentials } = readConfig(world);
     expect(credentials.map((c) => [c.id, c.label])).toEqual([[phone.id, 'phone']]);
   });
@@ -465,7 +505,7 @@ describe('enroll treats the passkey store as hostile', () => {
     const r = enroll(world, baseArgs(world, ['--all']));
     expect(r.status, r.stderr).toBe(0);
     expect(readConfig(world).credentials[0].label).toBe('');
-    expect(r.stdout).toMatch(/^ 1\. \S.*SHA256:/m);
+    expect(r.stdout).toMatch(/^ 1\. \d{4}-\d{2}-\d{2}  SHA256:[A-Za-z0-9+/]{43}  ""$/m);
   });
 
   test.each([
@@ -475,11 +515,11 @@ describe('enroll treats the passkey store as hostile', () => {
     ['a number that is not whole', 1.5],
     ['an object', { a: 1 }],
     ['nothing', undefined],
-  ])('a date added that is %s prints as a dash', (_name, created) => {
+  ])('a date added that is %s prints as a row of dashes, as wide as a date', (_name, created) => {
     const world = worldWith(storeOf([entryOf(authenticator, { created })]));
     const r = enroll(world, baseArgs(world, ['--all']));
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/^ 1\. laptop\s+-\s+SHA256:/m);
+    expect(r.stdout).toMatch(/^ 1\. -{10}  SHA256:[A-Za-z0-9+/]{43}  "laptop"$/m);
     expect(r.stdout).not.toContain('HOSTILE');
   });
 
@@ -490,8 +530,8 @@ describe('enroll treats the passkey store as hostile', () => {
       entryOf(phone, { created: 253402300799999 }),
     ]));
     const r = enroll(world, baseArgs(world, ['--all']));
-    expect(r.stdout).toMatch(/^ 1\. laptop\s+1970-01-01\s+SHA256:/m);
-    expect(r.stdout).toMatch(/^ 2\. laptop\s+9999-12-31\s+SHA256:/m);
+    expect(r.stdout).toMatch(/^ 1\. 1970-01-01  SHA256:[A-Za-z0-9+/]{43}  "laptop"$/m);
+    expect(r.stdout).toMatch(/^ 2\. 9999-12-31  SHA256:[A-Za-z0-9+/]{43}  "laptop"$/m);
   });
 
   test.each([
@@ -512,7 +552,7 @@ describe('enroll treats the passkey store as hostile', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(readConfig(world).credentials.map((c) => c.id)).toEqual([phone.id]);
     // The list counts only what can be enrolled, so `--pick 1` means the phone.
-    expect(r.stdout).toMatch(/^ 1\. phone\s/m);
+    expect(r.stdout).toMatch(/^ 1\. \d{4}-\d{2}-\d{2}  SHA256:[A-Za-z0-9+/]{43}  "phone"$/m);
     expect(r.stderr).toBe('skipped 1 entry of the passkeys file that cannot be used\n');
     expect(r.stdout + r.stderr).not.toContain('HOSTILE');
     expect(hazards(r.stdout + r.stderr)).toEqual([]);
@@ -541,7 +581,7 @@ describe('enroll treats the passkey store as hostile', () => {
 // A terminal for the run's stdin and stdout, made by script(1): the helper
 // sees a tty, the test types an answer.
 const hasScript = spawnSync('script', ['--version']).status === 0;
-describe.skipIf(!hasScript)('enroll asks when it is given neither --all nor --pick and has a terminal', () => {
+describe.skipIf(!hasScript)('enroll at a terminal', () => {
   function atTerminal(world, args, typed) {
     const quote = (a) => `'${a.replaceAll("'", "'\\''")}'`;
     const command = [process.execPath, world.helper, 'enroll', ...args].map(quote).join(' ');
@@ -560,8 +600,8 @@ describe.skipIf(!hasScript)('enroll asks when it is given neither --all nor --pi
     const { phone, world } = two();
     const r = atTerminal(world, baseArgs(world), '2\n');
     expect(r.status, r.stdout).toBe(0);
-    expect(r.stdout).toMatch(/1\. laptop/);
-    expect(r.stdout).toMatch(/2\. phone/);
+    expect(r.stdout).toMatch(/ 1\. \d{4}-\d{2}-\d{2}  SHA256:\S{43}  "laptop"/);
+    expect(r.stdout).toMatch(/ 2\. \d{4}-\d{2}-\d{2}  SHA256:\S{43}  "phone"/);
     expect(readConfig(world).credentials.map((c) => c.id)).toEqual([phone.id]);
   });
 
@@ -572,12 +612,79 @@ describe.skipIf(!hasScript)('enroll asks when it is given neither --all nor --pi
     expect(readConfig(world).credentials).toHaveLength(2);
   });
 
-  test.each([['nonsense', 'banana\n'], ['a number past the list', '3\n'], ['nothing but Enter', '\n'], ['Ctrl-D at the prompt', chars(4)]])('%s refuses and writes nothing', (_name, typed) => {
+  test.each([['nonsense', 'banana\n'], ['a number past the list', '3\n'], ['nothing but Enter', '\n'], ['Ctrl-D at the prompt', chars(4)]])('without --all or --pick, %s refuses and writes nothing', (_name, typed) => {
     const { world } = two();
     const p = freshPaths(world);
     const r = atTerminal(world, argsAt(world, p), typed);
     expect(r.status).toBe(1);
     expectNothingWritten(p);
+  });
+
+  test('without --all or --pick the numbered choice is the confirmation: no second question', () => {
+    const { world } = two();
+    const r = atTerminal(world, baseArgs(world), '1\n');
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).not.toContain('[y/N]');
+  });
+
+  // --all and --pick name what to write, but a person at a terminal is shown
+  // exactly what that comes to (from the one read of the file) and says yes.
+  // The listing the numbers refer to is the one the question repeats from.
+  describe('with --all or --pick, it shows what will be written and asks', () => {
+    const tail = (out) => out.slice(out.indexOf('To be written:'));
+
+    test.each([['y\n'], ['yes\n'], ['Y\n'], ['  YES  \n'], ['\tYeS\n']])('an answer of %j writes', (typed) => {
+      const { world } = two();
+      const r = atTerminal(world, baseArgs(world, ['--all']), typed);
+      expect(r.status, r.stdout).toBe(0);
+      expect(r.stdout).toContain('Write these 2 passkeys? [y/N] ');
+      expect(readConfig(world).credentials).toHaveLength(2);
+    });
+
+    test.each([
+      ['n', 'n\n'], ['no', 'no\n'], ['an empty line', '\n'], ['yes please', 'yes please\n'], ['ye', 'ye\n'],
+      ['y and a word', 'y n\n'], ['a digit', '1\n'], ['end of input', chars(4)],
+    ])('an answer of %s writes nothing: no config, no state dir, exit 1', (_name, typed) => {
+      const { world } = two();
+      const p = freshPaths(world);
+      const r = atTerminal(world, argsAt(world, p, ['--all']), typed);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('Write these 2 passkeys? [y/N] ');
+      expectNothingWritten(p);
+    });
+
+    test('--pick 2 shows only the second passkey in the question\'s listing, and writes it on yes', () => {
+      const { phone, world } = two();
+      const r = atTerminal(world, baseArgs(world, ['--pick', '2']), 'yes\n');
+      expect(r.status, r.stdout).toBe(0);
+      // The full listing comes first; the question's own is the one after the marker.
+      expect(r.stdout.indexOf('"laptop"')).toBeGreaterThan(-1);
+      const shown = tail(r.stdout);
+      expect(shown).toMatch(/ 2\. \d{4}-\d{2}-\d{2}  SHA256:\S{43}  "phone"/);
+      expect(shown).not.toContain('"laptop"');
+      expect(shown).not.toMatch(/ 1\. /);
+      expect(shown).toContain('Write this 1 passkey? [y/N] ');
+      expect(readConfig(world).credentials.map((c) => c.id)).toEqual([phone.id]);
+    });
+
+    test('--pick 2 refused at the question writes nothing', () => {
+      const { world } = two();
+      const p = freshPaths(world);
+      const r = atTerminal(world, argsAt(world, p, ['--pick', '2']), 'n\n');
+      expect(r.status).toBe(1);
+      expect(tail(r.stdout)).toContain('Write this 1 passkey? [y/N] ');
+      expectNothingWritten(p);
+    });
+
+    test('a selection it would refuse anyway is refused before anything is asked', () => {
+      const keys = Array.from({ length: 17 }, (_, i) => makeAuthenticator({ credentialId: Buffer.from(`cred-${String(i).padStart(4, '0')}`) }));
+      const world = worldWith(storeOf(keys.map((a, i) => entryOf(a, { label: `key ${i + 1}` }))));
+      const p = freshPaths(world);
+      const r = atTerminal(world, argsAt(world, p, ['--all']), 'y\n');
+      expect(r.status).toBe(1);
+      expect(r.stdout).not.toContain('[y/N]');
+      expectNothingWritten(p);
+    });
   });
 });
 

@@ -727,7 +727,16 @@ function fingerprintOf(jwk) {
 //          [--state-dir <dir>] (--all | --pick <n,n>)
 //
 // With neither --all nor --pick and a terminal on stdin it lists the passkeys
-// and asks.
+// and asks which. With --all or --pick and a terminal on stdin it shows what
+// those come to and asks `[y/N]` before it writes; with no terminal (a script)
+// the flags write without asking. The store is read once per run: the list, the
+// choice, the question and the write all use that one read, because the numbers
+// are positions in a file the service user can rewrite between two runs.
+//
+// A listing line is ` <n>. <date>  <fingerprint>  "<label>"`: the label is the
+// one part that is text from the file, so it is last, in quotes, and nothing a
+// label says (a fingerprint of its own, a row of wide blanks) can sit in front
+// of the date and fingerprint the operator is judging by.
 //
 // The passkey store lives in a directory the service user owns, so everything
 // in it is hostile text on root's terminal: it is read with a size cap and
@@ -820,9 +829,11 @@ function readStoreFile(file) {
   }
 }
 
-const dateOf = (ms) => (Number.isInteger(ms) && ms >= 0 && ms <= LATEST_DATE_MS ? new Date(ms).toISOString().slice(0, 10) : '-');
+// As wide as a date, so the columns after it stay where they are.
+const NO_DATE = '-'.repeat(10);
+const dateOf = (ms) => (Number.isInteger(ms) && ms >= 0 && ms <= LATEST_DATE_MS ? new Date(ms).toISOString().slice(0, 10) : NO_DATE);
 
-// One store entry as `{ credential, shown, date, fingerprint }`, or null when it
+// One store entry as `{ credential, date, fingerprint }`, or null when it
 // cannot be used. The entry's own `alg`, if it has one, must be the key's.
 function readEntry(raw) {
   try {
@@ -834,7 +845,7 @@ function readEntry(raw) {
     const credential = { id: raw.id, label, alg, jwk };
     // The very check the configuration reader will apply.
     checkCredential(credential);
-    return { credential, shown: label === '' ? '(no label)' : label, date: dateOf(raw.created), fingerprint: fingerprintOf(jwk) };
+    return { credential, date: dateOf(raw.created), fingerprint: fingerprintOf(jwk) };
   } catch {
     return null;
   }
@@ -859,10 +870,9 @@ function readStore(store) {
   return { rpId: store.rpId, entries, skipped: store.credentials.length - entries.length };
 }
 
-function listLines(entries) {
-  const width = Math.max(...entries.map((e) => e.shown.length));
-  return entries.map((e, i) => `${String(i + 1).padStart(2)}. ${e.shown.padEnd(width)}  ${e.date}  ${e.fingerprint}`);
-}
+// The number is as long as it is, never padded: the date and the fingerprint
+// have fixed widths, and the label (cleaned, at most 64 characters) is last.
+const entryLine = (entry, number) => ` ${number}. ${entry.date}  ${entry.fingerprint}  "${entry.credential.label}"`;
 
 // "1,3" to [1, 3]: whole numbers of the list, each once, in list order.
 function parseSelection(text, count) {
@@ -882,9 +892,13 @@ function askLine(prompt) {
   });
 }
 
+// `{ picked, asked }`: the numbers chosen, in list order, and whether a person
+// chose them at the prompt (whose answer, against the list just printed, is
+// already the confirmation).
 async function chooseEntries(options, count) {
   const every = Array.from({ length: count }, (_, i) => i + 1);
   let picked;
+  let asked = false;
   if (options.all) {
     picked = every;
   } else if (options.pick !== undefined) {
@@ -894,9 +908,20 @@ async function chooseEntries(options, count) {
     const answer = await askLine('Enroll which passkeys? Numbers separated by commas, or "all": ');
     if (answer === null) throw refusal('no passkey was chosen');
     picked = answer.trim() === 'all' ? every : parseSelection(answer.trim(), count);
+    asked = true;
   }
   if (picked.length > MAX_ENROLLED) throw refusal(`at most ${MAX_ENROLLED} passkeys can be enrolled: choose fewer with --pick`);
-  return picked;
+  return { picked, asked };
+}
+
+// For --all and --pick at a terminal: what is about to be written, from the
+// read already made, and a question only `y` or `yes` answers. Anything else,
+// an empty line and the end of input all refuse.
+async function confirmWrite(entries, picked, out) {
+  out(`To be written:\n${picked.map((n) => entryLine(entries[n - 1], n)).join('\n')}\n`);
+  const question = picked.length === 1 ? 'Write this 1 passkey? [y/N] ' : `Write these ${picked.length} passkeys? [y/N] `;
+  const answer = await askLine(question);
+  if (answer === null || !/^(?:y|yes)$/i.test(answer.trim())) throw refusal('not confirmed: nothing was written');
 }
 
 function makeDirIfMissing(dir, mode) {
@@ -962,9 +987,10 @@ async function runEnroll(args) {
 
   const { rpId, entries, skipped } = readStore(readStoreFile(options.passkeys));
   if (skipped > 0) process.stderr.write(`skipped ${skipped} ${skipped === 1 ? 'entry' : 'entries'} of the passkeys file that cannot be used\n`);
-  out(`Passkeys of ${rpId}:\n${listLines(entries).join('\n')}\n`);
+  out(`Passkeys of ${rpId}:\n${entries.map((e, i) => entryLine(e, i + 1)).join('\n')}\n`);
 
-  const picked = await chooseEntries(options, entries.length);
+  const { picked, asked } = await chooseEntries(options, entries.length);
+  if (!asked && process.stdin.isTTY) await confirmWrite(entries, picked, out);
   const config = {
     version: 1,
     serviceUser: options.serviceUser,
