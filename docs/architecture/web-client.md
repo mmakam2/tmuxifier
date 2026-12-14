@@ -254,7 +254,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   dialog, never handled under the wrong words. A refused read of the guest's network, such as a VM
   with no cloud-init drive, replaces the dialog's "Now" line with the error and leaves the VLAN
   select on `Unavailable`, so the submit button stays disabled; unit tests
-  `test/proxmoxReaddress.test.js`), `proxmoxActivity.ts`, `lifecyclePoll.ts`,
+  `test/proxmoxReaddress.test.js`), `proxmoxActivity.ts` (a provision row whose VM was not added
+  to HA says so in its subtitle), `lifecyclePoll.ts`,
   `proxmoxAssociation.ts` (Edit Box's Proxmox section. The box's stored link is only where it
   starts: a linked box's summary reads `GET /api/boxes/:id/proxmox` when it is built and every 10 s
   while the summary is what the section shows, so a migrated guest's node appears without a reload,

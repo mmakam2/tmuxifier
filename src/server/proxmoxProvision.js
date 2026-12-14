@@ -3,13 +3,16 @@
 // written before VM support): a container is created from an OS template in one call; a
 // VM is a full clone of a template VM, configured through cloud-init in one config
 // write (`configure`) and grown to the preset's disk. Everything else is shared:
-// allocate (vmid, NetBox address) → create → start → discover → link → setup.
+// allocate (vmid, NetBox address) → create → start → discover → link → setup. A VM
+// preset with Add to HA ends on one more phase, `ha`: the VM is registered as a plain
+// Proxmox HA resource once it is started and linked (addToHa), best effort.
 //
 // Every check that can be made before PVE creates anything is made in createProvision,
 // before a job exists (a 400 at the route): the label/host collision, NetBox for
 // auto-static, and for a VM the template's identity (its vmid AND saved name, never
-// followed to another guest) and fitness, read from the cluster now. The collision and
-// template refusals end "— nothing was provisioned". A job that fails later, or is
+// followed to another guest) and fitness, read from the cluster now, then for an HA
+// preset the token's own privilege to add an HA resource. The collision, template and
+// token refusals end "— nothing was provisioned". A job that fails later, or is
 // found interrupted by a restart, releases its NetBox reservation and destroys nothing
 // it could not finish building; for a VM the log names the vmid and node that may exist.
 import { randomUUID } from 'node:crypto';

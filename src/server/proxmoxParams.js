@@ -393,14 +393,18 @@ export function agentIpv4sForMac(agentData, mac) {
 }
 
 // Whether GET /access/permissions?path=/ says the token holds `privilege` on "/".
-// The documented answer is { "/": { "<Privilege>": 1, … } }. It is cluster output:
-// one own key is read at each level, and any other shape (null, an array, a
-// privilege that is 0 or "1") is "absent", never a throw. Nothing else in the
-// answer is used.
+// The answer is { "/": { "<Privilege>": <propagate>, … } }: a privilege the token holds
+// on the path is a key, and its value is PVE's propagate flag, not "has it". One granted
+// without Propagate is listed with 0 and is still held on "/" itself (PVE's own check is
+// whether the key is defined), so 0 counts: reading it as absent refused a token PVE
+// would have accepted. It is cluster output: one own key is read at each level, and any
+// other shape (null, an array, a value that is no flag, such as "1" or null) is
+// "absent", never a throw. Nothing else in the answer is used.
 const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 export function tokenHasRootPrivilege(permissions, privilege) {
   if (typeof privilege !== 'string' || !plainObject(permissions) || !Object.hasOwn(permissions, '/')) return false;
   const root = permissions['/'];
   if (!plainObject(root) || !Object.hasOwn(root, privilege)) return false;
-  return root[privilege] === 1 || root[privilege] === true;
+  const flag = root[privilege];
+  return flag === 0 || flag === 1 || flag === false || flag === true;
 }

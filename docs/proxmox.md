@@ -37,12 +37,16 @@ provisioning the documented requirement adds `VM.Clone`, `VM.Config.Cloudinit`,
 and `VM.GuestAgent.Audit` for reading a VM's address from its guest agent; these were not each
 verified on their own. Use a privilege-separated token, not full `Administrator`.
 
-**A VM preset with Add to HA needs one more privilege.** Adding a guest to Proxmox HA is, in
-PVE's documentation, `Sys.Console` on `/`, which neither `PVEVMAdmin` nor `PVEAuditor` includes.
-A custom role holding only `Sys.Console`, granted to the token on path `/`, is enough beside the
-two lab roles. Tmuxifier reads the token's own privileges when you press Provision and refuses,
-before anything is built, a token without it (see [VMs in Proxmox HA](#vms-in-proxmox-ha)).
-Presets without Add to HA need nothing new.
+**A VM preset with Add to HA needs one more privilege.** Adding a guest to Proxmox HA asks, in
+PVE's documentation and source, for `Sys.Console` on `/`, which neither `PVEVMAdmin` nor
+`PVEAuditor` includes. `Sys.Console` is PVE's node-console privilege, so grant it narrowly: a
+custom role holding only `Sys.Console`, given to the token on path `/`. The HA call checks `/`
+alone, so by that reading Propagate can stay off, which keeps the privilege away from the nodes.
+A privilege-separated token never has more than its user, so the user needs the same grant. This
+minimal grant is read from PVE's documentation and has not been measured on a cluster. Tmuxifier
+reads the token's own privileges when you press Provision and refuses, before anything is built,
+a token without it (see [VMs in Proxmox HA](#vms-in-proxmox-ha)). Presets without Add to HA need
+nothing new.
 
 **2. Add the host.** **Settings (⚙) → Proxmox**. With no hosts yet the add form is already open;
 otherwise press **+ Add host**. Enter the endpoint (`host:8006`) and click **Inspect** (or press
@@ -231,8 +235,9 @@ provisioned*, and so is a cluster that cannot answer the question (*could not re
 token's permissions: … — nothing was provisioned*). No job is created.
 
 **When it is added.** Last: after the VM is started and its box linked and its setup started, in
-a job phase named `ha`. The VM is already running by then, so HA starts nothing and does not move
-it. A VM whose address was not discovered (no box linked) is added too. The job log says:
+a job phase named `ha`. A started VM is already running by then, so the add asks HA for the state
+the VM is in, not for a start. A VM whose address was not discovered (no box linked) is added
+too. The job log says:
 
 ```
 # added to HA as vm:131 (started)
@@ -246,10 +251,14 @@ log has Proxmox's reason:
 # WARNING: the VM was not added to HA: Proxmox API error 500: resource ID 'vm:131' already defined. Add it in Proxmox (Datacenter → HA).
 ```
 
-If Tmuxifier restarts before the add was recorded, the job is marked interrupted and its log says
-*interrupted before the VM was confirmed in HA: check it in Proxmox (Datacenter → HA)*.
+If Tmuxifier restarts while the add is out, or after the box was linked and before the add was
+recorded, the job is marked interrupted and its log says *interrupted before the VM was confirmed
+in HA: check it in Proxmox (Datacenter → HA)*. A job interrupted earlier, with no box linked,
+names the VM it may have left instead, and that VM was not added to HA. Neither was the VM of a
+job that failed.
 
-**Afterwards.** Deprovision removes the HA resource together with the VM. Unticking **Add to HA**
+**Afterwards.** Deprovision deletes the VM with PVE's `purge` option, which removes the guest
+from HA as well. Unticking **Add to HA**
 on a preset changes only VMs provisioned later: Tmuxifier neither adds an existing guest to HA nor
 removes one from it, and the Guests tab does not show HA state. Container presets have no such
 option.

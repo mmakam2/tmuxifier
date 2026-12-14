@@ -1238,6 +1238,15 @@ test.each([
   expect(saves.flat()).toEqual([]);
 });
 
+// PVE lists a privilege granted without Propagate with the value 0: it is held on "/",
+// which is all the HA call asks for.
+test('an HA preset is accepted with Sys.Console granted on / without Propagate', async () => {
+  const h = vmHarness({ preset: PRESET_VM_HA, client: { answers: { tokenPermissions: () => ({ '/': { 'Sys.Console': 0 } }) } } });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await h.mgr._settled(job.id);
+  expect(h.mgr.getProvision(job.id)).toMatchObject({ status: 'done', haAdded: true });
+});
+
 test('the template is checked before the token: a renamed template is what the refusal names', async () => {
   const h = vmHarness({ preset: PRESET_VM_HA, resources: [{ type: 'qemu', vmid: 9000, name: 'other', node: 'pve-a', template: 1 }],
     client: { answers: { tokenPermissions: () => ({}) } } });

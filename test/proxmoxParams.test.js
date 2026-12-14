@@ -447,8 +447,13 @@ test('tokenHasRootPrivilege reads one privilege on "/" and nothing else', () => 
   expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 1 } }, 'Sys.Console')).toBe(true);
   expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': true } }, 'Sys.Console')).toBe(true);
   expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 1, 'VM.Audit': 1 }, '/vms': { 'VM.Audit': 1 } }, 'Sys.Console')).toBe(true);
+  // The value is PVE's propagate flag, not "has it": a privilege granted on "/" without
+  // Propagate is listed with 0, and PVE accepts a call that asks for it on "/".
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 0 } }, 'Sys.Console')).toBe(true);
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': false } }, 'Sys.Console')).toBe(true);
   for (const answer of [null, undefined, 'x', 5, [], {}, { '/': null }, { '/': [] }, { '/': 'Sys.Console' },
-    { '/': { 'Sys.Console': 0 } }, { '/': { 'Sys.Console': '1' } }, { '/': { 'Sys.Console': null } },
+    { '/': { 'Sys.Console': '1' } }, { '/': { 'Sys.Console': '0' } }, { '/': { 'Sys.Console': null } },
+    { '/': { 'Sys.Console': 2 } }, { '/': { 'Sys.Console': {} } },
     { '/': { 'VM.Audit': 1 } }, { '/vms': { 'Sys.Console': 1 } }, [{ '/': { 'Sys.Console': 1 } }],
     Object.create({ '/': { 'Sys.Console': 1 } })]) expect(tokenHasRootPrivilege(answer, 'Sys.Console')).toBe(false);
   expect(tokenHasRootPrivilege({ '/': Object.create({ 'Sys.Console': 1 }) }, 'Sys.Console')).toBe(false);

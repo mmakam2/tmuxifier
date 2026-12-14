@@ -42,7 +42,8 @@ a change to a module updates its entry here in the same commit.
   tag and static IPv4 from `net0` and `ipconfig0` (dhcp reads as null; no `net0` throws).
   `QEMU_NO_CLOUDINIT` is the one refusal line for a VM with no cloud-init drive.
   `tokenHasRootPrivilege(permissions, privilege)` reads one privilege on `/` out of a
-  permissions answer by own key (`1` or `true`); any other shape is `false`, never a throw.
+  permissions answer by own key. The value is PVE's propagate flag, so `0` (granted without
+  Propagate) counts as held like `1`; any other shape is `false`, never a throw.
 - `defaultKey.js` — the host's SSH public key as the default management key
   (`TMUXIFIER_PVE_DEFAULT_PUBKEY` overrides).
 - `proxmoxProvision.js` / `provisionStore.js` — create → poll → start → discover → link → auto

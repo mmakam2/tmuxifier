@@ -251,7 +251,9 @@ both:
   (deprovision). These are the same for a container and a VM.
 
 In a lab the built-in **`PVEVMAdmin` + `PVEAuditor`** roles cover all of the above; for production,
-define a custom role granting only those privileges on only the paths the token needs. Lifecycle
+define a custom role granting only those privileges on only the paths the token needs. One thing
+they do not cover: a VM preset with **Add to HA** also needs `Sys.Console` on `/`
+([proxmox.md](proxmox.md#vms-in-proxmox-ha)). Lifecycle
 control applies **only to verified linked guests** — provisioned boxes link automatically,
 any other box is linked by hand in **Edit box → Proxmox association**, and importing boxes never
 restores that link. A linked box's state comes from a **live PVE confirmation**: a guest PVE

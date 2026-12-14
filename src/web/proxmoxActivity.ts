@@ -6,9 +6,11 @@ export type ActivityItem = {
   status: string; createdAt: string;
 };
 
+// A provision that finished but could not add its VM to Proxmox HA says so on its row:
+// its badge alone reads "done".
 export function mergeActivity(provisions: ProvisionSummary[], lifecycle: LifecycleJobSummary[]): ActivityItem[] {
   return [
-    ...provisions.map((job) => ({ kind: 'provision' as const, id: job.id, title: `Provision | ${job.hostname}`, subtitle: `${job.presetName} | VMID ${job.vmid ?? '-'}`, status: job.status, createdAt: job.createdAt })),
+    ...provisions.map((job) => ({ kind: 'provision' as const, id: job.id, title: `Provision | ${job.hostname}`, subtitle: `${job.presetName} | VMID ${job.vmid ?? '-'}${job.haFailed === true ? ' | not added to HA' : ''}`, status: job.status, createdAt: job.createdAt })),
     ...lifecycle.map((job) => ({ kind: 'lifecycle' as const, id: job.id, title: `${job.action[0].toUpperCase()}${job.action.slice(1)} | ${job.boxLabel}`, subtitle: `${job.hostName} | ${job.node} | VMID ${job.vmid}`, status: job.status, createdAt: job.createdAt })),
   ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
