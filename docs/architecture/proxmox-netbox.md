@@ -25,8 +25,11 @@ a change to a module updates its entry here in the same commit.
   `buildNet0Readdress` (rewrites only `tag`/`ip`/`gw`), `macOfNet0`. VM readers of cluster and
   guest output (`qemuBootDisk`: by key through `boot: order=`, never by volume name;
   `qemuHasCloudInit`, `qemuCpuType`, `qemuAgentEnabled`, `agentIpv4ForMac`) allowlist and answer
-  null; builders `buildQemuCloneParams` (always a full clone), `buildQemuConfigParams`
-  (`ciupgrade: 0` always), `rewriteQemuNet0` (only `bridge`/`tag`), `buildIpconfig0`/`parseIpconfig0`.
+  null; `agentIpv4sForMac` applies `agentIpv4ForMac`'s filtering but answers every usable IPv4 of
+  that NIC, in order and at most 16 (`[]` for a malformed answer; its first is
+  `agentIpv4ForMac`'s answer); builders `buildQemuCloneParams` (always a full clone),
+  `buildQemuConfigParams` (`ciupgrade: 0` always), `rewriteQemuNet0` (only `bridge`/`tag`),
+  `buildIpconfig0`/`parseIpconfig0`.
   `rewriteIpconfig0` rewrites only `ip`/`gw` of an `ipconfig0` (other keys keep their place,
   no key doubles; the gateway is required). `describeQemuNet` reads a VM's hostname, bridge,
   tag and static IPv4 from `net0` and `ipconfig0` (dhcp reads as null; no `net0` throws).
@@ -91,42 +94,48 @@ a change to a module updates its entry here in the same commit.
   is then started again best-effort, the error ending ` — the VM was started again at its old
   address` or ` — the VM is stopped: start it from the Guests tab`. An unconfirmed write or a
   changed or unreadable config keeps the allocation (`netboxIpId` stays) and starts nothing: the
-  error and
-  one log line say `the config write may have landed: NetBox ip <id> (<cidr>) was kept`, then
-  ` and the VM is stopped; check its network in Proxmox before starting it` for a VM the job shut
-  down, or `; check its network in Proxmox`. A container's `apply` failure releases as before. A
-  `relink` failure leaves the VM stopped (` — the VM is stopped`). `start` is
-  `startGuest`, its task and a wait for `running` (a failure: `the new address is written and the
-  box points at <new>, but the VM did not start: start it from the Guests tab (<cause>)`), then
-  the guest-agent check: `qemuAgentInterfaces` every `pollMs` until `agentIpv4ForMac` names the
-  new address for `net0`'s MAC, bounded by `agentConfirmMs` (90 s). Another address still
-  answering when time is up fails the job (`VM started but answers at <seen>, not <new> — …`);
-  no answer, a disabled agent (`qemuAgentEnabled`) or an unreadable MAC is logged and the job goes
-  on. A failure at `start` releases nothing and logs the kept old record (`# kept NetBox ip <id>
-  (<address>): the move was not confirmed`); the box points at the new address. `onContainerUp`
-  fires at `verify`. The boot reconcile releases a job interrupted at `allocate-ip` or `shutdown`
-  (the latter logs `# interrupted at shutdown: the VM may have been shut down — nothing was
-  written`), only logs one interrupted at `apply` or later as possibly in use by the `container`
-  or `VM`, and never starts or stops a guest. A VM job with `expectState: 'running'` interrupted
-  at `apply`, `relink` or `start` also logs `# the VM may be stopped: start it from the Guests tab
-  once its network is checked`, and at `start` the kept old record, worded as a `start` failure
-  words it (from the record's own `oldNetboxIpId`/`oldIp`). A VM's `inspect` reads
-  `net0`'s bridge and tag and cloud-init's `ipconfig0` (`describeQemuNet`: `oldIp` from
-  `ipconfig0`, `hostname` from `name`; the guest agent is never asked for the old address) and
-  fails with nothing allocated when `net0` is missing, has no bridge (`VM net0 has no bridge`) or
-  the VM has no cloud-init drive (`VM has no cloud-init drive — its address cannot be changed
-  from Tmuxifier`). Its `apply` is one `setQemuConfig` with both `net0` (`rewriteQemuNet0`: only
-  bridge and tag) and `ipconfig0` (`rewriteIpconfig0`: only `ip`/`gw`, IPv6 keys kept); a task-id
-  answer (`isUpid`) is polled before the phase advances, any other answer is a finished
-  synchronous write. Its `relink` failure reads `VM is now set to <new> but the box still points
-  at <old> — …`. `vlan`
-  is the only client value reaching PVE/NetBox and is integer-checked before any I/O; refused while
-  a setup job runs. `expectState` (`running`/`stopped`, the state the dialog chose its text from)
-  is compared, never sent anywhere. It has four answers: any other value, or the key on another
-  action, is a 400 before the box read; a VM without it is a 400 (`expectState is required to
-  re-address a VM`; optional for a container); one that differs from the state `createJob` reads
-  is a 409 `guest is now <state> — reopen Re-address` with no job; and the job compares it again
-  before `inspect`, failing with `… — nothing was changed`.
+  error and one log line say `the config write may have landed: NetBox ip <id> (<cidr>) was kept`,
+  then ` and the VM is stopped; check its network in Proxmox before starting it` for a VM the job
+  shut down, or `; check its network in Proxmox`. A container's `apply` failure releases as before.
+  A `relink` failure leaves the VM stopped (` — the VM is stopped`). `start` is `startGuest`, its
+  task and a wait for `running` (a failure: `the new address is written and the box points at <new>,
+  but the VM did not start: start it from the Guests tab (<cause>)`), then the guest-agent check:
+  `qemuAgentInterfaces` every `pollMs` until the list `agentIpv4sForMac` answers for `net0`'s MAC
+  includes the new address, bounded by `agentConfirmMs` (90 s). Only other addresses still answering
+  when time is up fail the job, naming the list's first (`VM started but answers at <seen>, not
+  <new> — …`); no answer, a disabled agent (`qemuAgentEnabled`: `# guest agent is not enabled for
+  this VM — releasing the old address without confirming the move`) or an unreadable MAC is logged
+  and the job goes on. A failure at `start` releases nothing and logs the kept old record (`# kept
+  NetBox ip <id> (<address>): the move was not confirmed`); the box points at the new address.
+  `onReaddress` runs only at `verify`, never on a failed `start` (the box was re-pointed at `relink`
+  and its old connections died with the shutdown). `onContainerUp` fires at `verify`. The boot
+  reconcile releases a job interrupted at `allocate-ip` or `shutdown` (the latter logs `#
+  interrupted at shutdown: the VM may have been shut down — nothing was written`), only logs one
+  interrupted at `apply` or later as possibly in use by the `container` or `VM`, and never starts or
+  stops a guest. A VM job (either state) interrupted at `apply` or `relink` also logs `# the box may
+  still point at the old address: check the box host against the VM's network` (not at `start`:
+  relinked by then; a container's lines are unchanged). A VM job with `expectState: 'running'`
+  interrupted at `apply`, `relink` or `start` also logs `# the VM may be stopped: start it from the
+  Guests tab once its network is checked`, and at `start` the kept old record, worded as a `start`
+  failure words it (from the record's own `oldNetboxIpId`/`oldIp`). A VM's `inspect` reads `net0`'s
+  bridge and tag and cloud-init's `ipconfig0` (`describeQemuNet`: `oldIp` from `ipconfig0`,
+  `hostname` from `name`; the guest agent is never asked for the old address), logs `# before:
+  <net0> | <ipconfig0>` with each value bounded to 256 characters (the write and the read-back use
+  them whole; a container's line is unchanged), and fails with nothing allocated when `net0` is
+  missing, has no bridge (`VM net0 has no bridge`) or the VM has no cloud-init drive (`VM has no
+  cloud-init drive — its address cannot be changed from Tmuxifier`). Its `apply` is one
+  `setQemuConfig` with both `net0` (`rewriteQemuNet0`: only bridge and tag) and `ipconfig0`
+  (`rewriteIpconfig0`: only `ip`/`gw`, IPv6 keys kept); a task-id answer (`isUpid`) is polled before
+  the phase advances, any other answer is a finished synchronous write. Its `relink` failure reads
+  `VM is now set to <new> but the box still points at <old> — …`. `vlan` is the only client value
+  reaching PVE/NetBox and is integer-checked before any I/O; refused while a setup job runs.
+  `expectState` (`running`/`stopped`, the state the dialog chose its text from) is compared, never
+  sent anywhere. It has four answers: any other value, or the key on another action, is a 400 before
+  the box read; a VM without it is a 400 (`expectState is required to re-address a VM`; optional for
+  a container); one that differs from the state `createJob` reads is a 409 `guest is now <state> —
+  refresh the Guests tab, then reopen Re-address` with no job (the Guests row keeps the state it was
+  drawn with until the tab is refreshed); and the job compares it again before `inspect`, failing
+  with `… — nothing was changed`.
 - `netboxValidate.js` / `netboxStore.js` / `netboxApi.js` — sealed settings, connection probe
   (ca/pin/insecure), `auto-static` allocation/release (stamping `dns_name`), `nextIp` preview
   (`GET /api/netbox/next-ip`), `listVlanPrefixes` (`GET /api/netbox/vlans`), and the 60s-cached

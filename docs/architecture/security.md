@@ -72,8 +72,9 @@ files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
 - A changed host key is a possible MITM: `known_hosts` entries are never cleared because a
   connection failed (`status.js` reports `hostKeyChanged` and the UI offers the confirm-gated ⚷
   forget). Ordinary box removal does not forget a key. Readdress removes the new address's entry
-  (freshly handed out by NetBox) and the released old IP's. A re-addressed VM's host keys change
-  with the move (cloud-init regenerates them for the new address), and no new `known_hosts` rule
+  (freshly handed out by NetBox) and the released old IP's. A re-addressed VM's host keys normally
+  change with the move (cloud-init regenerates them for a network configuration the VM has not
+  had before; a move back to one it had keeps them), and no new `known_hosts` rule
   covers it: the entry forgotten at `allocate-ip` makes the first connection to the new address a
   trust-on-first-use one, as for a freshly provisioned box. That rests on the image starting sshd
   after cloud-init, which Tmuxifier does not enforce; an image that does not would show its old key

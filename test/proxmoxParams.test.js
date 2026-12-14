@@ -3,7 +3,7 @@ import {
   buildNet0, buildCreateParams, parseNet0, net0Field, describeNet0, buildNet0Readdress, normalizeMac, macOfNet0, cleanGuestName, fingerprintComplete,
   qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled, rewriteQemuNet0, buildIpconfig0, parseIpconfig0,
   rewriteIpconfig0, describeQemuNet,
-  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac,
+  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, agentIpv4sForMac,
 } from '../src/server/proxmoxParams.js';
 
 test('buildNet0 dhcp and static (with vlan + override)', () => {
@@ -384,6 +384,32 @@ test('agentIpv4ForMac compares MACs normalized, skips every usable-looking dud, 
     { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [null, 5, { 'ip-address': 9, 'ip-address-type': 'ipv4' }, { 'ip-address': '10.0.0.9', 'ip-address-type': 'ipv4' }] }] };
   expect(agentIpv4ForMac(junk, 'BC:24:11:AA:BB:CC')).toBe('10.0.0.9');
   for (const d of [undefined, 'x', 7, [], {}, { result: null }, { result: 'x' }, { result: {} }]) expect(agentIpv4ForMac(d, 'BC:24:11:AA:BB:CC')).toBeNull();
+});
+
+test('agentIpv4sForMac lists every usable IPv4 of the matching NIC, filtered as agentIpv4ForMac filters, first answer first', () => {
+  const nic = (mac, ...addrs) => ({ 'hardware-address': mac, 'ip-addresses': addrs.map(([a, t]) => ({ 'ip-address': a, 'ip-address-type': t })) });
+  const data = { result: [
+    nic('00:00:00:00:00:00', ['127.0.0.1', 'ipv4']),
+    nic('bc:24:11:aa:bb:cc', ['192.168.1.10', 'ipv4'], ['fe80::1', 'ipv6'], ['169.254.3.4', 'ipv4'], ['192.168.30.7', 'ipv4'], ['1.2.3.4; rm', 'ipv4'], ['0.0.0.0', 'ipv4']),
+    nic('BC:24:11:AA:BB:CC', ['10.0.0.8', 'ipv4']), // a second NIC with the same MAC is searched too, as agentIpv4ForMac searches it
+    nic('bc:24:11:00:00:01', ['192.168.9.9', 'ipv4']),
+  ] };
+  expect(agentIpv4sForMac(data, 'BC:24:11:AA:BB:CC')).toEqual(['192.168.1.10', '192.168.30.7', '10.0.0.8']);
+  expect(agentIpv4sForMac(data, 'bc:24:11:aa:bb:cc')[0]).toBe(agentIpv4ForMac(data, 'BC:24:11:AA:BB:CC'));
+  expect(agentIpv4sForMac(data, 'BC:24:11:FF:FF:FF')).toEqual([]);
+  expect(agentIpv4sForMac(data, 'not-a-mac')).toEqual([]);
+});
+
+test('agentIpv4sForMac answers at most 16 addresses, and [] for a malformed answer', () => {
+  const many = Array.from({ length: 20 }, (_, i) => ({ 'ip-address': `10.0.1.${i + 1}`, 'ip-address-type': 'ipv4' }));
+  const twenty = { result: [{ 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': many }] };
+  expect(agentIpv4sForMac(twenty, 'BC:24:11:AA:BB:CC')).toEqual(Array.from({ length: 16 }, (_, i) => `10.0.1.${i + 1}`));
+  // the cap holds across two NICs with the same MAC
+  const split = { result: [{ 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': many.slice(0, 10) }, { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': many.slice(10) }] };
+  expect(agentIpv4sForMac(split, 'BC:24:11:AA:BB:CC')).toHaveLength(16);
+  const junk = [undefined, null, 'x', 7, [], {}, { result: null }, { result: 'x' }, { result: {} },
+    { result: [null, 7, 'x', [], { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': 'x' }, { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [null, 5, { 'ip-address': 9, 'ip-address-type': 'ipv4' }] }] }];
+  for (const d of junk) expect(agentIpv4sForMac(d, 'BC:24:11:AA:BB:CC')).toEqual([]);
 });
 
 test('rewriteIpconfig0 replaces only ip and gw, keeps every other key in place, and never doubles a key', () => {

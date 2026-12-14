@@ -991,7 +991,7 @@ test('readdress refusals create no job: template, missing state, setup running, 
 test('readdress createJob accepts a VM only with a matching expectState', async () => {
   const f = vmFixture('running');
   await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 })).rejects.toMatchObject({ statusCode: 400, message: 'expectState is required to re-address a VM' });
-  await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' })).rejects.toMatchObject({ statusCode: 409, message: 'guest is now running — reopen Re-address' });
+  await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' })).rejects.toMatchObject({ statusCode: 409, message: 'guest is now running — refresh the Guests tab, then reopen Re-address' });
   for (const expectState of ['missing', '', 1, null]) {
     await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState })).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/expectState/) });
   }
@@ -1005,7 +1005,7 @@ test('readdress createJob accepts a VM only with a matching expectState', async 
 
 test('a container readdress needs no expectState but honours one', async () => {
   const f = readdressFixture('running');
-  await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' })).rejects.toMatchObject({ statusCode: 409, message: 'guest is now running — reopen Re-address' });
+  await expect(f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' })).rejects.toMatchObject({ statusCode: 409, message: 'guest is now running — refresh the Guests tab, then reopen Re-address' });
   await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30 });
   await f.manager._settled('J1');
   expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', expectState: null });
@@ -1146,6 +1146,26 @@ test('a dhcp VM becomes static and its old address is swept from the box host; I
   expect(f.manager.getJob('J1')).toMatchObject({ status: 'done', oldIp: null });
   expect(f.calls).toContainEqual(['set', { net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30', ipconfig0: 'ip=192.168.30.7/24,gw=192.168.30.1,ip6=auto' }]);
   expect(f.calls).toContain('lookup:192.168.1.10');
+});
+
+test('a VM\'s before line bounds net0 and ipconfig0 to 256 characters each; the write and the read-back use them whole', async () => {
+  const net0 = `${VM_NET0},x=${'a'.repeat(400)}`;
+  const ipconfig0 = `ip=192.168.1.10/24,gw=192.168.1.1,ip6=${'f'.repeat(400)}`;
+  const long = { ...VM_CONFIG, net0, ipconfig0 };
+  const f = vmFixture('stopped', { config: long });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job.status).toBe('done');
+  expect(job.log).toContain(`# before: ${net0.slice(0, 256)} | ${ipconfig0.slice(0, 256)}\n`);
+  expect(f.calls).toContainEqual(['set', { net0: `virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=30,x=${'a'.repeat(400)}`, ipconfig0: `ip=192.168.30.7/24,gw=192.168.30.1,ip6=${'f'.repeat(400)}` }]);
+  // A refused write whose config reads back changed only past character 256 still counts as changed.
+  const tail = { ...long, ipconfig0: `${ipconfig0.slice(0, -1)}e` };
+  const refused = vmFixture('stopped', { client: { guestConfig: (() => { let n = 0; return async () => (n++ === 0 ? long : tail); })(), setQemuConfig: async () => { throw refusal('config locked'); } } });
+  await refused.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
+  await refused.manager._settled('J1');
+  expect(refused.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120 });
+  expect(refused.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
 });
 
 test('a VM without a cloud-init drive, without net0 or without a bridge fails at inspect with nothing allocated', async () => {
@@ -1398,6 +1418,42 @@ test('a VM that does not start keeps both records with the box at the new addres
   expect(f.getStored().host).toBe('192.168.30.7');
 });
 
+test('a start task that ends non-OK, or one that ends OK but never reads running, fails at start and releases nothing', async () => {
+  const cases = [
+    // Only the start task fails; the shutdown task answers OK.
+    [{ taskStatus: async (node, upid) => (upid === 'UPID:start' ? { status: 'stopped', exitstatus: 'storage offline' } : { status: 'stopped', exitstatus: 'OK' }) }, {}, 'task failed: storage offline'],
+    // The start task ends OK, but PVE keeps reporting the VM stopped.
+    [{ startGuest: async () => 'UPID:start' }, { taskTimeoutMs: 20 }, 'timed out waiting for running'],
+  ];
+  for (const [client, options, cause] of cases) {
+    const f = vmFixture('running', { client, ...options });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    const job = f.manager.getJob('J1');
+    expect(job).toMatchObject({ status: 'error', phase: 'start', netboxIpId: 120,
+      error: `the new address is written and the box points at 192.168.30.7, but the VM did not start: start it from the Guests tab (${cause})` });
+    expect(job.log).toContain('# kept NetBox ip 99 (192.168.1.10/24): the move was not confirmed\n');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('agent');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('hook:'))).toEqual([]); // onReaddress is not run on a failed start
+    expect(f.getStored().host).toBe('192.168.30.7');
+  }
+});
+
+test('a shutdown task that ends OK but never reads stopped is not written and its allocation is released', async () => {
+  // The shutdown task ends OK, but PVE keeps reporting the VM running.
+  const f = vmFixture('running', { client: { shutdownGuest: async () => 'UPID:shutdown' }, shutdownTimeoutMs: 20 });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'shutdown', netboxIpId: null,
+    error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (timed out waiting for stopped)' });
+  expect(job.log).toContain('# last seen state: running\n');
+  expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  expect(f.calls).not.toContain('start');
+});
+
 test('agent answers: another address when time is up fails and releases nothing; a late new address succeeds', async () => {
   const stuck = vmFixture('running', { agent: () => '192.168.1.10' });
   await stuck.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
@@ -1430,7 +1486,20 @@ test('agent silent, unusable or absent: the job goes on, says so, and a disabled
   await off.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
   await off.manager._settled('J1');
   expect(off.manager.getJob('J1').status).toBe('done');
+  expect(off.manager.getJob('J1').log).toContain('# guest agent is not enabled for this VM — releasing the old address without confirming the move\n');
   expect(off.calls).not.toContain('agent');
+});
+
+test('a guest agent naming the new address beside another on the same NIC confirms the move', async () => {
+  const nic = { 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [
+    { 'ip-address-type': 'ipv4', 'ip-address': '192.168.1.10' }, { 'ip-address-type': 'ipv4', 'ip-address': '192.168.30.7' }] };
+  const f = vmFixture('running', { client: { qemuAgentInterfaces: async () => ({ result: [nic] }) } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'done', phase: 'done', error: null });
+  expect(job.log).toContain('# guest agent confirms 192.168.30.7\n');
+  expect(f.calls).toContain('release:99');
 });
 
 test('boot reconcile: a VM readdress interrupted at shutdown is released, at start it is only logged, and nothing is powered', async () => {
@@ -1477,15 +1546,23 @@ test('a VM readdress interrupted after its shutdown says the VM may be stopped, 
     { ...base, id: 'S', kind: 'qemu', phase: 'start', netboxIpId: 120 },
     { ...base, id: 'R', kind: 'qemu', phase: 'relink', netboxIpId: 121 },
     { ...base, id: 'L', kind: 'lxc', phase: 'apply', netboxIpId: 122 },
+    { ...base, id: 'A', kind: 'qemu', phase: 'apply', netboxIpId: 123, expectState: 'stopped' },
+    { ...base, id: 'M', kind: 'lxc', phase: 'relink', netboxIpId: 124 },
   ] });
   await f.manager._reconciled();
   const stopped = '# the VM may be stopped: start it from the Guests tab once its network is checked';
   const kept = '# kept NetBox ip 99 (192.168.1.10/24): the move was not confirmed';
+  const boxLine = "# the box may still point at the old address: check the box host against the VM's network";
   expect(f.manager.getJob('S').log).toContain(stopped);
   expect(f.manager.getJob('S').log).toContain(kept);
+  expect(f.manager.getJob('S').log).not.toContain(boxLine); // relinked by the time start runs
   expect(f.manager.getJob('R').log).toContain(stopped);
   expect(f.manager.getJob('R').log).not.toContain(kept);
+  expect(f.manager.getJob('R').log).toContain(`${boxLine}\n`);
+  // a VM that was stopped: the box line, never the stopped line
+  expect(f.manager.getJob('A').log).toBe(`# interrupted at apply: NetBox ip 123 may be in use by the VM — check it by hand\n${boxLine}\n`);
   expect(f.manager.getJob('L').log).toBe('# interrupted at apply: NetBox ip 122 may be in use by the container — check it by hand\n');
+  expect(f.manager.getJob('M').log).toBe('# interrupted at relink: NetBox ip 124 may be in use by the container — check it by hand\n');
   expect(f.calls.filter((c) => c === 'start' || (Array.isArray(c) && c[0] === 'shutdown'))).toEqual([]);
 });
 

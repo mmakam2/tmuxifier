@@ -90,8 +90,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `POST /api/proxmox/lifecycle-jobs` `{ boxId, action, confirmName?, vlan?, expectState? }`
   passes the body to `createJob` whole; `vlan` and `expectState` (`running`/`stopped`) belong to
   `readdress` only (400 on any other action). `expectState` is required for a VM link (400); a
-  request whose state differs from the guest's is a 409 `guest is now <state> — reopen
-  Re-address`; `proxmox-netbox.md` has the full rule.
+  request whose state differs from the guest's is a 409 `guest is now <state> — refresh the
+  Guests tab, then reopen Re-address`; `proxmox-netbox.md` has the full rule.
   `GET /api/proxmox/hosts/:id/nodes/:node/storage` answers `rootdir`/`vztmpl`/`images` groups
   (`images` rows carry PVE's `shared`). The preset form's two template reads,
   `GET /api/proxmox/hosts/:id/vm-templates` (`vmTemplatesOf`: the provision job's own rule, rows

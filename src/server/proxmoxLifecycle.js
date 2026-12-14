@@ -6,7 +6,7 @@ import { pollPveTask, isUpid } from './pveTask.js';
 import {
   parseNet0, describeNet0, buildNet0Readdress, fingerprintComplete,
   describeQemuNet, qemuHasCloudInit, rewriteQemuNet0, rewriteIpconfig0, QEMU_NO_CLOUDINIT,
-  qemuAgentEnabled, macOfNet0, agentIpv4ForMac,
+  qemuAgentEnabled, macOfNet0, agentIpv4sForMac,
 } from './proxmoxParams.js';
 import { isCidr, isIp, isDnsLabel } from './proxmoxValidate.js';
 
@@ -346,9 +346,12 @@ export function createProxmoxLifecycleManager({
     if (!bridge) throw new Error('VM net0 has no bridge');
     const pairs = parseNet0(config.net0);
     const ipconfig0 = typeof config.ipconfig0 === 'string' ? config.ipconfig0 : null;
+    // PVE-side content: bounded for the job record's log line only. The write
+    // and the read-back comparison use the values whole.
+    const bound = (value) => value.slice(0, 256);
     return {
       ip, vlan, hostname,
-      before: `${config.net0} | ${ipconfig0 ?? '(no ipconfig0)'}`,
+      before: `${bound(config.net0)} | ${ipconfig0 === null ? '(no ipconfig0)' : bound(ipconfig0)}`,
       async write(client, job, res) {
         // Both keys in one call, so PVE never holds a net0 on the new VLAN
         // beside an ipconfig0 on the old network. Only ip/gw change: the
@@ -450,14 +453,14 @@ export function createProxmoxLifecycleManager({
     }
   }
 
-  // Once a restarted VM runs: ask its guest agent for the address of the NIC
-  // with net0's MAC until it names the new one or agentConfirmMs has passed.
-  // The agent comes up a while after the VM, so a failing call or no usable
-  // address is only "nothing yet". An answer naming another address when time
-  // is up means the image did not apply the new cloud-init network config: the
-  // job fails and the old record stays. No answer at all, or no agent to ask,
-  // goes on unconfirmed, as a container's move always does. The answer is
-  // guest-supplied: only agentIpv4ForMac reads it.
+  // Once a restarted VM runs: ask its guest agent for the addresses of the
+  // NIC with net0's MAC until they include the new one or agentConfirmMs has
+  // passed. The agent comes up a while after the VM, so a failing call or no
+  // usable address is only "nothing yet". Only other addresses when time is up
+  // (the first is named) mean the image did not apply the new cloud-init
+  // network config: the job fails and the old record stays. No answer at all,
+  // or no agent to ask, goes on unconfirmed, as a container's move always does.
+  // The answer is guest-supplied: only agentIpv4sForMac reads it.
   async function confirmMove(client, job, config, newHost) {
     const unconfirmed = (why) => { appendLog(job, `# ${why} — releasing the old address without confirming the move\n`); persist(); };
     if (!qemuAgentEnabled(config)) return unconfirmed('guest agent is not enabled for this VM');
@@ -468,9 +471,9 @@ export function createProxmoxLifecycleManager({
     for (;;) {
       let data = null;
       try { data = await client.qemuAgentInterfaces(job.node, job.vmid); } catch { /* not up yet */ }
-      const address = agentIpv4ForMac(data, mac);
-      if (address === newHost) { appendLog(job, `# guest agent confirms ${newHost}\n`); persist(); return; }
-      if (address) seen = address;
+      const addresses = agentIpv4sForMac(data, mac);
+      if (addresses.includes(newHost)) { appendLog(job, `# guest agent confirms ${newHost}\n`); persist(); return; }
+      if (addresses.length) seen = addresses[0];
       if (Date.now() > deadline) break;
       await sleep(pollMs);
     }
@@ -525,10 +528,13 @@ export function createProxmoxLifecycleManager({
     // authoritative even for a hostname-addressed box; a VM's guest agent is
     // never asked), else the box's host when THAT is an IP literal (a dhcp
     // interface has no address of its own to report) — also what deprovision
-    // uses. A hostname-addressed box is deliberately never forgotten from
-    // known_hosts here: the guest's key hasn't changed, and if DNS is later
-    // repointed the entry stays valid — the isIP guard on the fallback keeps
-    // oldAddr always an IP literal or null, never a hostname.
+    // uses. A hostname-addressed box's name is deliberately never forgotten
+    // from known_hosts here: the job cannot prove what that name will resolve
+    // to. A container's key does not change, so the entry stays valid if DNS
+    // is later repointed; a VM's keys normally do, so its entry may hold a key
+    // the VM no longer has, which only the operator's confirm-gated forget
+    // clears. The isIP guard on the fallback keeps oldAddr always an IP
+    // literal or null, never a hostname.
     const oldAddr = guest.ip ? guest.ip.split('/')[0] : (isIP(String(box.host || '')) ? box.host : null);
     job.oldIp = guest.ip;
     job.oldVlan = guest.vlan;
@@ -618,6 +624,9 @@ export function createProxmoxLifecycleManager({
         });
         await confirmMove(client, job, config, newHost);
       } catch (error) {
+        // The box was re-pointed at relink, and its old connections died with
+        // the shutdown, so onReaddress (which tears those down) is not run on
+        // a failed start: it runs only at verify.
         logKeptOldRecord(job, oldAddr);
         throw error;
       }
@@ -726,7 +735,7 @@ export function createProxmoxLifecycleManager({
       // for that without saying which state it showed the operator.
       if (jobKind(box.proxmox) === 'qemu' && expectState === null) throw serviceError(400, 'expectState is required to re-address a VM');
       if (!['running', 'stopped'].includes(current.state)) throw serviceError(409, `readdress cannot run from ${current.state}`);
-      if (expectState !== null && expectState !== current.state) throw serviceError(409, `guest is now ${current.state} — reopen Re-address`);
+      if (expectState !== null && expectState !== current.state) throw serviceError(409, `guest is now ${current.state} — refresh the Guests tab, then reopen Re-address`);
       if (setupRunning(box.id)) throw serviceError(409, 'box has a running setup job — wait for it to finish');
       await requireNetboxSettings(); // 400 with no job record, as provisioning does
     } else if (current.state !== REQUIRED[action]) {
@@ -762,6 +771,11 @@ export function createProxmoxLifecycleManager({
   for (const job of chaseable) {
     const guest = job.kind === 'qemu' ? 'VM' : 'container';
     appendLog(job, `# interrupted at ${job.phase}: NetBox ip ${job.netboxIpId} may be in use by the ${guest} — check it by hand\n`);
+    // Before relink finished the box may still name the old address while the
+    // VM's config already names the new one. By start it has been relinked.
+    if (job.kind === 'qemu' && (job.phase === 'apply' || job.phase === 'relink')) {
+      appendLog(job, "# the box may still point at the old address: check the box host against the VM's network\n");
+    }
     // A VM that was running (expectState) is shut down by the time its job
     // reaches apply, and runs again only once start finishes. Interrupted at
     // start, it never released its old record either: name it as a start

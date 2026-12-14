@@ -1684,6 +1684,7 @@ test('GET /api/boxes/:id/proxmox/net reads the container net0 through PVE, gates
   stubs.makeProxmoxClient = () => ({
     guestConfig: async (kind, node, vmid) => {
       configCalls.push([kind, node, vmid]);
+      if (kind === 'qemu' && vmid === 201) return { name: 'vm-02', net0: 'virtio=BC:24:11:AA:BB:CD,bridge=vmbr0,tag=20', ipconfig0: 'ip=dhcp', ide2: 'ceph:vm-201-cloudinit,media=cdrom' };
       if (kind === 'qemu') return { name: 'vm-01', net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=20', ipconfig0: 'ip=192.168.20.6/24,gw=192.168.20.1', ide2: 'ceph:vm-200-cloudinit,media=cdrom' };
       return { hostname: 'dev-01', net0: 'name=eth0,bridge=vmbr0,gw=192.168.20.1,hwaddr=BC:24:11:AA:BB:CC,ip=192.168.20.5/24,tag=20,type=veth' };
     },
@@ -1692,6 +1693,7 @@ test('GET /api/boxes/:id/proxmox/net reads the container net0 through PVE, gates
   const ct = await store.addBox({ host: '192.168.20.5', label: 'ct', proxmox: { hostId: 'H1', node: 'pve', vmid: 131, kind: 'lxc' } }, { trustedProxmox: true });
   const vm = await store.addBox({ host: '192.168.20.6', label: 'vm', proxmox: { hostId: 'H1', node: 'pve', vmid: 200, kind: 'qemu' } }, { trustedProxmox: true });
   const plain = await store.addBox({ host: '192.168.20.7', label: 'plain' });
+  const dhcpVm = await store.addBox({ host: '192.168.20.8', label: 'vm-dhcp', proxmox: { hostId: 'H1', node: 'pve', vmid: 201, kind: 'qemu' } }, { trustedProxmox: true });
   app = await makeApp({ ...stubs, store });
   expect((await app.inject({ method: 'GET', url: `/api/boxes/${ct.id}/proxmox/net` })).statusCode).toBe(401);
   const cookie = await login();
@@ -1707,6 +1709,10 @@ test('GET /api/boxes/:id/proxmox/net reads the container net0 through PVE, gates
   expect((await app.inject({ method: 'GET', url: `/api/boxes/${plain.id}/proxmox/net`, headers })).statusCode).toBe(409);
   expect((await app.inject({ method: 'GET', url: '/api/boxes/nope/proxmox/net', headers })).statusCode).toBe(404);
   expect(configCalls).toHaveLength(2); // the refusals never reached PVE
+  // A dhcp VM has no static address of its own: ip and gateway are null.
+  const dhcpRes = await app.inject({ method: 'GET', url: `/api/boxes/${dhcpVm.id}/proxmox/net`, headers });
+  expect(dhcpRes.statusCode).toBe(200);
+  expect(dhcpRes.json()).toEqual({ hostname: 'vm-02', bridge: 'vmbr0', vlan: 20, ip: null, gateway: null });
 });
 
 test('GET /api/boxes/:id/proxmox/net maps a PVE failure to 502 and a config without net0 or, for a VM, without a cloud-init drive to 409', async () => {

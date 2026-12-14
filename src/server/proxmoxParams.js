@@ -365,3 +365,29 @@ export function agentIpv4ForMac(agentData, mac) {
   }
   return null;
 }
+
+const AGENT_IPV4_CAP = 16;
+
+// Every usable IPv4 of that NIC, in the agent's order and at most
+// AGENT_IPV4_CAP of them, with exactly agentIpv4ForMac's filtering (its answer
+// is this list's first). A NIC may carry a second address beside the one a
+// re-address is waiting for. Guest-supplied: a malformed answer is [].
+export function agentIpv4sForMac(agentData, mac) {
+  const want = normalizeMac(mac);
+  const nics = agentData && typeof agentData === 'object' ? agentData.result : null;
+  const out = [];
+  if (!want || !Array.isArray(nics)) return out;
+  for (const nic of nics) {
+    if (!nic || typeof nic !== 'object' || normalizeMac(nic['hardware-address']) !== want) continue;
+    if (!Array.isArray(nic['ip-addresses'])) continue;
+    for (const entry of nic['ip-addresses']) {
+      if (!entry || typeof entry !== 'object' || entry['ip-address-type'] !== 'ipv4') continue;
+      const address = entry['ip-address'];
+      if (typeof address === 'string' && usableIpv4(address)) {
+        out.push(address);
+        if (out.length === AGENT_IPV4_CAP) return out;
+      }
+    }
+  }
+  return out;
+}

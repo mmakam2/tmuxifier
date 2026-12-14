@@ -485,10 +485,13 @@ confirm-gated — only use it once you've verified the rebuild yourself — and 
 unit that is the server's own `data/known_hosts`, and ssh you run by hand keeps a separate list:
 see [DEPLOY.md](DEPLOY.md#the-servers-known_hosts). A root install uses `~/.ssh/known_hosts`.) Tmuxifier never
 clears a `known_hosts` entry just because a connection failed: the only automatic clearing
-happens when Tmuxifier itself proves the old machine is gone (a verified Proxmox deprovision) or
+happens when Tmuxifier itself proves the old machine is gone (a verified Proxmox deprovision),
 just created the new one (provisioning a container onto a freshly assigned address, e.g. a
-NetBox-recycled IP); ordinary box removal leaves `known_hosts` untouched, since the machine still
-exists.
+NetBox-recycled IP), or moves a linked guest itself: a Proxmox **Re-address**, of a container or a
+VM, forgets the new address's entry before first contact (NetBox has just handed that address out
+as free) and, as its last step, the old address's entry when that address is an IP literal (see
+[the Proxmox guide](proxmox.md#proxmox-guest-lifecycle)). Ordinary box removal leaves `known_hosts`
+untouched, since the machine still exists.
 
 ## Phone mode
 

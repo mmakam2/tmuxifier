@@ -91,4 +91,7 @@ test('pve.guestNet GETs the box net route and createLifecycleJob carries vlan', 
   await pve.createLifecycleJob({ boxId: 'B1', action: 'readdress', vlan: 30 });
   expect(calls2[0].url).toBe('/api/proxmox/lifecycle-jobs');
   expect(JSON.parse(calls2[0].opts.body)).toEqual({ boxId: 'B1', action: 'readdress', vlan: 30 });
+  const calls3 = stubFetch({ ok: true, status: 201, statusText: 'Created', json: async () => ({ id: 'L2' }) });
+  await pve.createLifecycleJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  expect(JSON.parse(calls3[0].opts.body)).toEqual({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
 });

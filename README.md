@@ -338,8 +338,8 @@ reusable presets — DHCP, static, or NetBox-allocated `auto-static` addressing 
 new guest as a box. Any box can also be linked by hand to an existing guest, container **or QEMU
 VM**, unlocking lifecycle control: Start / Shutdown / Stop / Reboot, a **Re-address** that moves a
 container or VM to another NetBox-managed VLAN/IP (next free address allocated, old record released;
-a running container is re-plugged live, a running VM is restarted and comes back with new SSH host
-keys), and a confirm-gated **Deprovision** that destroys the guest and releases its
+a running container is re-plugged live, a running VM is restarted and normally comes back with new
+SSH host keys), and a confirm-gated **Deprovision** that destroys the guest and releases its
 NetBox IP. Token permissions, presets, the shell-framework update
 clamps, and the lifecycle rules are in [the Proxmox guide](docs/proxmox.md).
 
