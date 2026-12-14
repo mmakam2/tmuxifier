@@ -88,6 +88,10 @@ const DEFAULTS = {
   // is the .env break-glass that forces the stored passkey-only flag off.
   rpId: undefined,
   passkeyOnlyKillSwitch: undefined,
+  // Passkey approval for the host's own `sudo` (hostSudo.js): the relay and its three browser
+  // routes. Off unless switched on, and switching it on changes nothing about `sudo` by itself:
+  // the root-side helper and PAM line (docs/DEPLOY.md) are separate steps.
+  hostSudoApproval: false,
   // Android app push notifications: path to a Firebase service-account JSON.
   // Unset = feature off. See fcmPush.js.
   fcmCredentials: undefined,
@@ -250,6 +254,7 @@ export function loadConfig(overrides = {}, { env = process.env, cwd = process.cw
     authMode: e.TMUXIFIER_AUTH_MODE,
     rpId: e.TMUXIFIER_RP_ID,
     passkeyOnlyKillSwitch: e.TMUXIFIER_PASSKEY_ONLY,
+    hostSudoApproval: e.TMUXIFIER_HOST_SUDO_APPROVAL,
     publicUrl: e.TMUXIFIER_BASE_EXTERNAL_URL ?? e.TMUXIFIER_PUBLIC_URL,
     googleClientId: e.TMUXIFIER_OAUTH_CLIENT_ID ?? e.TMUXIFIER_GOOGLE_CLIENT_ID,
     googleClientSecret: e.TMUXIFIER_OAUTH_CLIENT_SECRET ?? e.TMUXIFIER_GOOGLE_CLIENT_SECRET,
@@ -384,6 +389,11 @@ export function loadConfig(overrides = {}, { env = process.env, cwd = process.cw
   merged.passkeyOnlyKillSwitch = typeof merged.passkeyOnlyKillSwitch === 'boolean'
     ? merged.passkeyOnlyKillSwitch
     : /^(off|0|no|false)$/i.test(String(merged.passkeyOnlyKillSwitch ?? '').trim());
+  // Off unless on: a real boolean (config.json, overrides) passes through, and a string is on
+  // only for on/true/1/yes, so a typo never turns a root-facing feature on.
+  merged.hostSudoApproval = typeof merged.hostSudoApproval === 'boolean'
+    ? merged.hostSudoApproval
+    : TRUTHY_RE.test(str(merged.hostSudoApproval));
   merged.allowedEmails = parseEmails(merged.allowedEmails);
   if (merged.authMode === 'oidc') {
     const parsed = parseOidcProviders({

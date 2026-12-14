@@ -18,13 +18,26 @@ injected as arguments — that is what makes them testable without mocks. Follow
   tested there), whose slices it hands to `localTmuxScope`, `localShellActions`' home
   transports, the local sampler and the APK build; `direct` gets `{}`, so no construction site
   is handed anything new.
+  Another builds the host-sudo relay (`hostSudo.js`) and only then: `config.hostSudoApproval` on
+  **and** `config.rpId` set (passkeys need a domain name; with the knob on and none, one line
+  says so and nothing is built). It listens on `data/host-sudo.sock`, counts `liveHub.size()`
+  as its open tabs and publishes the Host Shell's box id to them. A `listen()` that fails (a
+  missing folder, a regular file at the path) logs one line, `host sudo approval is off: …`,
+  and leaves the relay out: the server starts either way, and `buildServer` gets `hostSudo:
+  null` (the three routes then answer 404). Its `close()` is one of the shutdown flushers, so a
+  clean stop answers a pending request `none` and removes the socket file. With the knob off
+  nothing is built and no socket appears.
 - `config.js` / `envFile.js` / `configFile.js` — config merge, `.env` parse/upsert (`0o600`),
   `config.json` parsing. `hostRunner` is `direct` (the default, and what every root install keeps)
   or `user-manager` (set by the shipped unit, not `.env`); any other value refuses to load rather
   than coercing, because a sandboxed unit that expects the second must never silently run as the
-  first. The server never writes `config.json`. `knownHostsFile` follows from the mode and is
-  not a knob: `<dataDir>/known_hosts` in `user-manager`, absent in `direct`; a data folder whose
-  path ssh would split or expand (`isKnownHostsPath`) refuses to load in `user-manager`.
+  first. `hostSudoApproval` (`TMUXIFIER_HOST_SUDO_APPROVAL`, `config.json` `hostSudoApproval`) is
+  off by default and on only for `on`, `true`, `1` or `yes` (case-insensitive; a real boolean
+  from `config.json` passes through), so a typo never turns a root-facing feature on; turning it on
+  alone changes nothing about `sudo` (the root-side install is separate, `docs/DEPLOY.md`). The
+  server never writes `config.json`. `knownHostsFile` follows from the mode and is not a knob:
+  `<dataDir>/known_hosts` in `user-manager`, absent in `direct`; a data folder whose path ssh
+  would split or expand (`isKnownHostsPath`) refuses to load in `user-manager`.
 - `hostRunner.js` — the way out of the server's sandbox and the only builder of
   `systemd-run --user` (never `--scope`; see the rule above). `createHostRunner()` offers `start`
   (detached, `Type=forking`: the Host Shell's tmux), `run`/`runStdin` (a script), `exec` (a

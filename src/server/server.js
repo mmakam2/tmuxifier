@@ -183,7 +183,7 @@ function vmTemplatesOf(rows) {
   return out.sort((a, b) => a.vmid - b.vmid);
 }
 
-export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, log = (msg) => console.error(msg) }) {
+export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, log = (msg) => console.error(msg) }) {
   const httpsOpts =
     config.tlsCert && config.tlsKey
       ? { https: { key: fs.readFileSync(config.tlsKey), cert: fs.readFileSync(config.tlsCert) } }
@@ -572,6 +572,68 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     loginLimiter.succeed(ip);
     await passkeyStore.touch(credential.id, { signCount: result.signCount });
     reply.setCookie(COOKIE_NAME, sessionValue(), cookieOptions(config.secureCookie));
+    return { ok: true };
+  });
+
+  // --- host sudo approval (hostSudo.js) ---
+  // The tab's end of the host's passkey-approved `sudo`: show the request a root helper is
+  // waiting on, claim it, then answer it with a passkey assertion or deny it. These routes
+  // RELAY AND NEVER VERIFY. There is no call into webauthn.js or passkeyStore here, no check that
+  // the credential id is one the request listed and no look inside the assertion: the helper,
+  // running as root over public keys it holds itself, verifies the signature over its own nonce,
+  // and an answer that is wrong is refused there, not here. They are browser-session only by
+  // design: absent from DEVICE_ALLOWED_ROUTES AND they refuse a device id here, and absent from
+  // the MCP server's ROUTES, so a device token (the phone app, a coding agent over MCP) can never
+  // approve a `sudo`. `hostSudo` is null unless TMUXIFIER_HOST_SUDO_APPROVAL is on and the relay
+  // bound its socket; then all three answer 404, after the login and device checks, so the
+  // feature's presence is shown only to a signed-in browser. The state-changing POSTs are under
+  // the global Origin hook (requireTrustedOrigin) like every other POST.
+  const HOST_SUDO_BODY_MAX = 32 * 1024; // an answer is four base64url fields of at most 4096 characters, about 17 KiB
+  const HOST_SUDO_BAD = { error: 'bad request' };
+  const HOST_SUDO_GONE = { error: 'gone' };
+  const hostSudoRefused = (req, reply) => {
+    if (req.deviceId) { reply.code(403).send({ error: 'browser session required' }); return true; }
+    if (!hostSudo) { reply.code(404).send({ error: 'not found' }); return true; }
+    return false;
+  };
+  // The parsed body when it is a plain object, else an empty one: every field is then checked by type below.
+  const hostSudoBody = (req) => (req.body !== null && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
+
+  app.get('/api/host-sudo', { preHandler: requireAuth }, async (req, reply) => {
+    if (hostSudoRefused(req, reply)) return reply;
+    return { pending: hostSudo.pending() };
+  });
+
+  app.post('/api/host-sudo/claim', { preHandler: requireAuth, bodyLimit: HOST_SUDO_BODY_MAX }, async (req, reply) => {
+    if (hostSudoRefused(req, reply)) return reply;
+    const { id } = hostSudoBody(req);
+    if (typeof id !== 'string') return reply.code(400).send(HOST_SUDO_BAD);
+    if (!hostSudo.claim(id)) return reply.code(409).send(HOST_SUDO_GONE);
+    return { ok: true };
+  });
+
+  // `{ id, deny: true }` denies; anything else is an answer, `{ id, credentialId, response }`.
+  // The shapes are checked here before the relay is asked. An answer the relay refuses for
+  // its fields leaves the request pending (400), so the tab can still deny it.
+  app.post('/api/host-sudo/answer', { preHandler: requireAuth, bodyLimit: HOST_SUDO_BODY_MAX }, async (req, reply) => {
+    if (hostSudoRefused(req, reply)) return reply;
+    const { id, deny, credentialId, response } = hostSudoBody(req);
+    if (typeof id !== 'string') return reply.code(400).send(HOST_SUDO_BAD);
+    if (deny === true) {
+      if (!hostSudo.deny(id)) return reply.code(409).send(HOST_SUDO_GONE);
+      return { ok: true };
+    }
+    const fields = response !== null && typeof response === 'object' && !Array.isArray(response) ? response : null;
+    if (typeof credentialId !== 'string' || !fields
+      || typeof fields.clientDataJSON !== 'string' || typeof fields.authenticatorData !== 'string' || typeof fields.signature !== 'string') {
+      return reply.code(400).send(HOST_SUDO_BAD);
+    }
+    // No await between this check and answer(), so a request that is the pending one here is
+    // still it there: a false from answer() then means its fields were unusable, not that it ended.
+    if (hostSudo.pending()?.id !== id) return reply.code(409).send(HOST_SUDO_GONE);
+    if (!hostSudo.answer(id, {
+      credentialId, clientDataJSON: fields.clientDataJSON, authenticatorData: fields.authenticatorData, signature: fields.signature,
+    })) return reply.code(400).send(HOST_SUDO_BAD);
     return { ok: true };
   });
 

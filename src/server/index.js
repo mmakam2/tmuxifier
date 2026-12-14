@@ -9,6 +9,7 @@ import { createStatusPoller } from './statusPoller.js';
 import { createLocalAgentSampler, LOCAL_BOX_ID } from './localAgent.js';
 import { createAgentWatch, createLocalMarkWatch, WATCH_REMOTE } from './agentWatch.js';
 import { createLiveHub } from './liveHub.js';
+import { createHostSudo } from './hostSudo.js';
 import { createServicesStore } from './servicesStore.js';
 import { createServiceChecker } from './serviceChecker.js';
 import { createIconStore } from './iconStore.js';
@@ -597,6 +598,27 @@ const nudge = (boxId) => {
 };
 history.onEvent((e) => nudge(e.boxId));
 history.onChange(nudge);
+// Passkey approval for the host's own `sudo` (hostSudo.js; the root-side half is in docs/DEPLOY.md).
+// Built only when switched on AND passkeys can work here, which needs a domain name. The relay
+// listens on data/host-sudo.sock (0600) and nudges the tabs through the Host Shell's box id. One
+// that cannot bind leaves the feature off and the server up: `sudo` then asks as it did before.
+// With the knob off nothing is built, no socket appears and the three routes answer 404.
+let hostSudo = null;
+if (config.hostSudoApproval && !config.rpId) {
+  console.error('host sudo approval is off: passkeys need a domain name (see TMUXIFIER_RP_ID)');
+} else if (config.hostSudoApproval) {
+  const relay = createHostSudo({
+    socketPath: path.join(config.dataDir, 'host-sudo.sock'),
+    liveClients: () => liveHub.size(),
+    publish: () => liveHub.publish(LOCAL_BOX_ID),
+  });
+  try {
+    await relay.listen();
+    hostSudo = relay;
+  } catch (err) {
+    console.error(`host sudo approval is off: ${err?.message || err}`);
+  }
+}
 // Real-time agent state from the boxes (agentWatch.js): one resident stream
 // per reachable box that reports a marker change; the answer is one light
 // probe of that box and a nudge to the tabs. The Host Shell's markers are this
@@ -686,7 +708,7 @@ const iconStore = createIconStore({
   cacheDir: path.join(config.dataDir, 'icons'),
 });
 
-const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers });
+const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers, hostSudo });
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
 app.register(fastifyStatic, { root: dist, wildcard: false });
@@ -727,6 +749,9 @@ app.listen({ host: config.bindAddress, port: config.port })
         // End the agent watch streams (each box-side loop then exits at its
         // next beat) and tell the tabs to reconnect rather than time out.
         () => { agentWatch?.stopAll(); localMarkWatch?.close(); liveHub.closeAll(1001, 'restarting'); return Promise.resolve(); },
+        // The approval relay: a request still pending is answered `none` and the socket file is
+        // removed, so a clean stop leaves nothing at data/host-sudo.sock.
+        () => (hostSudo ? hostSudo.close() : Promise.resolve()),
         // Agent mail, in order (the flushers above run in parallel): stop the forward first, which
         // closes the listeners and ends their held requests, so nothing can add a message after
         // the mail store's final flush.

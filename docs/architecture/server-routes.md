@@ -134,5 +134,26 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   each `{ error, code }`; a success awaits a best-effort `probeOne`, then `refreshAgents`). Browser session only, as
   the mail routes; they work with messaging off, 503 only when the worker store or starter
   could not be built. Test: `test/agentWorkerRoutes.test.js`.
+- **Host sudo approval.** `GET /api/host-sudo` answers `{ pending: null | { id, challenge, rpId,
+  credentialIds, command, tty, expiresInMs } }` (`hostSudo.pending()`, fresh each call).
+  `POST /api/host-sudo/claim` `{ id }` is `{ ok: true }`, 409 `{ error: 'gone' }` when `id` is not
+  the pending request (ended, answered, or never existed), 400 `{ error: 'bad request' }` when `id`
+  is not a string. `POST /api/host-sudo/answer` takes `{ id, deny: true }` (the boolean only) or
+  `{ id, credentialId, response: { clientDataJSON, authenticatorData, signature } }`, every field
+  a string: a body that is not that shape is 400 before the relay is asked; an `id` that is not the
+  pending one is 409 `gone`; fields the relay refuses (not base64url of 1-4096 characters, an
+  answer line over 16384 bytes) are 400 and the request **stays pending**, so the tab can still
+  deny; success is `{ ok: true }` and the helper has its line. The three **relay and never
+  verify**: no call into `webauthn.js` or `passkeyStore`, no check that `credentialId` is one the
+  request listed; the helper verifies, as root, over keys it holds itself. Browser session only,
+  deliberately: absent from `DEVICE_ALLOWED_ROUTES` and from the MCP `ROUTES` table, and a device
+  id is refused 403 inside the handler too, so no device token (the phone app, an agent over MCP)
+  can approve a `sudo`. Order of gates: `requireAuth` (401), device id (403), relay not built
+  (404 `{ error: 'not found' }`: `hostSudo` is `null` unless `TMUXIFIER_HOST_SUDO_APPROVAL` is on
+  and the relay bound its socket, so only a signed-in browser can tell), then the body (400).
+  The two POSTs sit under the global Origin hook (an untrusted `Origin` is 403 `forbidden origin`)
+  and carry a 32 KiB `bodyLimit` (413 past it; the largest answer the relay takes is about 17
+  KiB). A new request is announced to tabs only as a `/live` nudge for the Host Shell's box id
+  (`__local__`); the tab then reads `GET /api/host-sudo`. Test: `test/hostSudoRoutes.test.js`.
 - **Responses.** `/api/` sets `Cache-Control: no-store` unless a route already set its own (the
   icon routes do). Permissions-policy `microphone` is always `self`.

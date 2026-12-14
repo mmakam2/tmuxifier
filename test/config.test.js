@@ -892,3 +892,19 @@ test('user-manager refuses to load when ssh could not be given the path; direct 
     expect(loadConfig({}, { env: {}, cwd }).hostRunner).toBe('direct');
   }
 });
+
+// Passkey approval for the host's own `sudo` (hostSudo.js). Off unless switched on, and the
+// opposite default to agentWatch: only the words on/true/1/yes turn it on, so a typo never does.
+test('hostSudoApproval is off by default and on only for on/true/1/yes', () => {
+  const at = (env, over = {}) => loadConfig(over, { env, cwd: '/app' }).hostSudoApproval;
+  expect(at({})).toBe(false);
+  for (const v of ['on', 'ON', ' on ', 'true', 'TRUE', '1', 'yes', 'Yes']) expect(at({ TMUXIFIER_HOST_SUDO_APPROVAL: v }), v).toBe(true);
+  for (const v of ['off', 'false', '0', 'no', '', 'banana', 'onn', 'enabled']) expect(at({ TMUXIFIER_HOST_SUDO_APPROVAL: v }), v).toBe(false);
+  // config.json / overrides hand it through raw: a real boolean, or the same words.
+  expect(at({}, { hostSudoApproval: true })).toBe(true);
+  expect(at({}, { hostSudoApproval: false })).toBe(false);
+  expect(at({}, { hostSudoApproval: 'on' })).toBe(true);
+  expect(at({}, { hostSudoApproval: 'off' })).toBe(false);
+  expect(at({}, { hostSudoApproval: 'banana' })).toBe(false);
+  expect(at({ TMUXIFIER_HOST_SUDO_APPROVAL: 'on' }, { hostSudoApproval: false })).toBe(false); // overrides win
+});

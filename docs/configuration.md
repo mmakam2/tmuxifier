@@ -51,6 +51,7 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 | allowed sign-in emails (fallback for providers without their own list) | `TMUXIFIER_ALLOWED_EMAILS` | (none) |
 | passkey relying party id | `TMUXIFIER_RP_ID` | derived from base external URL, else `localhost` |
 | passkey-only break-glass | `TMUXIFIER_PASSKEY_ONLY` | (unset) |
+| passkey approval for `sudo` on the Tmuxifier host (`on`, `true`, `1` or `yes` turns it on; anything else leaves it off). It needs passkeys (a domain name, see `TMUXIFIER_RP_ID`) **and** the root-side install in [DEPLOY.md](DEPLOY.md#passkey-approval-for-sudo-optional); on its own it changes nothing about `sudo` | `TMUXIFIER_HOST_SUDO_APPROVAL` | `off` |
 | data dir | `TMUXIFIER_DATA_DIR` | `<repo>/data` |
 | control-socket dir | `TMUXIFIER_CONTROL_DIR` | `<dataDir>/cm` |
 | ssh config for Tmuxifier SSH calls | `TMUXIFIER_SSH_CONFIG` | (none) |
@@ -102,7 +103,7 @@ As an alternative to `.env`, a `config.json` in the repo root works too, using c
 `fleetMaxJobs`, `fleetMaxOutputBytes`, `healthHistoryMax`, `healthEventsMax`, `healthCpuWarnPct`,
 `healthMemWarnPct`, `healthDiskWarnPct`, `healthThresholdHysteresisPct`, `pvePollMs`, `pveTimeoutMs`, `pveProvisionTimeoutMs`,
 `pveLeaseTimeoutMs`, `pveMaxJobs`, `pveDefaultPubKeyPath`, `authMode`, `publicUrl`, `rpId`,
-`passkeyOnlyKillSwitch`, `oidcProviders` (array of `{ id, label, issuer, clientId, clientSecret, allowUnverifiedEmail, allowedEmails }`; `issuer` is `https://`, or `http://` only for `127.0.0.1`/`localhost`/`[::1]`), `googleClientId`, `googleClientSecret`, `allowedEmails`, `dataDir`,
+`passkeyOnlyKillSwitch`, `hostSudoApproval`, `oidcProviders` (array of `{ id, label, issuer, clientId, clientSecret, allowUnverifiedEmail, allowedEmails }`; `issuer` is `https://`, or `http://` only for `127.0.0.1`/`localhost`/`[::1]`), `googleClientId`, `googleClientSecret`, `allowedEmails`, `dataDir`,
 `controlDir`, `sshConfigFile`, `tlsCert`, `tlsKey`, `uploadMaxMb`, `claudeOauthToken`,
 `whisperBin`, `whisperModel`, `voiceIdleMs`, `voiceMaxMb`, `voiceMaxSeconds`, `voiceOff`).
 `config.json` is merged wholesale rather than filtered through an allowlist, so any documented
@@ -117,6 +118,8 @@ Under the sandboxed unit the server keeps its host keys in `data/known_hosts`, n
 Unlike the `.env` string form (`TMUXIFIER_PASSKEY_ONLY`, which additionally accepts `0`, `no` or
 `false` alongside `off`), the `config.json` key `passkeyOnlyKillSwitch` is a plain boolean —
 `true` engages the break-glass kill switch, `false` or an absent key does not.
+`hostSudoApproval` accepts a plain boolean in `config.json` too, or the same words as the `.env`
+form (`on`, `true`, `1`, `yes`).
 
 ## Terminal font
 
