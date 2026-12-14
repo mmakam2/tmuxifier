@@ -72,8 +72,18 @@ injected as arguments — that is what makes them testable without mocks. Follow
   `quietMs` 10 min) are options. **It relays and never verifies**: no crypto, no look at
   `passkeyStore`, no check that an answer's credential id was one the request listed; the helper
   verifies the signature against keys it holds itself, and nothing here is part of the argument
-  that an approval is genuine. The socket is `0600` but reachable by anything running as the
-  service user, so `command` and `tty` are forgeable claims.
+  that the signature is a passkey's over the helper's nonce.
+  - **What a prompt does not prove.** `command` and `tty` are what the asker says, not evidence of
+    what an approval will run. The socket is `0600` and owned by the service user, and so is the
+    folder it sits in: anything running as the service user can connect to it, and can also stand
+    in front of it. It can put its own socket at the path, take a real helper's request for one
+    command, and present that request's nonce here under another command and tty; the operator
+    approves what they were shown, and the helper checks a signature that is valid. So an
+    approval is root for whatever runs as the service user at that moment: the passkey proves the
+    operator was present and tapped, not what they approved. The design
+    (`docs/superpowers/specs/2026-12-13-host-sudo-passkey-design.md`) states the same limit; this
+    module adds nothing to it and takes nothing away. `cleanText` keeps the text from moving a
+    cursor or reordering a prompt; it does not make the text true.
   - **Wire.** One JSON line each way over a unix socket (`data/host-sudo.sock`). In:
     `{v:1, nonce (base64url, 32 bytes), rpId (1-253 of [a-z0-9.-]), credentialIds (1-16
     base64url strings of 1-1024), command, tty}`; a missing `command`/`tty` is `''`. Out:
@@ -110,16 +120,26 @@ injected as arguments — that is what makes them testable without mocks. Follow
     connect, flash a prompt and hang up forever without cooling). A relayed answer resets the
     streak and starts no cooling. Requests nobody claimed (no `/live` client, nobody claimed in
     3 s, a hang-up first) never cool and never touch the streak. 10 minutes with nothing that
-    counts reset the streak, computed from `now()` at the next one that counts. This is its one
-    protection, against a flood, and holds only while the server is intact.
-  - **The socket file.** `listen()` rejects a path over 107 bytes, a missing parent folder
-    (the caller creates `data/`) and a second call; it replaces a stale non-directory at the path
-    and never a directory, and the socket is `0600`. libuv unlinks the path a server was bound to
-    when it closes, whatever file is there by then, so the server binds a hidden private name
-    beside the public one (`.host-sudo.sock`) and the public name is a hard link to the same
-    socket: `close()` removes the public name only while it is still that file (same `dev` and
-    `ino`), so a newer instance's socket is never deleted. Test: `test/hostSudo.test.js`
-    (a real socket, a manual clock).
+    counts reset the streak, computed from `now()` at the next one that counts. It protects
+    against one thing, a flood of prompts, and holds only while the server itself is intact. It
+    is no defence against a single misleading prompt.
+  - **The socket file.** `listen()` rejects before it binds anything: a socket path, or the
+    temporary name's path, over 107 bytes (`sun_path` is 108 with the NUL; the temporary name is
+    the folder plus `/.hs-` and 8 hex characters, 13 bytes, so a folder longer than 94 bytes is
+    refused even for a short socket name), a missing parent folder (the caller creates `data/`), a
+    second call, and anything at the path that is not a socket (a regular file, a directory or a
+    symlink is somebody's and is never replaced or removed). The socket is `0600`. libuv unlinks
+    the name a server was bound to when it closes, whatever file is there by then, so a server
+    bound to the public name would delete a newer instance's socket as it closed. `listen()`
+    therefore binds a name no other instance uses (`.hs-` + 8 random hex characters, fresh per
+    call, in the same folder), sets `0600`, notes its `dev`/`ino` and renames it onto the public
+    path: one atomic step that also replaces a stale socket, so the path is never missing.
+    `close()` removes the public path only while it still has those `dev`/`ino`, so a newer
+    instance's socket is not deleted (an older instance that was replaced keeps listening on a
+    socket no path leads to, until it closes), and libuv's own unlink finds nothing at the
+    temporary name. After `close()`, and after a `listen()` that failed, the folder holds no file
+    of this instance; after a crash it holds the public socket, which the next `listen()`
+    replaces. Test: `test/hostSudo.test.js` (a real socket, a manual clock).
 
 ### Auth
 

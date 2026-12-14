@@ -113,11 +113,11 @@ async function fixture(overrides = {}) {
     log: (m) => f.logs.push(m),
     ...overrides,
   });
-  await f.hs.listen();
   cleanups.push(async () => {
     await f.hs.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+  await f.hs.listen();
   // A request left pending: a connection that has sent a valid line and waits.
   f.start = async (extra) => {
     const req = validRequest(extra);
@@ -842,13 +842,141 @@ describe('the socket', () => {
     expect(fs.readdirSync(dir)).toEqual([]);
   });
 
-  test('a directory at the path is never removed', async () => {
+  // The socket tests make their own folders: a folder holds exactly the files this module leaves.
+  const folder = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-'));
     cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
-    fs.mkdirSync(path.join(dir, 'hs.sock'));
-    const hs = createHostSudo({ socketPath: path.join(dir, 'hs.sock'), liveClients: () => 0, publish: () => {}, log: () => {} });
-    await expect(hs.listen()).rejects.toThrow();
-    expect(fs.statSync(path.join(dir, 'hs.sock')).isDirectory()).toBe(true);
+    return dir;
+  };
+  const make = (socketPath) => createHostSudo({ socketPath, liveClients: () => 0, publish: () => {}, log: () => {} });
+
+  test('a newer instance replaces the socket; the older one closing leaves it, and the folder holds one entry', async () => {
+    const dir = folder();
+    const socketPath = path.join(dir, 'hs.sock');
+    const a = make(socketPath);
+    await a.listen();
+    expect(fs.readdirSync(dir)).toEqual(['hs.sock']);
+    const b = make(socketPath);
+    await b.listen(); // replaces A's socket file
+    expect(fs.readdirSync(dir)).toEqual(['hs.sock']);
+    await a.close();
+    expect(await ask(socketPath, validRequest())).toEqual(NONE); // B still answers on the public path
+    expect(fs.readdirSync(dir)).toEqual(['hs.sock']);
+    await b.close();
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  test('listen() then close() leaves the folder empty, and listening again after a close of another instance works', async () => {
+    const dir = folder();
+    const socketPath = path.join(dir, 'hs.sock');
+    const a = make(socketPath);
+    await a.listen();
+    await a.close();
+    expect(fs.readdirSync(dir)).toEqual([]);
+    const b = make(socketPath);
+    await b.listen();
+    expect(await ask(socketPath, validRequest())).toEqual(NONE);
+    await b.close();
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  test('a process killed while listening leaves one stale file, and a new instance listens over it', async () => {
+    const dir = folder();
+    const socketPath = path.join(dir, 'hs.sock');
+    const moduleUrl = new URL('../src/server/hostSudo.js', import.meta.url).href;
+    const script = `import(${JSON.stringify(moduleUrl)}).then(async ({ createHostSudo }) => {
+      const hs = createHostSudo({ socketPath: ${JSON.stringify(socketPath)}, liveClients: () => 0, publish() {}, log() {} });
+      await hs.listen();
+      process.kill(process.pid, 'SIGKILL');
+    })`;
+    const child = spawnSync(process.execPath, ['-e', script]);
+    expect(child.signal).toBe('SIGKILL');
+    expect(fs.readdirSync(dir)).toEqual(['hs.sock']);
+    expect(fs.lstatSync(socketPath).isSocket()).toBe(true);
+    const staleIno = fs.lstatSync(socketPath).ino;
+
+    const hs = make(socketPath);
+    await hs.listen();
+    expect(fs.lstatSync(socketPath).ino).not.toBe(staleIno);
+    expect(fs.readdirSync(dir)).toEqual(['hs.sock']);
+    expect(await ask(socketPath, validRequest())).toEqual(NONE);
+    await hs.close();
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  describe('something at the path that is not a socket is refused and left alone', () => {
+    const cases = {
+      'a directory': (dir, target) => {
+        fs.mkdirSync(target);
+        fs.writeFileSync(path.join(target, 'inside'), 'keep');
+      },
+      'a regular file': (dir, target) => fs.writeFileSync(target, 'keep'),
+      'a symlink to a file': (dir, target) => {
+        fs.writeFileSync(path.join(dir, 'elsewhere'), 'keep');
+        fs.symlinkSync('elsewhere', target);
+      },
+      'a dangling symlink': (dir, target) => fs.symlinkSync('nowhere', target),
+    };
+    const snapshot = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((name) => {
+      const st = fs.lstatSync(path.join(dir, name));
+      return [name, st.ino, st.isSymbolicLink() ? fs.readlinkSync(path.join(dir, name)) : st.isFile() ? fs.readFileSync(path.join(dir, name), 'utf8') : st.isDirectory() ? 'dir' : 'other'];
+    });
+    for (const [name, setup] of Object.entries(cases)) {
+      test(name, async () => {
+        const dir = folder();
+        const target = path.join(dir, 'hs.sock');
+        setup(dir, target);
+        const before = snapshot(dir);
+        await expect(make(target).listen()).rejects.toThrow(/not a socket/);
+        expect(snapshot(dir)).toEqual(before); // nothing added, nothing removed, nothing changed
+      });
+    }
+
+    test('a symlink to a live socket', async () => {
+      const dir = folder();
+      const other = path.join(dir, 'other.sock');
+      const live = net.createServer().listen(other);
+      await new Promise((resolve) => live.once('listening', resolve));
+      cleanups.push(() => new Promise((resolve) => live.close(() => resolve())));
+      fs.symlinkSync('other.sock', path.join(dir, 'hs.sock'));
+      const before = snapshot(dir);
+      await expect(make(path.join(dir, 'hs.sock')).listen()).rejects.toThrow(/not a socket/);
+      expect(snapshot(dir)).toEqual(before);
+    });
+  });
+
+  describe('the path length limit (sun_path is 108 bytes, NUL included)', () => {
+    test('a socket path of 107 bytes listens and answers; 108 is refused with nothing left on disk', async () => {
+      const dir = folder();
+      const longest = path.join(dir, 'x'.repeat(106 - dir.length));
+      expect(Buffer.byteLength(longest)).toBe(107);
+      const hs = make(longest);
+      await hs.listen();
+      expect(await ask(longest, validRequest())).toEqual(NONE);
+      await hs.close();
+      expect(fs.readdirSync(dir)).toEqual([]);
+      await expect(make(`${longest}x`).listen()).rejects.toThrow(/too long/);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    });
+
+    test('the private name beside the socket is a bind too: a folder of 94 bytes works, 95 does not', async () => {
+      const base = folder();
+      const deep = (bytes) => {
+        const dir = path.join(base, 'd'.repeat(bytes - base.length - 1));
+        fs.mkdirSync(dir);
+        expect(Buffer.byteLength(dir)).toBe(bytes);
+        return dir;
+      };
+      const fits = deep(94);
+      const hs = make(path.join(fits, 'hs.sock')); // 102 bytes itself: only the private name is near the limit
+      await hs.listen();
+      expect(await ask(path.join(fits, 'hs.sock'), validRequest())).toEqual(NONE);
+      await hs.close();
+      expect(fs.readdirSync(fits)).toEqual([]);
+      const tooDeep = deep(95);
+      await expect(make(path.join(tooDeep, 'hs.sock')).listen()).rejects.toThrow(/too long/);
+      expect(fs.readdirSync(tooDeep)).toEqual([]);
+    });
   });
 
   test('close() ends a pending request with none, drops open connections and clears every timer', async () => {

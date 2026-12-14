@@ -13,16 +13,23 @@ import path from 'node:path';
 // WHAT THIS MODULE IS NOT. It relays and it never verifies. There is no crypto here, no look at
 // the passkey store, no check that the credential id in an answer is one the request listed:
 // the helper verifies the signature against keys it holds itself, and that check is the whole
-// argument that an approval is genuine. Nothing in this file is part of that argument. An
-// answer that reaches the helper from here is exactly as trusted as one a process wrote to the
-// socket itself, which is to say not at all until the helper has checked it.
+// argument that the signature is a passkey's over the helper's nonce. Nothing in this file is
+// part of that argument. An answer that reaches the helper from here is exactly as trusted as
+// one a process wrote to the socket itself, which is to say not at all until the helper has
+// checked it.
 //
-// WHO CAN TALK TO IT. The socket is `0600` and owned by the service user, so anything running
-// as the service user can connect, and `command` and `tty` are claims, not facts: they are
-// shown to the operator as what the helper says is asking, and a process that connects directly
-// can word them as it likes. They are cleaned again here (cleanText) and rendered as text
-// only. Forging them proves nothing and unlocks nothing; at worst it makes a prompt misleading,
-// which is what the limiter below exists to keep from becoming a flood.
+// WHAT A PROMPT DOES NOT PROVE. `command` and `tty` are what the asker says, not evidence of
+// what an approval will run. The socket is `0600` and owned by the service user, and so is the
+// folder it sits in: anything running as the service user can connect to it, and can also stand
+// in front of it. It can put its own socket at the path, take a real helper's request for one
+// command, and present that request's nonce here under another command and tty; the operator
+// then approves what they were shown, and the helper checks a signature that is valid. So an
+// approval is root for whatever runs as the service user at that moment. The passkey proves the
+// operator was present and tapped, not what they approved. The design
+// (docs/superpowers/specs/2026-12-13-host-sudo-passkey-design.md) states the same limit; this
+// module adds nothing to it and takes nothing away. The text is cleaned again here (cleanText)
+// and rendered as text, so it cannot move a cursor or reorder a prompt; that does not make it
+// true.
 //
 // ONE REQUEST AT A TIME. The state is idle or one pending request. A request that arrives while
 // one is pending, while nobody has Tmuxifier open (`liveClients()` is 0) or while a cooling
@@ -39,36 +46,44 @@ import path from 'node:path';
 // claimed has, in effect, claimed it. claim(), answer() and deny() take strings from a route
 // and answer false for anything that is not the pending id; they never throw.
 //
-// THE LIMITER (limiterEnded / limiterAnswered / isCooling, pure and tested alone). Its one job
-// is to keep a process from raising prompts at the operator in a loop, and it only holds while
-// this server is intact: a compromised server can simply not apply it. A request that was
-// claimed and then ends with a denial, the deadline or the asker hanging up starts 30 s of
-// cooling and adds one to a streak; the third in a row starts 5 min instead and the streak
-// starts over. The hang-up counts, or a process could connect, flash a prompt, hang up and
-// repeat without ever cooling. A relayed answer resets the streak and starts no cooling. A
-// request nobody claimed (nobody connected, nobody looked in 3 s, a hang-up before a claim)
-// never counts, so the limiter cannot be used to lock the operator out by sending nothing a
-// person ever saw. Ten minutes with nothing that counts reset the streak; that is computed
-// when the next one counts, from `now()`, so no timer holds it.
+// THE LIMITER (limiterEnded / limiterAnswered / isCooling, pure and tested alone). It protects
+// against one thing, a flood of prompts raised at the operator in a loop, and it holds only while
+// this server is intact: a compromised server does not apply it. It is no defence against a
+// single misleading prompt. A request that was claimed and then ends with a denial, the deadline
+// or the asker hanging up starts 30 s of cooling and adds one to a streak; the third in a row
+// starts 5 min instead and the streak starts over. The hang-up counts, or a process could
+// connect, flash a prompt, hang up and repeat without ever cooling. A relayed answer resets the
+// streak and starts no cooling. A request nobody claimed (nobody connected, nobody looked in 3 s,
+// a hang-up before a claim) never counts, so the limiter cannot be used to lock the operator out
+// by sending nothing a person ever saw. Ten minutes with nothing that counts reset the streak;
+// that is computed when the next one counts, from `now()`, so no timer holds it.
 //
 // WHAT THE SOCKET LETS A CLIENT COST. A connection must send its line within 2 s (a timer per
 // connection, cleared as soon as the line is in), the line may not pass 4096 bytes (checked on
 // what has been buffered, so a line with no newline is dropped as soon as it is too long), at
-// most 32 connections are open at once (beyond that Node drops the connection as it is accepted), and bytes
-// after the first line are read and discarded. Nothing from a request reaches `log`, a file
-// name or an error message: the log lines are fixed strings.
+// most 32 connections are open at once (beyond that Node drops the connection as it is
+// accepted), and bytes after the first line are read and discarded. Nothing from a request
+// reaches `log`, a file name or an error message: the log lines are fixed strings.
 //
-// THE SOCKET FILE. Created `0600`; a stale non-directory at the path is replaced and a
-// directory never is; the parent folder is the caller's to create (the server makes `data/`),
-// so a missing one rejects. libuv unlinks the path a server was bound to when that server
-// closes, whatever file is there by then, which would delete a newer instance's socket. So the
-// server binds a private name beside the public one (`.<name>`), and the public name is a hard
-// link to the same socket: libuv removes the private name, and close() removes the public one
-// only while it is still that same file (same `dev` and `ino`).
+// THE SOCKET FILE. Created `0600`. The parent folder is the caller's to create (the server makes
+// `data/`), so a missing one rejects. Only a socket at the path is replaced: a regular file, a
+// directory or a symlink there is somebody's, and listen() rejects before it binds anything.
+// libuv unlinks the name a server was bound to when that server closes, whatever file is there by
+// then, so a server bound to the public name would delete a newer instance's socket when it
+// closed. So listen() binds a name beside the public one that no other instance uses
+// (`.hs-` and 8 random hex characters, fresh per listen()), sets `0600`, notes its `dev` and
+// `ino`, and renames it onto the public path: one atomic step that also replaces a stale socket,
+// so the path is never missing and never held by a half-made file. close() removes the public
+// path only while it still has the noted `dev` and `ino`; libuv's own unlink then finds nothing
+// at the temporary name. After close(), and after a listen() that failed, the folder holds
+// no file of this instance; after a crash it holds the public socket, which the next listen()
+// replaces. The socket path and the temporary name's path (the folder plus 13 bytes) must each
+// fit 107 bytes, and both are checked before anything is bound.
 //
 // Tests: test/hostSudo.test.js (a real socket, an injected clock and timers).
 
 const MAX_SOCKET_PATH_BYTES = 107; // sun_path is 108 bytes on Linux, NUL included
+const TEMP_PREFIX = '.hs-'; // the bind name beside the socket: this, then 8 random hex characters
 const MAX_REQUEST_BYTES = 4096; // the request line, newline included: the helper's own cap
 const MAX_ANSWER_BYTES = 16384; // the answer line, newline included: the most the helper reads
 const MAX_ANSWER_FIELD = 4096;
@@ -338,28 +353,25 @@ export function createHostSudo({ socketPath, liveClients, publish, now = () => D
 
   // ---- the socket ----
 
-  const privateName = () => path.join(path.dirname(socketPath), `.${path.basename(socketPath)}`);
-
-  // Removes what is at `p` unless it is a directory (a directory is left, and the bind fails).
-  function clearStale(p) {
-    try {
-      if (!fs.lstatSync(p).isDirectory()) fs.unlinkSync(p);
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw e;
-    }
-  }
+  // A name beside the public one that no other instance uses, chosen fresh per listen().
+  const tempPath = () => path.join(path.dirname(socketPath), `${TEMP_PREFIX}${crypto.randomBytes(4).toString('hex')}`);
 
   async function listen() {
     if (closed) throw new Error('closed');
     if (server || starting) throw new Error('already listening');
-    const own = privateName();
+    const own = tempPath();
     if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH_BYTES || Buffer.byteLength(own) > MAX_SOCKET_PATH_BYTES) {
       throw new Error('socket path too long');
     }
     starting = true;
     let s = null;
     try {
-      clearStale(own);
+      // Only a socket is replaced: a file, a directory or a symlink at the path is somebody's.
+      try {
+        if (!fs.lstatSync(socketPath).isSocket()) throw new Error('socket path exists and is not a socket');
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+      }
       s = net.createServer(onConnection);
       s.maxConnections = MAX_CONNECTIONS;
       await new Promise((resolve, reject) => {
@@ -370,12 +382,11 @@ export function createHostSudo({ socketPath, liveClients, publish, now = () => D
       if (closed) throw new Error('closed'); // close() came in while the bind was under way
       fs.chmodSync(own, 0o600);
       const st = fs.lstatSync(own);
-      clearStale(socketPath);
-      fs.linkSync(own, socketPath);
+      fs.renameSync(own, socketPath); // atomic: the path is never missing, and a stale socket goes in the same step
       bound = { dev: st.dev, ino: st.ino };
       server = s;
     } catch (e) {
-      // libuv removes the private name as the server closes.
+      // libuv unlinks the name the server was bound to as it closes: the temporary one, if it is still there.
       if (s && s.listening) await new Promise((resolve) => s.close(() => resolve()));
       throw e;
     } finally {
