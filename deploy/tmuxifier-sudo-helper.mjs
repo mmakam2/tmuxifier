@@ -533,9 +533,11 @@ function exchange({ socketPath, serviceUser, callerIds, requestLine, deadlineMs,
     // away the helper is reparented and its parent pid changes. When it is
     // still there but holds Ctrl-C (or another stop signal) pending, the person
     // asked it to stop: the wait ends the same way, as a refusal. Only on this
-    // tick: an answer that has already arrived has cleared it, and in one turn
-    // of the event loop timers run before socket reads, so when both are ready
-    // at once the pending signal wins.
+    // tick: an answer that has already been read has cleared it. When a tick
+    // and an unread answer are both ready, either may run first (it depends on
+    // where the event loop is), and both are safe: the tick first ends the run
+    // as a refusal with nothing written, and the answer first is verified like
+    // any other, as if it had come a moment before the tick.
     parentTimer = setInterval(() => {
       if (process.ppid !== parentPid) end(new Error('parent gone'));
       else if (stopPendingOn(parentPid)) end(new Error('parent told to stop'));
