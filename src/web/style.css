@@ -831,6 +831,34 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .modal-actions button[type=submit]:hover { background: linear-gradient(180deg, var(--commit-hi), var(--commit-mid)); color: var(--commit-ink); }
 .modal-actions button[type=submit]:active { box-shadow: 0 1px 0 var(--commit-rim), inset 0 1px 0 rgba(255, 255, 255, 0.2); }
 .modal-actions button:disabled { opacity: 0.45; cursor: default; transform: none; }
+/* The host-sudo approval (hostSudoPrompt.ts): a question only its two keys end. The command is
+   the asker's own text, so it sits on recessed glass that wraps and scrolls, and the panel has a
+   ceiling of its own (modals have no global height bound). The Approve key is the view's one commit. */
+.modal.hsp-modal { width: 440px; max-height: 86vh; overflow-y: auto; }
+/* Above every other panel (the script editor and the disk dialog sit at 60): a prompt that opened
+   underneath one could not be seen, and its request would run out unanswered. */
+.modal-backdrop:has(> .hsp-modal) { z-index: 70; }
+.hsp-modal > * { flex: 0 0 auto; }
+.hsp-command { max-height: 6.5em; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-top-color: var(--seam); border-radius: var(--r-well); background: var(--screen); box-shadow: var(--recess); color: var(--text); font-family: var(--face-code); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hsp-asked { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.hsp-caveat { margin: 0; font-size: 11px; line-height: 1.5; color: var(--dim); }
+.hsp-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.modal-actions .hsp-approve {
+  border-color: var(--commit-deep); border-bottom-color: var(--commit-edge);
+  background: linear-gradient(180deg, var(--commit-hi-2), var(--commit-mid-2));
+  color: var(--commit-ink); font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px;
+  box-shadow: 0 2px 0 var(--commit-rim), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.modal-actions .hsp-approve:hover { background: linear-gradient(180deg, var(--commit-hi), var(--commit-mid)); color: var(--commit-ink); }
+.modal-actions .hsp-approve:active { box-shadow: 0 1px 0 var(--commit-rim), inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+/* Disabled is unpainted: a plain function key with a dim legend. */
+.modal-actions .hsp-approve:disabled { border-color: var(--key-border); border-bottom-color: var(--bg); background: var(--key-face); box-shadow: var(--key-edge); color: var(--dim); }
+@media (max-width: 720px) {
+  /* Full-width keys, one above the other: a 344px panel cannot hold the commit legend beside Deny. */
+  .hsp-modal .modal-actions { flex-direction: column; }
+  .hsp-modal .modal-actions button { width: 100%; }
+}
+@media (pointer: coarse) { .hsp-modal .modal-actions button { min-height: 44px; } }
 /* 640px: seven tabs of legend type need ~570px; the strip also wraps as the
    backstop so a narrow viewport degrades to two tab rows, never clipped tabs. */
 .modal.settings-modal { width: 640px; max-height: 86vh; }

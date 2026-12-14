@@ -42,11 +42,14 @@ export function modalOpen(): boolean {
 // on the backdrop produces a click whose target is the backdrop (the common
 // ancestor), which would otherwise close the modal — so the press must have
 // started on the backdrop too.
-export function openModal({ modal, mount = document.body, onClose, closeOnEscape = true }: {
+// closeOnBackdrop off is for a prompt that only its own buttons may end (the host-sudo approval):
+// a stray click on the dimmed page must not dismiss a question the operator has not answered.
+export function openModal({ modal, mount = document.body, onClose, closeOnEscape = true, closeOnBackdrop = true }: {
   modal: HTMLElement;
   mount?: HTMLElement;
   onClose?: () => void;
   closeOnEscape?: boolean;
+  closeOnBackdrop?: boolean;
 }): { backdrop: HTMLElement; close: () => void } {
   const backdrop = el('div', { class: 'modal-backdrop' });
   modal.setAttribute('role', 'dialog');
@@ -73,7 +76,7 @@ export function openModal({ modal, mount = document.body, onClose, closeOnEscape
   document.addEventListener('keydown', onKey);
   let pressedOnBackdrop = false;
   backdrop.addEventListener('mousedown', (e) => { pressedOnBackdrop = e.target === backdrop; });
-  backdrop.addEventListener('click', (e) => { if (e.target === backdrop && pressedOnBackdrop) close(); });
+  backdrop.addEventListener('click', (e) => { if (closeOnBackdrop && e.target === backdrop && pressedOnBackdrop) close(); });
   // Tab trap: focus cycles within the modal while it is open. Runs on the
   // backdrop (not document), so a stacked modal traps only its own subtree.
   backdrop.addEventListener('keydown', (e) => {

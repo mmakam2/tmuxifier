@@ -20,6 +20,7 @@ import { statusOf } from './http';
 import { createFleetPoller } from './fleetPoll';
 import { createFreshProbe } from './freshProbe';
 import { createLiveQueue, openLiveLink, type LiveSocket } from './liveLink';
+import { browserHostSudoDeps, createHostSudoPrompt } from './hostSudoPrompt';
 import { partitionJobs, jobLamp, jobReadout, jobClock, runningCount } from './fleetJobs';
 import { createInteractiveLauncher } from './interactiveLauncher';
 import { closeAllModals, registerModal } from './modalRegistry';
@@ -1027,6 +1028,9 @@ async function pollHealth() {
 // came back and whatever changed meanwhile was never announced).
 // It waits for any fleet-wide read already in flight (see fleetReads).
 async function liveRefresh(ids: string[] | null) {
+  // A host `sudo` asks for a passkey through the Host Shell's id and waits only 3 s for a tab to
+  // claim it, so this goes first and never waits behind the fleet reads below.
+  if (ids === null || ids.includes('__local__')) void hostSudoPrompt?.check();
   while (fleetReads.size) await Promise.allSettled([...fleetReads]);
   if (ids === null) { await pollStatus(); return; }
   const known = new Set([...allBoxes.map((b) => b.id), '__local__']);
@@ -1063,8 +1067,11 @@ async function liveRefresh(ids: string[] | null) {
 
 let liveLink: { close(): void } | null = null;
 let liveQueue: ReturnType<typeof createLiveQueue> | null = null;
+// The host-sudo approval prompt (hostSudoPrompt.ts): made with the live link on login, closed with it on logout.
+let hostSudoPrompt: ReturnType<typeof createHostSudoPrompt> | null = null;
 function startLive() {
   stopLive();
+  hostSudoPrompt = createHostSudoPrompt(browserHostSudoDeps());
   const queue = createLiveQueue({ run: liveRefresh });
   liveQueue = queue;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -1079,6 +1086,8 @@ function stopLive() {
   liveLink = null;
   liveQueue?.stop();
   liveQueue = null;
+  hostSudoPrompt?.close();
+  hostSudoPrompt = null;
 }
 
 // One events fetch at a time. A tick and a /live refresh can both ask; two
@@ -5408,6 +5417,9 @@ window.addEventListener('tmuxifier:boxes-changed', () => { void refresh(); });
 window.addEventListener('tmuxifier:services-changed', () => {
   if (dashTimer) { stopDashPolling(); startDashPolling(); }
 });
+// A tab that comes to the front may be the one that can now claim a waiting host `sudo` request
+// (only a visible, focused tab claims). Null on the login screen, so a signed-out page asks nothing.
+window.addEventListener('focus', () => { void hostSudoPrompt?.check(); });
 
 // Leaving the workspace — by logout or by an expired session. Every timer,
 // terminal and panel #app owns is torn down here, in one place: the two callers

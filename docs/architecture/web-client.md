@@ -11,8 +11,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 
 - **Shell & plumbing** — `main.ts` (boot, login incl. passkey, workspace, stage, provision panel,
   setup-job viewer; `loadUiSettings()` at boot and after each login path), `api.ts`, `http.ts`
-  (shared fetch helpers + the `onUnauthorized` seam), `dom.ts` (builders, `openModal`,
-  `makeRadio`), `modalRegistry.ts` (body-mounted modals register `close()` for logout teardown),
+  (shared fetch helpers + the `onUnauthorized` seam), `dom.ts` (builders, `openModal` — its
+  `closeOnEscape` and `closeOnBackdrop` can each be turned off — and `makeRadio`), `modalRegistry.ts` (body-mounted modals register `close()` for logout teardown),
   `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters).
 - **Terminal** — `terminal.ts` (pane handle with `input(d)`/`appCursor()`, the `transformInput`
   seam; `wireTouchGestures` turns drags into wheels and, on mouse-tracking panes, swallows taps and
@@ -76,6 +76,32 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   refusing it). `main.ts` `liveRefresh` fetches just the nudged boxes (`api.statusOf`,
   `api.healthSeriesOf`) and waits for fleet-wide reads already in flight (`fleetReads`); a
   reconnect polls everything. `pollEvents` is single-flight.
+- **Host sudo approval** — the browser end of passkey-approved `sudo` on the Host Shell
+  (`TMUXIFIER_HOST_SUDO_APPROVAL`; routes in `server-routes.md`). `hostSudo.ts` (pure,
+  `test/hostSudoWeb.test.js`): `canClaim` (visible **and** focused), `sudoRequestOptions` (exactly
+  the request's credential ids, `userVerification: 'required'`, `timeout` = time left, 1 s to 60 s),
+  `nextPromptState` over `closed` / `ready` (with a `note`) / `approving` and the events `pending`,
+  `approve`, `cancelled`, `failed`, `answered`, `gone`, `deny`; `promptView` and the exact strings
+  (heading, caveat, notes, `asked from <tty>` / `an unknown terminal`, `sudo` for an empty command);
+  `asPending`, which refuses a body it does not understand; and `hostSudoApi` over `http.ts`:
+  `claim`/`answer`/`deny` resolve `false` on 409, `pending()` rejects with the `HttpError` on 404
+  and `answer` rejects on 400, which the caller reads with `statusOf`. `hostSudoPrompt.ts` (the
+  flow over injected deps: `createHostSudoPrompt(deps)` gives `{ check(), close() }` and draws only
+  through `deps.mountView`, so the flow is unit-tested against a surface that draws nothing;
+  `mountPromptSurface` is the real body-mounted modal and `browserHostSudoDeps()` wires the real
+  browser): `main.ts` makes one in `startLive` and closes it in `stopLive`, `check()`
+  runs first in `liveRefresh` for `null` or `__local__` and on the window `focus` event. The
+  prompt is drawn **only for a request this tab claimed** (visible, focused, claim answered yes);
+  a different pending id closes the open prompt and goes through the same steps; a 404 stops
+  `check()` until `close()`. `check()` is one read at a time, the rest folded into one more, and
+  never throws. An open prompt re-checks every 2 s so an ended request closes it; a result that
+  arrives for a closed or replaced prompt is dropped, and the answer is posted under the id the
+  ceremony was made for. Only a click (or Enter/Space on the focused button) acts: no key handler,
+  Escape and the backdrop do nothing (`openModal`'s `closeOnEscape` and `closeOnBackdrop` off), and
+  a `focusin` guard keeps focus in the dialog so the terminal behind cannot take it back. Initial
+  focus is Approve. Without WebAuthn the prompt still opens so the operator can deny. `command`,
+  `tty` and notes are `textContent` only; the caveat says they are the asker's own words. Styles
+  are the `hsp-*` block beside `.modal-actions` in `style.css`.
 - **Agent state** — `agentState.ts` (pure, over the per-pane `agents` map and the `panes` map of
   the panes that run no agent: `AGENT_PRECEDENCE`,
   `latestAgents`, `latestPanes`, `agentRows` (the naming rule, pinned equal to the MCP server's copy by
