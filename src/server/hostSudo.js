@@ -160,9 +160,9 @@ export function limiterAnswered(state, t) {
 // left-to-right and right-to-left marks, and the bidi embeddings, overrides and isolates:
 // nothing that moves the cursor, reorders text or ends a line may reach the operator's screen
 // from a process name or a terminal name. All are single UTF-16 units, compared by number: a
-// literal bidi override in a source file is itself a hazard. This is the helper's rule (it
-// cleans first) with the three marks added, kept here as its own copy because the server must
-// not trust that the text came through the helper.
+// literal bidi override in a source file is itself a hazard. This is the helper's rule (its
+// isUnsafeContextUnit, the same list; it cleans first), kept here as its own copy because the
+// server must not trust that the text came through the helper.
 function isUnsafeUnit(code) {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f)
     || code === 0x2028 || code === 0x2029 || code === 0x061c || code === 0x200e || code === 0x200f

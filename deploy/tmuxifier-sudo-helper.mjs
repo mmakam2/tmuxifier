@@ -175,17 +175,32 @@ const MAX_CONFIG_BYTES = 1 << 20;
 const MAX_COMMAND_CHARS = 256;
 const MAX_TTY_CHARS = 64;
 const MAX_LABEL_CHARS = 64;
+// What the relay (src/server/hostSudo.js) takes in a request. A configuration
+// that could make a request the relay would drop is refused when it is read, so
+// the auth run fails here, before it asks, and enroll never writes one.
+const RELAY_MAX_CREDENTIALS = 16;
+const RELAY_MAX_ID_CHARS = 1024; // below WebAuthn's own 1023-byte ceiling (1364 characters)
+// A domain name in lower case: the relay takes no other, and nothing here
+// rewrites one.
+const RP_ID = /^(?=.{1,253}$)[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+// The UTF-16 unit JSON.stringify writes widest: a lone surrogate, as a six-byte
+// \uXXXX escape. The longest request is counted with a command line and a
+// terminal name made of it, whatever they can really hold.
+const WIDEST_UNIT = String.fromCharCode(0xd800);
+const NONCE_TEXT_CHARS = 43; // 32 bytes in base64url
 const WAITING_LINE = 'waiting for approval in Tmuxifier\n';
 const MARK_NAME = /^[0-9]+-[0-9]+$/;
 
-// C0 and C1 controls, DEL, the line and paragraph separators, and the bidi
+// C0 and C1 controls, DEL, the line and paragraph separators, the Arabic
+// letter mark, the left-to-right and right-to-left marks, and the bidi
 // embeddings, overrides and isolates: nothing that moves the cursor, reorders
 // text or ends a line may come out of a process name or a terminal name. All
 // of them are single UTF-16 units. Compared by number, not written out as
-// characters: a literal bidi override in a source file is itself a hazard.
+// characters: a literal bidi override in a source file is itself a hazard. The
+// relay (src/server/hostSudo.js, isUnsafeUnit) keeps the same list.
 function isUnsafeContextUnit(code) {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f)
-    || code === 0x2028 || code === 0x2029
+    || code === 0x2028 || code === 0x2029 || code === 0x061c || code === 0x200e || code === 0x200f
     || (code >= 0x202a && code <= 0x202e)
     || (code >= 0x2066 && code <= 0x2069);
 }
@@ -219,7 +234,7 @@ const KEY_TYPES = new Map([[-7, ['EC', 'P-256']], [-8, ['OKP', 'Ed25519']], [-25
 function checkCredential(c) {
   const bad = () => new Error('bad configuration');
   if (!isObject(c) || typeof c.id !== 'string' || typeof c.label !== 'string') throw bad();
-  if (!isB64u(c.id) || c.id.length > b64uChars(MAX_ID_BYTES)) throw bad();
+  if (!isB64u(c.id) || c.id.length > RELAY_MAX_ID_CHARS) throw bad();
   const want = KEY_TYPES.get(c.alg);
   if (!want || !isObject(c.jwk) || c.jwk.kty !== want[0] || (want[1] !== null && c.jwk.crv !== want[1])) throw bad();
   // A key that will not import is a fault of the file, found now and not in
@@ -257,10 +272,11 @@ export function loadConfig(configPath, { euid }) {
   const config = JSON.parse(text);
   if (!isObject(config) || config.version !== 1) throw bad();
   const nonEmpty = (v) => typeof v === 'string' && v !== '' && !v.includes('\0');
-  if (!nonEmpty(config.serviceUser) || !nonEmpty(config.rpId)) throw bad();
+  if (!nonEmpty(config.serviceUser) || !nonEmpty(config.rpId) || !RP_ID.test(config.rpId)) throw bad();
   if (!nonEmpty(config.socketPath) || !path.isAbsolute(config.socketPath)) throw bad();
   if (!nonEmpty(config.stateDir) || !path.isAbsolute(config.stateDir)) throw bad();
   if (!Array.isArray(config.credentials) || config.credentials.length === 0) throw bad();
+  if (config.credentials.length > RELAY_MAX_CREDENTIALS) throw bad();
   // Two entries with one id would leave it undefined which key approves.
   const ids = new Set();
   for (const c of config.credentials) {
@@ -268,7 +284,28 @@ export function loadConfig(configPath, { euid }) {
     if (ids.has(c.id)) throw bad();
     ids.add(c.id);
   }
+  if (!requestFits(config)) throw bad();
   return config;
+}
+
+// The request line, newline included: the one function that writes it, for the
+// auth run and for the check of what a configuration could make.
+function requestLineOf({ nonce, rpId, credentialIds, command, tty }) {
+  return `${JSON.stringify({ v: PROTOCOL_VERSION, nonce, rpId, credentialIds, command, tty })}\n`;
+}
+
+// Whether the longest request this configuration could make fits the relay's
+// 4096 bytes: its relying party id and ids, a nonce, and a command line and a
+// terminal name at their longest and widest.
+function requestFits(config) {
+  const longest = requestLineOf({
+    nonce: 'A'.repeat(NONCE_TEXT_CHARS),
+    rpId: config.rpId,
+    credentialIds: config.credentials.map((c) => c.id),
+    command: WIDEST_UNIT.repeat(MAX_COMMAND_CHARS),
+    tty: WIDEST_UNIT.repeat(MAX_TTY_CHARS),
+  });
+  return Buffer.byteLength(longest) <= MAX_REQUEST_BYTES;
 }
 
 function parseAuthArgs(args) {
@@ -611,14 +648,15 @@ async function runAuth(args) {
   const command = commandOf(parentPid);
   const tty = cleanContext(PAM_TTY ?? '', MAX_TTY_CHARS);
   const nonce = randomBytes(32);
-  const requestLine = `${JSON.stringify({
-    v: PROTOCOL_VERSION,
+  const requestLine = requestLineOf({
     nonce: nonce.toString('base64url'),
     rpId: config.rpId,
     credentialIds: config.credentials.map((c) => c.id),
     command,
     tty,
-  })}\n`;
+  });
+  // loadConfig refused any configuration whose longest request could not fit;
+  // this stays as the last word on the line actually written.
   if (Buffer.byteLength(requestLine) > MAX_REQUEST_BYTES) return;
 
   const line = await exchange({
@@ -758,8 +796,11 @@ export function coseToJwk(bytes) {
   return { alg, jwk };
 }
 
-// What the operator compares with what the browser shows: SHA-256 of the key's
-// SubjectPublicKeyInfo, in base64 without padding.
+// SHA-256 of the key's SubjectPublicKeyInfo, in base64 without padding. Nothing
+// else shows it (Settings in the browser shows no fingerprint), so the operator
+// has nothing independent to compare it with: it names the same key across runs
+// of enroll and is what the configuration's key can be matched by. The date and
+// the label in a listing line come from the server's store.
 function fingerprintOf(jwk) {
   const der = createPublicKey({ key: jwk, format: 'jwk' }).export({ type: 'spki', format: 'der' });
   return `SHA256:${createHash('sha256').update(der).digest('base64').replace(/=+$/, '')}`;
@@ -802,9 +843,8 @@ function fingerprintOf(jwk) {
 const DEFAULT_STATE_DIR = '/var/lib/tmuxifier-sudo';
 const MAX_STORE_BYTES = 1 << 20;
 const MAX_STORE_ENTRIES = 256; // far above any real store; bounds what is printed
-const MAX_ENROLLED = 16; // the relay accepts at most 16 credential ids
+const MAX_ENROLLED = RELAY_MAX_CREDENTIALS;
 const LATEST_DATE_MS = 253402300799999; // 9999-12-31T23:59:59.999Z
-const RP_ID = /^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/;
 const SERVICE_USER_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
 const PICK_LIST = /^[1-9][0-9]{0,2}(,[1-9][0-9]{0,2})*$/;
 const ENROLL_USAGE = 'usage: enroll --passkeys <file> --service-user <name> --socket <path> --config <path> [--state-dir <dir>] (--all | --pick <n,n>)';
@@ -1036,7 +1076,6 @@ async function runEnroll(args) {
   out(`Passkeys of ${rpId}:\n${entries.map((e, i) => entryLine(e, i + 1)).join('\n')}\n`);
 
   const { picked, asked } = await chooseEntries(options, entries.length);
-  if (!asked && process.stdin.isTTY) await confirmWrite(entries, picked, out);
   const config = {
     version: 1,
     serviceUser: options.serviceUser,
@@ -1045,6 +1084,9 @@ async function runEnroll(args) {
     stateDir: options.stateDir,
     credentials: picked.map((n) => entries[n - 1].credential),
   };
+  // The auth run would refuse it (loadConfig): said before anything is asked or written.
+  if (!requestFits(config)) throw refusal('the passkeys chosen have ids too long to fit one request together: choose fewer with --pick');
+  if (!asked && process.stdin.isTTY) await confirmWrite(entries, picked, out);
   writeEnrolment({ config, configPath: options.config, stateDir: options.stateDir, euid });
 
   out(`enrolled ${picked.length} of ${entries.length} passkeys (${picked.join(', ')}) for ${rpId}\n`);

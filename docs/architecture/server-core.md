@@ -130,8 +130,8 @@ injected as arguments — that is what makes them testable without mocks. Follow
     by `cleanText(text, max)` (exported): it drops C0/C1 controls, DEL, U+2028/2029, U+061C,
     U+200E/F and the bidi embeddings, overrides and isolates, then a result over the cap becomes
     `max - 1` units plus U+2026 without a trailing half of a surrogate pair. It is the helper's
-    own rule plus three marks, kept as a separate copy because the server must not trust that
-    the text came through the helper.
+    own rule (`cleanContext`, the same list of units), kept as a separate copy because the server
+    must not trust that the text came through the helper.
   - **One request.** The state is idle or one pending request (id: 16 random bytes,
     base64url). A request that arrives while one is pending, while `liveClients()` is 0, or
     while cooling is answered `none` on its own connection before anything is published; it

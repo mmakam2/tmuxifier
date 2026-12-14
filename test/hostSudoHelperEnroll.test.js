@@ -292,6 +292,8 @@ describe('enroll refuses, and writes nothing', () => {
     ['an rpId with a slash in it', () => storeOf([good()], { rpId: 'example.com/x' })],
     ['an rpId with a control character in it', () => storeOf([good()], { rpId: `HOSTILE${chars(0x1b)}[2J` })],
     ['an rpId of 254 characters', () => storeOf([good()], { rpId: `${'a'.repeat(250)}.com` })],
+    // The relay takes a relying party id in lower case only; enroll never rewrites one.
+    ['an rpId in upper case', () => storeOf([good()], { rpId: 'Tmuxifier.Example.com' })],
     ['no credentials key', () => { const s = storeOf([good()]); delete s.credentials; return s; }],
     ['credentials that are not a list', () => storeOf([good()], { credentials: { a: 1 } })],
     ['an empty list of credentials', () => storeOf([])],
@@ -373,6 +375,24 @@ describe('enroll refuses, and writes nothing', () => {
     const world16 = worldWith(storeOf(many(16).map((a, i) => entryOf(a, { label: `key ${i + 1}` }))));
     expect(enroll(world16, baseArgs(world16, ['--all'])).status).toBe(0);
     expect(readConfig(world16).credentials).toHaveLength(16);
+  });
+
+  // The relay reads a request line of at most 4096 bytes, and the auth run refuses a configuration
+  // whose longest request could pass that: enroll refuses to write one, and says what to do.
+  test('passkeys whose ids together could not fit one request are refused with what to do, and fewer of them are written', () => {
+    const big = Array.from({ length: 4 }, (_, i) => makeAuthenticator({ credentialId: Buffer.alloc(600, i + 1) }));
+    expect(big[0].id).toHaveLength(800);
+    const world = worldWith(storeOf(big.map((a, i) => entryOf(a, { label: `key ${i + 1}` }))));
+    const p = freshPaths(world);
+    const r = enroll(world, argsAt(world, p, ['--all']));
+    expect(r.status).toBe(1);
+    expectNothingWritten(p);
+    expect(r.stderr).toBe('tmuxifier-sudo-helper enroll: the passkeys chosen have ids too long to fit one request together: choose fewer with --pick\n');
+    expect(enroll(world, argsAt(world, p, ['--pick', '1,2,3'])).status).toBe(1);
+    expectNothingWritten(p);
+    const two = enroll(world, baseArgs(world, ['--pick', '1,2']));
+    expect(two.status, two.stderr).toBe(0);
+    expect(readConfig(world).credentials.map((c) => c.id)).toEqual([big[0].id, big[1].id]);
   });
 
   test.each([
@@ -469,10 +489,22 @@ describe('enroll treats the passkey store as hostile', () => {
     for (const ch of text) {
       const c = ch.codePointAt(0);
       if ((c < 0x20 && c !== 0x0a) || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029
+        || c === 0x061c || c === 0x200e || c === 0x200f
         || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) found.push(c.toString(16));
     }
     return found;
   };
+
+  test('a label loses the left-to-right, right-to-left and Arabic letter marks, in the list and in the config', () => {
+    const label = `la${chars(0x200e)}p${chars(0x200f)}to${chars(0x061c)}p${chars(0x200f, 0x061c, 0x200e)}`;
+    const world = worldWith(storeOf([entryOf(authenticator, { label })]));
+    const r = enroll(world, baseArgs(world, ['--all']));
+    expect(r.status, r.stderr).toBe(0);
+    expect(hazards(r.stdout + r.stderr)).toEqual([]);
+    expect(r.stdout).toMatch(/^ 1\. \d{4}-\d{2}-\d{2}  SHA256:[A-Za-z0-9+/]{43}  "laptop"$/m);
+    expect(readConfig(world).credentials[0].label).toBe('laptop');
+    expect(hazards(fs.readFileSync(world.configPath, 'utf8'))).toEqual([]);
+  });
 
   test('a label is cleaned before it is printed and before it is stored', () => {
     const label = `evil${chars(0x1b)}[2J${RLO}name${chars(7)}${chars(0x85)}\nsecond line${chars(0x2028)}`;
@@ -540,6 +572,7 @@ describe('enroll treats the passkey store as hostile', () => {
     ['an id of 4n + 1 characters', (a) => entryOf(a, { id: 'AAAAA' })],
     ['an id that is not a string', (a) => entryOf(a, { id: 12 })],
     ['an id that is far too long', (a) => entryOf(a, { id: 'A'.repeat(2000) })],
+    ['an id longer than the relay takes (1028 characters)', (a) => entryOf(a, { id: 'A'.repeat(1028) })],
     ['a public key that is not base64url', (a) => entryOf(a, { publicKey: 'HOSTILE!!' })],
     ['a public key that is not CBOR', (a) => entryOf(a, { publicKey: 'AAAAAAAA' })],
     ['a public key of another algorithm than the entry says', (a) => entryOf(a, { alg: -8 })],

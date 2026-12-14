@@ -723,6 +723,18 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       expect(p.requests[0].command).toBe(`${process.execPath} ${script}${CUT}`);
     });
 
+    // The relay drops these three as well (cleanText in src/server/hostSudo.js); the helper
+    // cleans first, by the same list.
+    test('the left-to-right, right-to-left and Arabic letter marks are dropped from the command line and the terminal name', async () => {
+      const world = fresh();
+      const marks = chars(0x200e, 0x200f, 0x061c);
+      const env = pamEnv({ PAM_TTY: `/dev/${chars(0x200f)}pts/${chars(0x061c)}9${chars(0x200e)}` });
+      const { p, script } = await runUnderParent(world, `a${chars(0x200e)}b${chars(0x200f)}c${chars(0x061c)}d${marks}`, env);
+      expect(p.requests).toHaveLength(1);
+      expect(p.requests[0].command).toBe(`${process.execPath} ${script} abcd`);
+      expect(p.requests[0].tty).toBe('/dev/pts/9');
+    });
+
     test('a command line within 256 characters is not marked', async () => {
       const world = fresh();
       const { p, script } = await runUnderParent(world, `-i${chars(1).repeat(40)}`);
@@ -734,57 +746,39 @@ describe('the `auth` run', { timeout: 30000 }, () => {
     const idOf = (len, i) => `${'A'.repeat(len - 1)}${i.toString(16)}`;
     const credentialsOf = (ids) => ids.map((id) => credentialOf(authenticator, { id }));
 
-    // The limit is on the bytes of the request line, newline included. What the
-    // request weighs depends on this machine (the node binary's path and the
-    // temp dir are in the command line), so every size here is computed from
-    // `Buffer.byteLength` of the line the helper must build, never counted by
-    // hand: the id length that lands one step over the limit is searched for,
-    // and the step before it must be sent.
-    test('the 4096-byte limit counts bytes: a request just over it is not sent, one just under it is', async () => {
-      const snowman = chars(0x2603);
-      // The terminal name is cleaned to 63 snowmen and the mark: 64 characters
-      // of three bytes each, 128 bytes more than the same characters would be.
-      // The command stays ordinary, so this holds whatever the paths are.
-      const tty = snowman.repeat(100);
-      const cleanedTty = `${snowman.repeat(63)}${CUT}`;
-      const idsOf = (len) => [0, 1, 2].map((i) => idOf(len, i));
-      const lineFor = (ids, command) => `${JSON.stringify({
-        v: 1, nonce: 'A'.repeat(43), rpId: RP, credentialIds: ids, command, tty: cleanedTty,
-      })}\n`;
-      // The stand-in's command line, as the helper cleans and cuts it. Every
-      // world's dir has a name of the same length, so one probe stands for all.
-      const probe = fresh();
-      const full = `${process.execPath} ${path.join(probe.dir, 'p.mjs')} x`;
-      const command = full.length > 256 ? `${full.slice(0, 255)}${CUT}` : full;
-      const size = (len) => Buffer.byteLength(lineFor(idsOf(len), command));
+    // The relay reads a request line of at most 4096 bytes. A configuration is refused when it is
+    // read if the LONGEST request it could make would not fit: its relying party id and ids, a
+    // 32-byte nonce, and a command of 256 and a terminal name of 64 UTF-16 units at six bytes each
+    // (a \uXXXX escape, the most JSON.stringify writes for one unit). Computed here from the
+    // protocol's own shape, so the helper's budget is pinned to the byte.
+    const widest = (n) => String.fromCharCode(0xd800).repeat(n);
+    const longest = (ids) => Buffer.byteLength(`${JSON.stringify({
+      v: 1, nonce: 'A'.repeat(43), rpId: RP, credentialIds: ids, command: widest(256), tty: widest(64),
+    })}\n`);
 
+    test('a configuration whose longest request could pass 4096 bytes is refused before connecting; one that fits is sent', async () => {
+      const idsOf = (len) => [0, 1, 2].map((i) => idOf(len, i));
       let over = 4;
-      while (over % 4 === 1 || size(over) <= 4096) over += 1;
+      while (over % 4 === 1 || longest(idsOf(over)) <= 4096) over += 1;
       let under = over - 1;
       while (under % 4 === 1) under -= 1;
-      expect(size(under)).toBeLessThanOrEqual(4096);
-      expect(size(over)).toBeGreaterThan(4096);
-      // The case is only worth anything if the request would fit were its
-      // characters counted instead of its bytes.
-      expect(lineFor(idsOf(over), command).length).toBeLessThanOrEqual(4096);
+      expect(longest(idsOf(under))).toBeLessThanOrEqual(4096);
+      expect(longest(idsOf(over))).toBeGreaterThan(4096);
+      // Each id is well within the relay's 1024 characters: the length of the whole is what refuses.
+      expect(over).toBeLessThanOrEqual(1024);
 
-      const env = pamEnv({ PAM_TTY: tty });
-      const fits = fresh();
-      writeConfig(fits, { ...fits.config, credentials: credentialsOf(idsOf(under)) });
-      const sent = await runUnderParent(fits, 'x', env);
-      expect(sent.p.requests).toHaveLength(1);
-      expect(sent.p.requests[0].tty).toBe(cleanedTty);
-      expect(Buffer.byteLength(`${JSON.stringify(sent.p.requests[0])}\n`)).toBe(size(under));
+      const fits = fresh({ credentials: credentialsOf(idsOf(under)) });
+      const p = await peer(fits, (req, reply) => reply({ v: 1, status: 'none' }));
+      expect((await runHelper(fits)).code).toBe(1);
+      expect(p.requests).toHaveLength(1);
+      expect(p.requests[0].credentialIds).toEqual(idsOf(under));
+      expect(Buffer.byteLength(`${JSON.stringify(p.requests[0])}\n`)).toBeLessThanOrEqual(4096);
 
-      const exceeds = fresh();
-      writeConfig(exceeds, { ...exceeds.config, credentials: credentialsOf(idsOf(over)) });
-      const refused = await runUnderParent(exceeds, 'x', env);
-      expect(refused.p.connections).toBe(0);
-      expect(refused.code).toBe(1);
+      await expectRefusedBeforeConnecting(fresh({ credentials: credentialsOf(idsOf(over)) }));
     });
 
-    test('a request that would exceed 4096 bytes is not sent: exit 1', async () => {
-      const credentials = credentialsOf(Array.from({ length: 16 }, (_, i) => idOf(1300, i)));
+    test('a configuration whose request could never fit is refused: exit 1, no connection', async () => {
+      const credentials = credentialsOf(Array.from({ length: 16 }, (_, i) => idOf(1000, i)));
       const world = fresh({ credentials });
       const p = await peer(world, approver());
       const r = await runHelper(world);
@@ -793,9 +787,10 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       expect(p.connections).toBe(0);
     });
 
-    test('a request of many credentials that still fits is sent whole', async () => {
-      const credentials = credentialsOf(Array.from({ length: 8 }, (_, i) => idOf(300, i)));
+    test('16 credentials (the most the relay takes) whose longest request fits are sent whole', async () => {
+      const credentials = credentialsOf(Array.from({ length: 15 }, (_, i) => idOf(100, i)));
       credentials.push(credentialOf(authenticator));
+      expect(longest(credentials.map((c) => c.id))).toBeLessThanOrEqual(4096);
       const world = fresh({ credentials });
       const p = await peer(world, (req, reply) => reply(answerFor(req)));
       const r = await runHelper(world);
@@ -889,6 +884,14 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       await expectRefusedBeforeConnecting(world);
     });
 
+    test('a credential id of 1024 characters, the most the relay takes, is accepted', async () => {
+      const world = fresh({ credentials: [{ ...good(), id: 'B'.repeat(1024) }, good()] });
+      const p = await peer(world, (req, reply) => reply(answerFor(req)));
+      const r = await runHelper(world);
+      expect(p.requests[0].credentialIds).toEqual(['B'.repeat(1024), authenticator.id]);
+      expect(r.code).toBe(0);
+    });
+
     test('two credentials with the same id are exit 1 and no connection', async () => {
       const world = fresh();
       writeConfig(world, { ...world.config, credentials: [good(), { ...good(), label: 'the same id again' }] });
@@ -903,6 +906,10 @@ describe('the `auth` run', { timeout: 30000 }, () => {
       ['a relative socket path', { socketPath: 'host-sudo.sock' }],
       ['a socket path that is not a string', { socketPath: ['/x'] }],
       ['no relying party', { rpId: '' }],
+      ['a relying party id in upper case (the relay takes lower case only; never rewritten)', { rpId: 'LocalHost' }],
+      ['a relying party id that is not a domain name', { rpId: 'local/host' }],
+      ['more credentials than the relay takes (17)', { credentials: Array.from({ length: 17 }, (_, i) => ({ ...good(), id: `AAAA${String(i).padStart(4, '0')}` })) }],
+      ['a credential id longer than the relay takes (1026 characters)', { credentials: [good(), { ...good(), id: 'A'.repeat(1026) }] }],
       ['a relative state dir', { stateDir: 'state' }],
       ['credentials that are not a list', { credentials: {} }],
       ['no credentials at all', { credentials: [] }],
@@ -994,10 +1001,13 @@ describe('cleanContext', () => {
     expect(cleanContext(`a${chars(...separators)}b`, 64)).toBe('ab');
     for (const code of separators) expect(cleanContext(`x${chars(code)}y`, 64), code.toString(16)).toBe('xy');
     expect(cleanContext('tab\there\r\n', 64)).toBe('tabhere');
+    // The left-to-right and right-to-left marks and the Arabic letter mark: the relay's list too.
+    for (const code of [0x200e, 0x200f, 0x061c]) expect(cleanContext(`x${chars(code)}y`, 64), code.toString(16)).toBe('xy');
+    expect(cleanContext(`a${chars(0x200e, 0x200f, 0x061c)}b`, 64)).toBe('ab');
   });
 
   test('keeps ordinary text, including characters just outside the dropped ranges', () => {
-    const kept = `plain text, kept: caf${chars(0xe9)} ${chars(0x2603)} ${chars(0xa0)} ${chars(0x2027, 0x202f, 0x2065, 0x206a)}`;
+    const kept = `plain text, kept: caf${chars(0xe9)} ${chars(0x2603)} ${chars(0xa0)} ${chars(0x2027, 0x202f, 0x2065, 0x206a, 0x200d, 0x2010, 0x061b, 0x061d)}`;
     expect(cleanContext(kept, 64)).toBe(kept);
     expect(cleanContext('', 8)).toBe('');
   });
@@ -1106,6 +1116,7 @@ describe('the helper source keeps one way to approve', () => {
     for (const ch of fs.readFileSync(file, 'utf8')) {
       const c = ch.codePointAt(0);
       if ((c < 0x20 && c !== 0x0a) || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029
+        || c === 0x061c || c === 0x200e || c === 0x200f
         || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) hazards.push(c.toString(16));
     }
     expect(hazards).toEqual([]);
