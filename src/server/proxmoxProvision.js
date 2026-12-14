@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import {
   buildCreateParams, qemuBootDisk, qemuHasCloudInit, qemuAgentEnabled,
-  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, macOfNet0, parseNet0,
+  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, macOfNet0, parseNet0, tokenHasRootPrivilege,
 } from './proxmoxParams.js';
 import { assertProvisionInput, isCidr, GUEST_KINDS } from './proxmoxValidate.js';
 import { createNetboxClient } from './netboxApi.js';
@@ -39,7 +39,10 @@ const NODE_RE = /^[A-Za-z0-9_.-]+$/;
 const NOTHING = ' — nothing was provisioned';
 
 // The phases of a VM job from which a half-built VM may exist on PVE.
-const VM_LEFT_PHASES = new Set(['create', 'configure', 'start', 'discover', 'link']);
+const VM_LEFT_PHASES = new Set(['create', 'configure', 'start', 'discover', 'link', 'ha']);
+
+// What PVE asks of a token that adds an HA resource (POST /cluster/ha/resources).
+const HA_PRIVILEGE = 'Sys.Console';
 
 function templateNet0Readable(config) {
   const net0 = config && typeof config === 'object' && Object.hasOwn(config, 'net0') ? config.net0 : null;
@@ -73,6 +76,14 @@ export function createProvisionManager({
     // already linked as a box (the address check runs in `link` after addBox) is not
     // left behind, so it is never named as one to remove.
     if (wasActive && j.kind === 'qemu' && j.vmid && !j.boxId && VM_LEFT_PHASES.has(j.phase)) noteVmMayExist(j);
+    // An HA preset's VM that the restart caught before the add was recorded: the
+    // call may or may not have reached PVE, so the operator is told to look. Said
+    // when the job was in `ha`, or earlier with a box already linked (a job with
+    // no box is covered by the line above: its VM is not known to be complete).
+    if (wasActive && j.kind === 'qemu' && j.ha === true && j.haAdded !== true && j.haFailed !== true
+      && (j.phase === 'ha' || j.boxId)) {
+      appendLog(j, '# interrupted before the VM was confirmed in HA: check it in Proxmox (Datacenter → HA)\n');
+    }
     jobs.set(j.id, j);
     // An auto-static job interrupted mid-flight holds a NetBox reservation that
     // nothing else can reclaim: no box was linked, so deprovision will never see
@@ -100,7 +111,7 @@ export function createProvisionManager({
   function persist() { prune(); save(ordered()); }
   function summary(j) {
     // A job persisted before VM support has no kind: every one of those is a container's.
-    return { id: j.id, kind: j.kind ?? 'lxc', presetName: j.presetName, hostname: j.hostname, vmid: j.vmid, status: j.status, phase: j.phase, createdAt: j.createdAt, finishedAt: j.finishedAt, boxId: j.boxId, needsHost: j.needsHost };
+    return { id: j.id, kind: j.kind ?? 'lxc', presetName: j.presetName, hostname: j.hostname, vmid: j.vmid, status: j.status, phase: j.phase, createdAt: j.createdAt, finishedAt: j.finishedAt, boxId: j.boxId, needsHost: j.needsHost, haFailed: j.haFailed === true };
   }
   function appendLog(j, text) { if (text) j.log = ((j.log || '') + text).slice(-maxLogBytes); }
   // The one line that names a VM a failed or interrupted job may have left behind.
@@ -263,6 +274,27 @@ export function createProvisionManager({
     } catch {}
   }
 
+  // An HA preset's VM becomes a plain HA resource: sid, state and the hostname as
+  // its comment, every other setting the cluster's default. It runs last, on a VM
+  // that is already started (so this is no HA start, and rebalance-on-start cannot
+  // move it under the job) and, when an address was found, already a box. Best
+  // effort: a failure is recorded and said, and never fails the job or unlinks
+  // the box. The cause is PVE's own words: kept to one bounded line.
+  async function addToHa(j, client, preset) {
+    j.phase = 'ha'; persist();
+    const state = preset.startAfterCreate ? 'started' : 'stopped';
+    try {
+      await client.addHaResource({ vmid: j.vmid, state, comment: j.hostname });
+      j.haAdded = true;
+      appendLog(j, `# added to HA as vm:${j.vmid} (${state})\n`);
+    } catch (e) {
+      j.haFailed = true;
+      const cause = String(e?.message || e).replace(/\s+/g, ' ').trim().slice(0, 300);
+      appendLog(j, `# WARNING: the VM was not added to HA: ${cause}. Add it in Proxmox (Datacenter → HA).\n`);
+    }
+    persist();
+  }
+
   async function run(j, { client, preset, host, publicKeys, password }) {
     const vm = { cloneAsked: false };
     try {
@@ -351,6 +383,9 @@ export function createProvisionManager({
           const ready = j.kind === 'qemu' ? { waitForSsh: true, readyTimeoutMs: VM_READY_TIMEOUT_MS } : { waitForSsh: true };
           try { startSetup(box, j.setupOptions, ready); } catch {}
         }
+        // Before the address check, whose wait (up to agentCheckMs) must not stand
+        // between a linked box and its HA registration.
+        if (j.ha === true) await addToHa(j, client, preset);
         // A static or auto-static VM: did it take the address it was given? Only
         // a started VM whose own config enables the agent can say. Asked once the
         // box is linked and its setup started, so the agent's answer (up to
@@ -360,6 +395,8 @@ export function createProvisionManager({
         }
       } else {
         j.needsHost = true;
+        // A VM whose address was not found still exists on the cluster.
+        if (j.ha === true) await addToHa(j, client, preset);
       }
       j.phase = 'done'; j.status = 'done'; j.finishedAt = now(); persist();
     } catch (e) {
@@ -413,6 +450,16 @@ export function createProvisionManager({
         if (preset.diskGiB < template.bootDisk.sizeGiB) {
           throw new Error(`preset disk ${preset.diskGiB} GiB is smaller than the template's ${template.bootDisk.sizeGiB} GiB${NOTHING}`);
         }
+        // An HA preset needs a token that may add an HA resource. Found out here,
+        // before anything is built, not after the VM is cloned, started and linked.
+        if (preset.ha === true) {
+          let permissions;
+          try { permissions = await client.tokenPermissions('/'); }
+          catch (e) { throw new Error(`could not read the API token's permissions: ${e?.message || e}${NOTHING}`); }
+          if (!tokenHasRootPrivilege(permissions, HA_PRIVILEGE)) {
+            throw new Error(`this preset adds the VM to HA, which needs ${HA_PRIVILEGE} on / for the API token${NOTHING}`);
+          }
+        }
         templateNode = template.node;
         // A VM lands on the preset's node, else beside its template; never on
         // host.defaultNode, which may not see the template's storage.
@@ -421,6 +468,9 @@ export function createProvisionManager({
       const j = {
         id: makeId(), kind, presetId, presetName: preset.name, hostId: host.id, node,
         ...(kind === 'qemu' ? { templateNode } : {}),
+        // Only a VM preset whose ha is exactly true: a stored record is not trusted
+        // to be what the validator would have written.
+        ...(kind === 'qemu' && preset.ha === true ? { ha: true, haAdded: false, haFailed: false } : {}),
         hostname, vmid: vmid ? Number(vmid) : null,
         tags: Array.isArray(tags) ? tags : null,
         ip: preset.net.ipMode === 'auto-static' ? null : (ip || (preset.net.ipMode === 'static' ? preset.net.cidr : null)),

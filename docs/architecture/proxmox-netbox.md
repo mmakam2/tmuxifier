@@ -60,6 +60,17 @@ a change to a module updates its entry here in the same commit.
   host key is forgotten only when `uniquenessConflict` says no box has it (`addBox` still refuses
   the link). A failed VM job, or one a restart interrupted in `create`…`link` before a box was
   linked, logs the vmid and node that may exist (`noteVmMayExist`) and destroys nothing.
+  **Add to HA** (a VM preset whose `ha` is exactly `true`; a stored record is not trusted beyond
+  that): at request time, after the template checks, `createProvision` reads the token's
+  privileges and refuses (a 400 ending "— nothing was provisioned") a token without `Sys.Console`
+  on `/`, or a read that fails. The job carries `ha`, `haAdded`, `haFailed` and gets one more
+  phase, `ha`, after the link and the setup start and before the address check; it also runs for
+  a VM that linked no box. `addToHa` sends `vm:<vmid>`, `started` (`stopped` for a preset that
+  does not start its VM) and the hostname as comment, and never throws: a failed add sets
+  `haFailed`, logs one bounded `WARNING` line with PVE's cause and the job still ends `done`
+  (`summary().haFailed`). A job a restart interrupted before the add was recorded, in `ha` or
+  earlier with a box linked, logs `# interrupted before the VM was confirmed in HA`; one
+  interrupted in `ha` with no box is also named as a VM that may exist.
 - `proxmoxInventory.js` — linked-guest (LXC + QEMU) status authority, one
   `/cluster/resources?type=vm` per host; rows carry `template`. Follows in-cluster node migrations
   (CAS + active-job guards) and re-homes orphaned links on a re-added profile. A kind mismatch
