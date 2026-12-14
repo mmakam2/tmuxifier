@@ -8,7 +8,9 @@ export const isUpid = (value) => typeof value === 'string' && value.startsWith('
 // one network blip or pveproxy restart during a minutes-long create/start
 // poll must not fail the whole job and orphan the container. Resolves when
 // the task stops with exitstatus OK; throws on task failure, persistent
-// status errors, or the deadline.
+// status errors, or the deadline. Only the task-failure error carries
+// `taskEnded: true` (the task was seen to stop, so it will change nothing
+// more); after any other throw the task may still be running.
 export async function pollPveTask(client, node, upid, { onLog, timeoutMs, pollMs, sleep, maxPollFailures }) {
   const deadline = Date.now() + timeoutMs;
   let logStart = 0;
@@ -28,7 +30,7 @@ export async function pollPveTask(client, node, upid, { onLog, timeoutMs, pollMs
       if (failures >= maxPollFailures) throw error;
     }
     if (status?.status === 'stopped') {
-      if (status.exitstatus && status.exitstatus !== 'OK') throw new Error(`task failed: ${status.exitstatus}`);
+      if (status.exitstatus && status.exitstatus !== 'OK') throw Object.assign(new Error(`task failed: ${status.exitstatus}`), { taskEnded: true });
       return;
     }
     if (Date.now() > deadline) throw new Error('task timed out');

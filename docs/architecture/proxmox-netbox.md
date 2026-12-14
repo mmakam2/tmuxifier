@@ -71,13 +71,17 @@ a change to a module updates its entry here in the same commit.
   `release` → `verify` and is never written while it runs. `shutdown` is a clean `shutdownGuest`
   (no force-stop), its task, and a wait for `stopped` (`shutdownTimeoutMs`); any failure there
   reads `VM did not shut down, nothing was changed (<cause>)`, logs `# last seen state: <state>`,
-  releases the allocation and never starts the VM. A VM's `apply` failure first reads the config
-  back (`run()`'s catch still decides, from facts `runReaddress` hands it, never a job field).
-  Only `net0` and `ipconfig0` both exactly as `inspect` read them (a missing `ipconfig0` on both
-  sides counts as equal) prove the write did not land: the allocation is released, and a VM the
-  job shut down is then started again best-effort, the error ending ` — the VM was started again
-  at its old address` or ` — the VM is stopped: start it from the Guests tab`. A changed or
-  unreadable config keeps the allocation (`netboxIpId` stays) and starts nothing: the error and
+  releases the allocation and never starts the VM. A VM's `apply` failure first decides whether
+  the write may have landed (`run()`'s catch still decides, from facts `runReaddress` hands it,
+  never a job field). It may when the write answered a task id and the poll gave up without seeing
+  that task end (timed out, or repeated status errors: any poll error without `pollPveTask`'s
+  `taskEnded` mark), whatever the config reads back; a task seen to end with a non-OK exit status
+  is a definite failure. Otherwise the config is read back, and only `net0` and `ipconfig0` both
+  exactly as `inspect` read them (a missing `ipconfig0` on both sides counts as equal) prove the
+  write did not land: the allocation is released, and a VM the job shut down is then started
+  again best-effort, the error ending ` — the VM was started again at its old address` or ` — the
+  VM is stopped: start it from the Guests tab`. An unfinished task or a changed or unreadable
+  config keeps the allocation (`netboxIpId` stays) and starts nothing: the error and
   one log line say `the config write may have landed: NetBox ip <id> (<cidr>) was kept`, then
   ` and the VM is stopped; check its network in Proxmox before starting it` for a VM the job shut
   down, or `; check its network in Proxmox`. A container's `apply` failure releases as before. A

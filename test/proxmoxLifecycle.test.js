@@ -1288,6 +1288,24 @@ test('an apply failure whose write may have landed keeps the fresh allocation an
   expect(stopped.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
 });
 
+test('a config task the job never saw end counts as a write that may have landed, whatever the read-back shows', async () => {
+  // Only UPID:config misbehaves; the shutdown task answers as usual. guestConfig
+  // keeps reading back the original config, so the read-back alone would release.
+  const cases = [
+    [{ taskStatus: async (node, upid) => { if (upid === 'UPID:config') throw new Error('pveproxy restarting'); return { status: 'stopped', exitstatus: 'OK' }; } }, {}, 'pveproxy restarting'],
+    [{ taskStatus: async (node, upid) => (upid === 'UPID:config' ? { status: 'running' } : { status: 'stopped', exitstatus: 'OK' }) }, { taskTimeoutMs: 20 }, 'task timed out'],
+  ];
+  for (const [client, options, cause] of cases) {
+    const f = vmFixture('running', { client: { setQemuConfig: async () => 'UPID:config', ...client }, ...options });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+      error: `${cause} — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it` });
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('start');
+  }
+});
+
 test('a stopped VM found running or unreadable just before the write is not written and its allocation is released', async () => {
   for (const [late, error] of [
     [{ state: 'running' }, 'guest is now running, not stopped — nothing was changed'],

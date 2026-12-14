@@ -353,7 +353,15 @@ export function createProxmoxLifecycleManager({
         // confirmed before the caller advances the phase.
         if (isUpid(answer)) {
           appendLog(job, `# config ${answer}\n`); persist();
-          await pollTask(client, job, answer);
+          try {
+            await pollTask(client, job, answer);
+          } catch (error) {
+            // Only a task seen to end has finished writing. One the poll lost
+            // (timed out, or status errors) may still land the config, so its
+            // read-back proves nothing: the error says so (same message).
+            if (error?.taskEnded) throw error;
+            throw Object.assign(new Error(error?.message || String(error), { cause: error }), { taskUnfinished: true });
+          }
         }
         return `${params.net0} | ${params.ipconfig0}`;
       },
@@ -549,8 +557,9 @@ export function createProxmoxLifecycleManager({
       applied = await guest.write(client, job, res);
     } catch (error) {
       // run()'s catch decides what this failure releases; for a VM it needs
-      // to know whether PVE may hold the new config after all.
-      if (vm) facts.writeMayHaveLanded = await vmWriteMayHaveLanded(client, job, config);
+      // to know whether PVE may hold the new config after all: a config task
+      // never seen to end may yet write it, else the config is read back.
+      if (vm) facts.writeMayHaveLanded = error?.taskUnfinished === true || await vmWriteMayHaveLanded(client, job, config);
       throw error;
     }
     // Advance the phase the instant PVE confirms the write, before the log
