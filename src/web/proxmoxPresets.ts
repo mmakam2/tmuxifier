@@ -325,6 +325,9 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
   const cores = input(String(editing?.cores ?? 2), { type: 'number', min: '1' });
   const memory = input(String(editing?.memoryMiB ?? 2048), { type: 'number', min: '16' });
   const net = createNetworkGroup(editing?.net ?? null);
+  // Add to HA: off for a new preset and for one saved before the field existed.
+  const ha = el('input', { type: 'checkbox' }) as HTMLInputElement;
+  ha.checked = editing?.ha === true;
   setLine(templateLine, '');
   setLine(factsLine, '');
   setLine(diskLine, '');
@@ -345,7 +348,7 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
       templateVmid: chosen?.vmid ?? 0, templateName: chosen?.name ?? '',
       storage: storage.value, diskGiB: Number(disk.value),
       cores: Number(cores.value), memoryMiB: Number(memory.value),
-      net: net.values(), editing,
+      net: net.values(), ha: ha.checked, editing,
     });
   };
   const formActions = actions(buildSpec);
@@ -353,7 +356,7 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
   function syncNotes() {
     const notes = vmPresetNotes({
       facts, targetNode: node.value || null, storageShared: storageSharedOf(images, storage.value),
-      ipMode: net.ipMode.value, diskGiB: Number(disk.value),
+      ipMode: net.ipMode.value, diskGiB: Number(disk.value), ha: ha.checked,
     });
     notesList.replaceChildren(...notes.map((note) =>
       el('li', note.blocks ? { class: 'blocks' } : {}, [note.text])));
@@ -470,6 +473,7 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
   storage.addEventListener('change', syncNotes);
   net.ipMode.addEventListener('change', syncNotes);
   disk.addEventListener('input', syncNotes);
+  ha.addEventListener('change', syncNotes);
 
   return {
     nodes: [
@@ -481,6 +485,9 @@ function vmBody({ editing, name, hosts, actions }: BodyOpts<PveQemuPreset>): Bod
       group('Resources', el('div', { class: 'pve-grid' }, [
         field('Cores', cores), field('Memory MiB', memory),
       ])),
+      group('High availability',
+        el('label', { class: 'check-field' }, [ha, el('span', {}, ['Add to HA'])]),
+        el('div', { class: 'pve-sub' }, ["Restarted on another node if its node fails. Live-migrated off a node that is shut down, when the cluster's HA shutdown policy is migrate."])),
       net.element,
       formActions.element,
     ],

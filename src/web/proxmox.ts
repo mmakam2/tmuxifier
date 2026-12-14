@@ -21,8 +21,10 @@ export interface PveLxcPreset extends PvePresetCommon {
 }
 // A VM preset clones a template VM: it names the template, not an OS image, and
 // `storage: null` keeps the clone on the template's own storage.
+// `ha` (Add to HA): a VM provisioned from the preset is registered as a Proxmox HA
+// resource. A preset saved before the field has none, which reads as off.
 export interface PveQemuPreset extends PvePresetCommon {
-  kind: 'qemu'; templateVmid: number; templateName: string; storage: string | null;
+  kind: 'qemu'; templateVmid: number; templateName: string; storage: string | null; ha?: boolean;
 }
 export type PvePreset = PveLxcPreset | PveQemuPreset;
 export interface PveVmTemplate { vmid: number; name: string; node: string; }
@@ -33,8 +35,8 @@ export interface PveVmTemplateFacts extends PveVmTemplate {
 }
 export interface InspectResult { reachable: boolean; fingerprint256: string | null; subject: string; issuer: string; validTo: string | null; caValid: boolean; error?: string; }
 export type ProvisionStatus = 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
-export type ProvisionPhase = 'allocate' | 'allocate-ip' | 'create' | 'configure' | 'start' | 'discover' | 'link' | 'done';
-export interface ProvisionSummary { id: string; kind: PveGuestKind; presetName: string; hostname: string; vmid: number | null; status: ProvisionStatus; phase: ProvisionPhase; createdAt: string; finishedAt: string | null; boxId: string | null; needsHost: boolean; }
+export type ProvisionPhase = 'allocate' | 'allocate-ip' | 'create' | 'configure' | 'start' | 'discover' | 'link' | 'ha' | 'done';
+export interface ProvisionSummary { id: string; kind: PveGuestKind; presetName: string; hostname: string; vmid: number | null; status: ProvisionStatus; phase: ProvisionPhase; createdAt: string; finishedAt: string | null; boxId: string | null; needsHost: boolean; haFailed?: boolean; }
 export interface ProvisionJob extends ProvisionSummary { log: string; error: string | null; }
 export interface StorageGroups { rootdir: { storage: string }[]; vztmpl: { storage: string }[]; images: { storage: string; shared?: number }[]; }
 

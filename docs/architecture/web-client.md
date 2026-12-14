@@ -234,9 +234,15 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   Guests, Presets, Provision, Activity; `PvePreset` is a union on `kind`, which
   `presetSummary.ts` and the form switch on), `proxmoxPresets.ts` (DOM: master list tagged CT/VM,
   Type radios for a new preset, a saved preset's kind fixed) over `proxmoxPresetView.ts` (pure: the
-  VM form's migration notes, three of which refuse Save, and `vmSaveBlocked`, which also holds
+  VM form's migration notes, four of which refuse Save, and `vmSaveBlocked`, which also holds
   Save until a template is chosen and its facts are in; the Template VM rows, where a saved template
-  the cluster no longer lists by vmid **and** name stays selected as `(saved)`; the VM spec),
+  the cluster no longer lists by vmid **and** name stays selected as `(saved)`; the VM spec.
+  **Add to HA** is one checkbox on the VM form, off for a new preset and for one saved before the
+  field: ticked over a disk known to be on node-local storage it is the fourth refusing note, a
+  form check only; the spec sends the checkbox as it stands, never the edited preset's value;
+  `presetSummary.ts` ends an HA preset's line with `HA`. `provisionStatusLine` is the Provision
+  tab's job line and `haFailedSuffix` what a job whose VM was not added to HA says after it; the
+  setup job's line, which replaces the job's, carries the same suffix on),
   `proxmoxGuests.ts` (no lifecycle actions for `mismatch`/`unknown`/templates; readdress for any
   running/stopped guest, container or VM),
   `proxmoxReaddress.ts` (the Re-address dialog, one for both kinds. Pure half: `readdressNoun`,
@@ -257,7 +263,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `test/e2e/boxProxmoxNode.spec.ts`),
   `freshBox.ts` (Edit Box opens from a freshly fetched box — the server moves links on its own).
   e2e: `test/e2e/proxmoxVmPreset.spec.ts` against `test/helpers/fakePve.js` (template VMs, clone,
-  config, resize, agent).
+  config, resize, agent, the token's privileges and HA resources).
 - **Settings** — `settingsUi.ts` (tab order = `SECTIONS` key order: Boxes, Services, NetBox,
   Proxmox, Passkeys, Devices, Voice, Notifications, Appearance, Hotkeys), one `settings*.ts` per tab,
   `settingsForm.ts`, and fetch layers `netbox.ts`, `devices.ts`, `passkeys.ts` (also

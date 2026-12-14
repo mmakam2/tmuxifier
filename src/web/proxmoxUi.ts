@@ -15,7 +15,7 @@ import { registerModal } from './modalRegistry';
 import { createSetupJobPoller } from './setupPoller';
 import { createSetupOptionsForm, type SetupOptionsValues } from './setupOptions';
 import { presetSummary } from './presetSummary';
-import { needsHostText, presetOptionLabel } from './proxmoxPresetView';
+import { haFailedSuffix, needsHostText, presetOptionLabel, provisionStatusLine } from './proxmoxPresetView';
 
 type SetupOptions = SetupOptionsValues;
 
@@ -187,7 +187,9 @@ export function openProxmoxHub(opts: HubOpts, initial: HubInitial = {}) {
       } }, ['Open terminal']);
     }
 
-    async function runSetup(boxId: string, vmid: number | null) {
+    // `haNote`: what a job that could not add its VM to HA says; this line replaces the
+    // job's own status line, so it carries the note on.
+    async function runSetup(boxId: string, vmid: number | null, haNote: string) {
       // The provision manager auto-started a server-side setup job on link (Task 6): the
       // SSH-readiness wait and the setup run itself now happen server-side. Discover that
       // job and poll it; the WS terminal is opened only as the "Finish interactively"
@@ -202,7 +204,7 @@ export function openProxmoxHub(opts: HubOpts, initial: HubInitial = {}) {
         fetchJob: () => api.getBoxSetup(boxId),
         onJob: (job) => {
           if (!job) return 1500; // job not discovered yet / transient fetch error
-          phase.textContent = `vmid ${vmid ?? ''} · ${setupStatusText(job)}`;
+          phase.textContent = `vmid ${vmid ?? ''} · ${setupStatusText(job)}${haNote}`;
           setupLog.textContent = job.log || '';
           setupLog.scrollTop = setupLog.scrollHeight;
           if (job.status === 'running') return 1500;
@@ -243,7 +245,7 @@ export function openProxmoxHub(opts: HubOpts, initial: HubInitial = {}) {
       let job;
       try { job = await pve.provision(id); } catch { if (myGen !== pollGen) return; pollTimer = window.setTimeout(tick, 1500); return; }
       if (myGen !== pollGen) return;
-      phase.textContent = `${job.status.toUpperCase()} · ${job.phase}${job.vmid ? ` · vmid ${job.vmid}` : ''}${job.error ? ` · ${job.error}` : ''}`;
+      phase.textContent = provisionStatusLine(job);
       log.textContent = job.log || '';
       log.scrollTop = log.scrollHeight;
       if (RUNNING.includes(job.status)) { pollTimer = window.setTimeout(tick, 1500); return; }
@@ -251,7 +253,7 @@ export function openProxmoxHub(opts: HubOpts, initial: HubInitial = {}) {
       footer.replaceChildren();
       if (job.boxId && !linked) { linked = true; opts.onBoxLinked(); }
       if (job.boxId) {
-        if (setup && !setupStarted) { setupStarted = true; void runSetup(job.boxId, job.vmid); return; }
+        if (setup && !setupStarted) { setupStarted = true; void runSetup(job.boxId, job.vmid, haFailedSuffix(job)); return; }
         footer.replaceChildren(openTerminalBtn(job.boxId));
       } else if (job.needsHost) {
         footer.append(el('span', { class: 'pve-sub' }, [needsHostText(job)]));

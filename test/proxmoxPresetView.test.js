@@ -2,12 +2,12 @@ import { test, expect } from 'vitest';
 import {
   vmPresetNotes, presetKindTag, presetOptionLabel, buildVmPresetSpec,
   vmTemplateOptions, vmTemplateOf, vmFactsMismatch, vmScopeNode, storageSharedOf, templateDiskHint,
-  vmSaveBlocked, needsHostText,
+  vmSaveBlocked, needsHostText, provisionStatusLine, haFailedSuffix,
 } from '../src/web/proxmoxPresetView.ts';
 
 const FACTS = { vmid: 9000, name: 'ubuntu-2604-cloud', node: 'pve-a', cpu: 'x86-64-v2-AES', cloudInit: true, agent: true,
   bootDisk: { key: 'scsi0', storage: 'ceph', sizeGiB: 3.5, shared: true } };
-const notes = (over) => vmPresetNotes({ facts: FACTS, targetNode: null, storageShared: null, ipMode: 'auto-static', diskGiB: 20, ...over });
+const notes = (over) => vmPresetNotes({ facts: FACTS, targetNode: null, storageShared: null, ipMode: 'auto-static', diskGiB: 20, ha: false, ...over });
 
 test('a clean template has no notes', () => expect(notes({})).toEqual([]));
 
@@ -130,11 +130,55 @@ test('presetOptionLabel puts the kind tag, a middle dot and the name in the Prov
 
 test('buildVmPresetSpec sends only VM fields and keeps what the form does not show', () => {
   const spec = buildVmPresetSpec({ name: ' vm ', hostId: 'h1', node: '', templateVmid: 9000, templateName: 'ubuntu-2604-cloud', storage: '',
-    diskGiB: 20, cores: 2, memoryMiB: 2048, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static', cidr: null, gateway: null },
+    diskGiB: 20, cores: 2, memoryMiB: 2048, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static', cidr: null, gateway: null }, ha: false,
     editing: { onboot: true, startAfterCreate: true, dns: { nameserver: '192.168.1.1', searchdomain: null }, boxDefaults: { user: 'root', sessionName: 'web', tags: ['x'] } } });
   expect(spec).toEqual({ kind: 'qemu', name: 'vm', hostId: 'h1', node: null, templateVmid: 9000, templateName: 'ubuntu-2604-cloud', storage: null,
     diskGiB: 20, cores: 2, memoryMiB: 2048, net: { bridge: 'vmbr0', vlan: 3, ipMode: 'auto-static', cidr: null, gateway: null },
-    dns: { nameserver: '192.168.1.1', searchdomain: null }, onboot: true, startAfterCreate: true, boxDefaults: { user: 'root', sessionName: 'web', tags: ['x'] } });
+    dns: { nameserver: '192.168.1.1', searchdomain: null }, onboot: true, startAfterCreate: true, ha: false, boxDefaults: { user: 'root', sessionName: 'web', tags: ['x'] } });
+});
+
+// Add to HA is a field the form shows, so the form's own value is what is sent:
+// unticking it on an HA preset turns HA off, whatever the edited preset says.
+test("buildVmPresetSpec sends the form's ha, not the edited preset's", () => {
+  const form = { name: 'vm', hostId: 'h1', node: '', templateVmid: 9000, templateName: 't', storage: '',
+    diskGiB: 20, cores: 2, memoryMiB: 2048, net: { bridge: 'vmbr0', vlan: null, ipMode: 'dhcp', cidr: null, gateway: null } };
+  const editing = { onboot: false, startAfterCreate: true, ha: true, dns: { nameserver: null, searchdomain: null }, boxDefaults: { user: 'root', sessionName: 'web', tags: [] } };
+  expect(buildVmPresetSpec({ ...form, ha: true, editing: null }).ha).toBe(true);
+  expect(buildVmPresetSpec({ ...form, ha: false, editing: null }).ha).toBe(false);
+  expect(buildVmPresetSpec({ ...form, ha: false, editing }).ha).toBe(false);
+  expect(buildVmPresetSpec({ ...form, ha: true, editing: { ...editing, ha: false } }).ha).toBe(true);
+});
+
+const HA_LOCAL = 'HA cannot recover a VM whose disk is on node-local storage. Choose shared storage or untick Add to HA.';
+
+test('Add to HA refuses a disk known to be on node-local storage', () => {
+  expect(notes({ ha: true, storageShared: false })).toEqual([
+    { text: 'Disk on node-local storage: a live migration copies the disk.', blocks: false },
+    { text: HA_LOCAL, blocks: true }]);
+  // the template's own local disk, storage "same as template"
+  const local = { ...FACTS, bootDisk: { ...FACTS.bootDisk, shared: false } };
+  expect(notes({ ha: true, facts: local })).toContainEqual({ text: HA_LOCAL, blocks: true });
+  // a shared storage chosen for the clone overrides the template's local disk
+  expect(notes({ ha: true, facts: local, storageShared: true }).map((n) => n.text)).not.toContain(HA_LOCAL);
+  for (const over of [{ ha: false, storageShared: false }, { ha: true, storageShared: true }, { ha: true, storageShared: null },
+    { ha: true, facts: { ...FACTS, bootDisk: null } }, { ha: false, facts: local }]) {
+    expect(notes(over).map((n) => n.text)).not.toContain(HA_LOCAL);
+  }
+  expect(vmSaveBlocked({ selected: true, factsPending: false, facts: FACTS, notes: notes({ ha: true, storageShared: false }) })).toBe(true);
+  expect(vmSaveBlocked({ selected: true, factsPending: false, facts: FACTS, notes: notes({ ha: false, storageShared: false }) })).toBe(false);
+});
+
+test('provisionStatusLine: status, phase, the vmid or the error, and a failed HA add', () => {
+  expect(provisionStatusLine({ status: 'running', phase: 'ha', vmid: 131, error: null, haFailed: false })).toBe('RUNNING · ha · vmid 131');
+  expect(provisionStatusLine({ status: 'running', phase: 'allocate', vmid: null, error: null, haFailed: false })).toBe('RUNNING · allocate');
+  expect(provisionStatusLine({ status: 'error', phase: 'create', vmid: null, error: 'boom', haFailed: false })).toBe('ERROR · create · boom');
+  expect(provisionStatusLine({ status: 'error', phase: 'create', vmid: 131, error: 'boom', haFailed: false })).toBe('ERROR · create · vmid 131 · boom');
+  expect(provisionStatusLine({ status: 'done', phase: 'done', vmid: 131, error: null, haFailed: true }))
+    .toBe('DONE · done · vmid 131 · not added to HA: add it in Proxmox (Datacenter → HA)');
+  expect(haFailedSuffix({ haFailed: true })).toBe(' · not added to HA: add it in Proxmox (Datacenter → HA)');
+  for (const haFailed of [false, undefined, 'yes', 1]) expect(haFailedSuffix({ haFailed })).toBe('');
+  // a job from a server that predates the field
+  expect(provisionStatusLine({ status: 'done', phase: 'done', vmid: 131, error: null })).toBe('DONE · done · vmid 131');
 });
 
 test('a new VM preset gets the spec defaults', () => {
