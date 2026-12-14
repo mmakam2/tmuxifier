@@ -54,6 +54,21 @@ test('surfaces the PVE status message (and body) so errors like 501 are not opaq
   await expect(cb.version()).rejects.toThrow(/already exists/);
 });
 
+// A caller that must tell "PVE refused" from "no answer" (a VM re-address's
+// config write) reads the status, never the message text.
+test('an answered error carries its HTTP status as pveStatus; a request that got no answer carries none', async () => {
+  const answered = createProxmoxClient({ host: HOST, connect: fakeConnect(), request: fakeRequest(() => ({ status: 500, statusMessage: 'VM is locked (backup)', json: null })) });
+  const refused = await answered.setQemuConfig('pve', 131, { ipconfig0: 'ip=dhcp' }).catch((error) => error);
+  expect(refused).toBeInstanceOf(Error);
+  expect(refused.message).toBe('Proxmox API error 500: VM is locked (backup)');
+  expect(refused.pveStatus).toBe(500);
+  const lost = createProxmoxClient({ host: HOST, connect: fakeConnect(), request: async () => { throw new Error('Proxmox request timed out'); } });
+  const unanswered = await lost.setQemuConfig('pve', 131, { ipconfig0: 'ip=dhcp' }).catch((error) => error);
+  expect(unanswered).toBeInstanceOf(Error);
+  expect(unanswered.message).toBe('Proxmox request timed out');
+  expect('pveStatus' in unanswered).toBe(false);
+});
+
 test('pin mode: a fingerprint mismatch rejects BEFORE the token-bearing request is sent', async () => {
   // match -> the real request carries the pin for the transport to verify on
   // its own connection (pinnedSocket)

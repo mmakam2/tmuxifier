@@ -820,6 +820,9 @@ function readdressFixture(state = 'running', overrides = {}, { net0 = NET0, host
 const READDRESS_VM_BOX = { ...BOX, proxmox: { ...BOX.proxmox, kind: 'qemu' } };
 const VM_NET0 = 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=10';
 const VM_CONFIG = { name: 'dev-01', net0: VM_NET0, ipconfig0: 'ip=192.168.1.10/24,gw=192.168.1.1', ide2: 'ceph:vm-131-cloudinit,media=cdrom,size=4M', agent: 'enabled=1' };
+// A config write PVE answered with an error status, as the real client throws
+// it: a definite refusal, so the read-back decides.
+const refusal = (message, pveStatus = 500) => Object.assign(new Error(message), { pveStatus });
 
 // readdressFixture's VM twin. `state` is live: the fake shutdown/start move it
 // and inventory.refreshBox reports it. `client`, `boxStore` and `netbox` are
@@ -1171,7 +1174,7 @@ test('a config write that answers with a task id is polled before the box is rel
 });
 
 test('VM apply failure releases the fresh allocation; VM relink failure releases nothing and says VM', async () => {
-  const apply = vmFixture('stopped', { client: { setQemuConfig: async () => { throw new Error('config locked'); } } });
+  const apply = vmFixture('stopped', { client: { setQemuConfig: async () => { throw refusal('config locked'); } } });
   await apply.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
   await apply.manager._settled('J1');
   expect(apply.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', error: 'config locked', netboxIpId: null });
@@ -1241,14 +1244,45 @@ test('a VM that will not shut down is left unwritten and the allocation is relea
   const f = vmFixture('running', { client: { shutdownGuest: async () => { throw new Error('guest agent timeout'); } } });
   await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
   await f.manager._settled('J1');
-  expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'shutdown', error: 'VM did not shut down, nothing was changed (guest agent timeout)', netboxIpId: null });
+  expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'shutdown', error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (guest agent timeout)', netboxIpId: null });
   expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
   expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
   expect(f.getStored().host).toBe('192.168.1.10');
 });
 
+test('a shutdown that failed but left the VM stopped says the VM is now stopped, writes nothing and never starts it', async () => {
+  // PVE's shutdown task can fail on its own timeout while the guest powers off
+  // afterwards: the fake shutdown stops the VM, its task still ends non-OK.
+  const f = vmFixture('running', { client: { taskStatus: async () => ({ status: 'stopped', exitstatus: 'VM quit/powerdown failed' }) } });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'shutdown', netboxIpId: null,
+    error: 'VM shut down but the job stopped there — nothing was written and the VM is now stopped: start it from the Guests tab (task failed: VM quit/powerdown failed)' });
+  expect(job.log).toContain('# last seen state: stopped\n');
+  expect(f.calls.filter((c) => Array.isArray(c) && c[0] === 'set')).toEqual([]);
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  expect(f.calls).not.toContain('start');
+});
+
+test('a failed shutdown whose state cannot be read afterwards says the VM was not seen to shut down', async () => {
+  let n = 0; // createJob and the job's first read find it running; the read after the failure throws
+  const f = vmFixture('running', {
+    client: { shutdownGuest: async () => { throw new Error('guest agent timeout'); } },
+    inventory: { refreshBox: async () => { if (n++ < 2) return { boxId: 'B1', state: 'running', node: 'pve', vmid: 131, kind: 'qemu' }; throw new Error('pve unreachable'); } },
+  });
+  await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+  await f.manager._settled('J1');
+  const job = f.manager.getJob('J1');
+  expect(job).toMatchObject({ status: 'error', phase: 'shutdown', netboxIpId: null,
+    error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (guest agent timeout)' });
+  expect(job.log).not.toContain('# last seen state');
+  expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual(['release:120']);
+  expect(f.calls).not.toContain('start');
+});
+
 test('an apply failure on a VM this job shut down releases the allocation and starts the VM again', async () => {
-  const f = vmFixture('running', { client: { setQemuConfig: async () => { throw new Error('config locked'); } } });
+  const f = vmFixture('running', { client: { setQemuConfig: async () => { throw refusal('config locked'); } } });
   await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
   await f.manager._settled('J1');
   expect(f.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', error: 'config locked — the VM was started again at its old address', netboxIpId: null });
@@ -1269,7 +1303,7 @@ const rereads = (second) => {
 
 test('an apply failure whose write may have landed keeps the fresh allocation and leaves the VM stopped', async () => {
   for (const second of [() => VM_CONFIG_WRITTEN, () => { throw new Error('pveproxy restarting'); }]) {
-    const f = vmFixture('running', { client: { guestConfig: rereads(second), setQemuConfig: async () => { throw new Error('config locked'); } } });
+    const f = vmFixture('running', { client: { guestConfig: rereads(second), setQemuConfig: async () => { throw refusal('config locked'); } } });
     await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
     await f.manager._settled('J1');
     const job = f.manager.getJob('J1');
@@ -1280,7 +1314,7 @@ test('an apply failure whose write may have landed keeps the fresh allocation an
     expect(f.calls).not.toContain('start');
     expect(f.getStored().host).toBe('192.168.1.10');
   }
-  const stopped = vmFixture('stopped', { client: { guestConfig: rereads(() => VM_CONFIG_WRITTEN), setQemuConfig: async () => { throw new Error('config locked'); } } });
+  const stopped = vmFixture('stopped', { client: { guestConfig: rereads(() => VM_CONFIG_WRITTEN), setQemuConfig: async () => { throw refusal('config locked'); } } });
   await stopped.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'stopped' });
   await stopped.manager._settled('J1');
   expect(stopped.manager.getJob('J1')).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
@@ -1303,6 +1337,28 @@ test('a config task the job never saw end counts as a write that may have landed
       error: `${cause} — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it` });
     expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
     expect(f.calls).not.toContain('start');
+  }
+});
+
+test('a config write PVE never answered, or answered with a pveproxy pseudo-status, may have landed and is never read back', async () => {
+  // guestConfig keeps reading back the ORIGINAL config: a read-back made while
+  // PVE is still inside the write would see it unchanged and release.
+  const cases = [
+    [() => new Error('Proxmox request timed out'), 'Proxmox request timed out'],
+    [() => refusal('Proxmox API error 596: Connection timed out', 596), 'Proxmox API error 596: Connection timed out'],
+  ];
+  for (const [error, cause] of cases) {
+    const f = vmFixture('running', { client: { setQemuConfig: async () => { throw error(); } } });
+    await f.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
+    await f.manager._settled('J1');
+    const job = f.manager.getJob('J1');
+    expect(job).toMatchObject({ status: 'error', phase: 'apply', netboxIpId: 120,
+      error: `${cause} — the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it` });
+    expect(job.log).toContain('# the config write may have landed: NetBox ip 120 (192.168.30.7/24) was kept and the VM is stopped; check its network in Proxmox before starting it\n');
+    expect(f.calls.filter((c) => typeof c === 'string' && c.startsWith('release:'))).toEqual([]);
+    expect(f.calls).not.toContain('start');
+    expect(f.calls.filter((c) => c === 'config:qemu:pve:131')).toHaveLength(1); // inspect's read only
+    expect(f.getStored().host).toBe('192.168.1.10');
   }
 });
 
@@ -1391,10 +1447,10 @@ test('running-VM failure logs: the state last seen after a failed shutdown, a re
   const late = vmFixture('running', { client: { shutdownGuest: async () => 'UPID:shutdown', taskStatus: async () => ({ status: 'stopped', exitstatus: 'timeout' }) } });
   await late.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });
   await late.manager._settled('J1');
-  expect(late.manager.getJob('J1')).toMatchObject({ phase: 'shutdown', error: 'VM did not shut down, nothing was changed (task failed: timeout)' });
+  expect(late.manager.getJob('J1')).toMatchObject({ phase: 'shutdown', error: 'VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (task failed: timeout)' });
   expect(late.manager.getJob('J1').log).toContain('# last seen state: running');
   const down = vmFixture('running', { client: {
-    setQemuConfig: async () => { throw new Error('config locked'); },
+    setQemuConfig: async () => { throw refusal('config locked'); },
     startGuest: async () => { throw new Error('storage offline'); },
   } });
   await down.manager.createJob({ boxId: 'B1', action: 'readdress', vlan: 30, expectState: 'running' });

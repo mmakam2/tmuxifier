@@ -484,13 +484,14 @@ container's config write needs `VM.Config.Network`; a VM's needs that and `VM.Co
 and its shutdown and start need `VM.PowerMgmt`. The address check reads the guest agent
 (`VM.GuestAgent.Audit`). All of them are part of the grant described in step 1 above.
 
-If the job fails before Proxmox is written, the fresh allocation is released and nothing has
-changed. If Proxmox accepted the change but the box record could not be updated, the job names
-both addresses in its error and releases nothing — fix the box host by hand in Edit box (a VM the
-job shut down is left stopped, and the error says so: start it from the Guests tab once the box
-points at the right address). A job interrupted by a restart between allocation and the Proxmox
-write releases its allocation on the next boot; one interrupted later leaves it and says so in its
-log, since the server cannot know whether Proxmox wrote the config.
+If the job fails before Proxmox is written, the fresh allocation is released and the guest's
+network is unchanged (a running VM's shutdown may still have taken effect: see below). If Proxmox
+accepted the change but the box record could not be updated, the job names both addresses in its
+error and releases nothing — fix the box host by hand in Edit box (a VM the job shut down is left
+stopped, and the error says so: start it from the Guests tab once the box points at the right
+address). A job interrupted by a restart between allocation and the Proxmox write releases its
+allocation on the next boot; one interrupted later leaves it and says so in its log, since the
+server cannot know whether Proxmox wrote the config.
 
 **What a failed VM re-address leaves.** The job's error says where it stopped:
 
@@ -499,16 +500,22 @@ log, since the server cannot know whether Proxmox wrote the config.
   reopen Re-address* and nothing happens. If it changes after the job has started, the job stops
   with *guest is now `<state>`, not `<state>` — nothing was changed* and releases any address it
   had reserved; that includes a stopped VM found started just before the write.
-- **The VM will not shut down** (*VM did not shut down, nothing was changed*). Nothing was written,
-  the new address is released, and the VM is not started again. The job log gives the state last
-  seen: a VM that did not stop in time may still be running, or may have stopped late and now sit
-  stopped at its old address.
-- **The config write fails.** Tmuxifier reads the VM's config back. If its network settings are as
-  they were, nothing landed: the new address is released, and a VM the job had shut down is
-  started again at its old address (the error ends *the VM was started again at its old address*,
-  or *the VM is stopped: start it from the Guests tab* when that start failed). If the settings
-  read back changed or cannot be read, or Proxmox ran the write as a task Tmuxifier never saw
-  finish, the write may have landed: nothing is released and nothing is started, and the error
+- **The shutdown fails.** Nothing was written, the new address is released, and the job never
+  starts the VM. It reads the VM's state once more, logs it (*last seen state*), and the error
+  says what it found. A VM seen stopped (Proxmox's shutdown task can fail on its own timeout while
+  the guest powers off afterwards) gets *VM shut down but the job stopped there — nothing was
+  written and the VM is now stopped: start it from the Guests tab*; it is at its old address.
+  Anything else, a state that could not be read included, gets *VM was not seen to shut down —
+  nothing was written; it may still stop, check it in the Guests tab*: the VM may still be
+  running, or may stop later, at its old address either way.
+- **The config write fails.** When Proxmox answered with a refusal, Tmuxifier reads the VM's
+  config back. If its network settings are as they were, nothing landed: the new address is
+  released, and a VM the job had shut down is started again at its old address (the error ends
+  *the VM was started again at its old address*, or *the VM is stopped: start it from the Guests
+  tab* when that start failed). If the settings read back changed or cannot be read, or Proxmox
+  never answered the write (a timeout, a dropped connection, or its proxy reporting that it could
+  not reach the node), or ran it as a task Tmuxifier never saw finish, the write may have landed:
+  nothing is released and nothing is started, and the error
   ends *the config write may have landed: NetBox ip `<id>` (`<new address>`) was kept and the VM
   is stopped; check its network in Proxmox before starting it* (for a VM that was already stopped,
   *; check its network in Proxmox*). Check it in Proxmox first; if the VM turns out not to hold

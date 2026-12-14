@@ -18,7 +18,9 @@ a change to a module updates its entry here in the same commit.
   `kind` and re-validate it before it becomes a path segment. `createLxc`, `lxcInterfaces`,
   `setLxcConfig` are LXC-only. The four qemu methods, `cloneQemu` (on the template's node),
   `setQemuConfig`, `resizeQemuDisk` (absolute `<n>G` only) and `qemuAgentInterfaces`, re-check the
-  vmid (and disk key and size) right before interpolation.
+  vmid (and disk key and size) right before interpolation. An answer with an HTTP status ≥ 400
+  rejects with that status as `pveStatus` (a number; the message is unchanged); a throw from the
+  request itself (a timeout, a socket error: no answer) carries none.
 - `proxmoxParams.js` — preset → LXC create params; `parseNet0`/`describeNet0`/
   `buildNet0Readdress` (rewrites only `tag`/`ip`/`gw`), `macOfNet0`. VM readers of cluster and
   guest output (`qemuBootDisk`: by key through `boot: order=`, never by volume name;
@@ -69,19 +71,27 @@ a change to a module updates its entry here in the same commit.
   changed`, plus the inventory's error for `unknown`). A VM running when
   the job starts runs `inspect` → `allocate-ip` → `shutdown` → `apply` → `relink` → `start` →
   `release` → `verify` and is never written while it runs. `shutdown` is a clean `shutdownGuest`
-  (no force-stop), its task, and a wait for `stopped` (`shutdownTimeoutMs`); any failure there
-  reads `VM did not shut down, nothing was changed (<cause>)`, logs `# last seen state: <state>`,
-  releases the allocation and never starts the VM. A VM's `apply` failure first decides whether
-  the write may have landed (`run()`'s catch still decides, from facts `runReaddress` hands it,
-  never a job field). It may when the write answered a task id and the poll gave up without seeing
-  that task end (timed out, or repeated status errors: any poll error without `pollPveTask`'s
-  `taskEnded` mark), whatever the config reads back; a task seen to end with a non-OK exit status
-  is a definite failure. Otherwise the config is read back, and only `net0` and `ipconfig0` both
-  exactly as `inspect` read them (a missing `ipconfig0` on both sides counts as equal) prove the
-  write did not land: the allocation is released, and a VM the job shut down is then started
-  again best-effort, the error ending ` — the VM was started again at its old address` or ` — the
-  VM is stopped: start it from the Guests tab`. An unfinished task or a changed or unreadable
-  config keeps the allocation (`netboxIpId` stays) and starts nothing: the error and
+  (no force-stop), its task, and a wait for `stopped` (`shutdownTimeoutMs`). Any failure there
+  reads the state once more, logs it (`# last seen state: <state>`) and words the error by it: seen
+  `stopped`, `VM shut down but the job stopped there — nothing was written and the VM is now
+  stopped: start it from the Guests tab (<cause>)`; anything else (running, unknown, or the read
+  itself failed), `VM was not seen to shut down — nothing was written; it may still stop, check it
+  in the Guests tab (<cause>)`. Either way it releases the allocation and never starts the VM. A
+  VM's `apply` failure first decides whether the write may have landed (`run()`'s catch still
+  decides, from facts `runReaddress` hands it, never a job field). It may, with no read-back,
+  when the write was confirmed neither way (`writeUnconfirmed` on the error): `setQemuConfig`
+  threw anything but a refusal, which is only an error with an integer `pveStatus` from 400 to
+  589 (none is no answer; 590 and up are the pseudo-statuses pveproxy passes on when it could not
+  complete the request to the node), or the write answered a task id and the poll gave up without
+  seeing that task end (timed out, or repeated status errors: any poll error without
+  `pollPveTask`'s `taskEnded` mark). No message text is matched. A refusal, or a task seen to end
+  with a non-OK exit status, is a definite failure: the config is then read back, and only `net0`
+  and `ipconfig0` both exactly as `inspect` read them (a missing `ipconfig0` on both sides counts
+  as equal) prove the write did not land: the allocation is released, and a VM the job shut down
+  is then started again best-effort, the error ending ` — the VM was started again at its old
+  address` or ` — the VM is stopped: start it from the Guests tab`. An unconfirmed write or a
+  changed or unreadable config keeps the allocation (`netboxIpId` stays) and starts nothing: the
+  error and
   one log line say `the config write may have landed: NetBox ip <id> (<cidr>) was kept`, then
   ` and the VM is stopped; check its network in Proxmox before starting it` for a VM the job shut
   down, or `; check its network in Proxmox`. A container's `apply` failure releases as before. A

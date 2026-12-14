@@ -38,6 +38,16 @@ const NETBOX_REQUIRED = 'readdress requires the NetBox integration — configure
 // reconcile. `apply` is not here: a job interrupted mid-write may have left the
 // new config on PVE, so only run()'s catch, on a write that failed, releases there.
 const ORPHAN_PHASES = new Set(['allocate-ip', 'shutdown']);
+// The one answer that proves PVE refused a VM's config write: an HTTP error
+// status the client attached (proxmoxApi.js call()). 590 and up are the
+// pseudo-statuses pveproxy passes on when it could not complete the request to
+// the node, so they prove nothing, and neither does a throw with no status.
+const pveRefused = (error) => Number.isInteger(error?.pveStatus) && error.pveStatus >= 400 && error.pveStatus < 590;
+// A VM config write that was neither refused nor confirmed: PVE never answered
+// it, or ran it as a task the poll lost. It may yet land, so run()'s catch
+// keeps the allocation without a read-back (one made while PVE is still inside
+// the write would see the old config). The message is the cause's own.
+const unconfirmedWrite = (error) => Object.assign(new Error(error?.message || String(error), { cause: error }), { writeUnconfirmed: true });
 
 export function createProxmoxLifecycleManager({
   boxStore, proxmoxStore, inventory, makeClient, removeLinkedBox, knownHosts = null,
@@ -347,7 +357,17 @@ export function createProxmoxLifecycleManager({
           net0: rewriteQemuNet0(pairs, { bridge, vlan: job.vlan }),
           ipconfig0: rewriteIpconfig0(ipconfig0, { ip: res.address, gateway: res.gateway }),
         };
-        const answer = await client.setQemuConfig(job.node, job.vmid, params);
+        let answer;
+        try {
+          answer = await client.setQemuConfig(job.node, job.vmid, params);
+        } catch (error) {
+          // Only an error status PVE answered is a refusal the read-back may
+          // judge. Every other throw (no answer, a pveproxy pseudo-status, one
+          // with no mark at all) may have landed: a new kind of failure must
+          // never read as "PVE refused".
+          if (pveRefused(error)) throw error;
+          throw unconfirmedWrite(error);
+        }
         // Synchronous on PVE (measured): any answer but a task id means the
         // write is done. A task id is polled like any other, so the write is
         // confirmed before the caller advances the phase.
@@ -358,9 +378,9 @@ export function createProxmoxLifecycleManager({
           } catch (error) {
             // Only a task seen to end has finished writing. One the poll lost
             // (timed out, or status errors) may still land the config, so its
-            // read-back proves nothing: the error says so (same message).
+            // read-back proves nothing.
             if (error?.taskEnded) throw error;
-            throw Object.assign(new Error(error?.message || String(error), { cause: error }), { taskUnfinished: true });
+            throw unconfirmedWrite(error);
           }
         }
         return `${params.net0} | ${params.ipconfig0}`;
@@ -369,9 +389,12 @@ export function createProxmoxLifecycleManager({
   }
 
   // A running VM's `shutdown` phase: a clean shutdown, never a force-stop,
-  // then PVE must report it stopped. Any failure means nothing was written.
-  // The VM may still be running or may have stopped late, so the state it is
-  // seen in now goes to the log; the job never starts it again from here.
+  // then PVE must report it stopped. Any failure means nothing was written,
+  // but not that the VM is as it was: PVE's task can fail on its own timeout
+  // while the guest powers off afterwards, or the wait can throw after it
+  // stopped. So the state read now goes to the log and picks the error: only
+  // one seen `stopped` is said to be stopped; anything else (running,
+  // unknown, an unreadable state) may still stop. The job never starts it.
   async function shutDownVm(client, job, box) {
     try {
       const upid = await client.shutdownGuest(job.kind, job.node, job.vmid);
@@ -379,18 +402,22 @@ export function createProxmoxLifecycleManager({
       await pollTask(client, job, upid);
       await waitForState(job, 'stopped', shutdownTimeoutMs);
     } catch (error) {
+      let state = null;
       try {
         const seen = await inventory.refreshBox(box);
+        state = seen.state;
         appendLog(job, `# last seen state: ${seen.state}\n`); persist();
       } catch { /* best-effort */ }
-      throw new Error(`VM did not shut down, nothing was changed (${error.message})`);
+      throw new Error(state === 'stopped'
+        ? `VM shut down but the job stopped there — nothing was written and the VM is now stopped: start it from the Guests tab (${error.message})`
+        : `VM was not seen to shut down — nothing was written; it may still stop, check it in the Guests tab (${error.message})`);
     }
   }
 
-  // After a VM's config write failed: the client may have lost the answer to
-  // a write PVE made (a timeout, a dropped connection, a task poll that gave
-  // up). Only a config that reads back with net0 and ipconfig0 exactly as
-  // inspect saw them proves it did not land; a changed or unreadable config
+  // After PVE refused a VM's config write (an error status it answered, or a
+  // config task seen to end in failure; an unconfirmed write never gets here):
+  // the refusal is believed only when the config reads back with net0 and
+  // ipconfig0 exactly as inspect saw them. A changed or unreadable config
   // means the VM may boot into the new address, which must then stay held.
   async function vmWriteMayHaveLanded(client, job, before) {
     const ipconfig0 = (config) => (typeof config.ipconfig0 === 'string' ? config.ipconfig0 : null);
@@ -557,9 +584,10 @@ export function createProxmoxLifecycleManager({
       applied = await guest.write(client, job, res);
     } catch (error) {
       // run()'s catch decides what this failure releases; for a VM it needs
-      // to know whether PVE may hold the new config after all: a config task
-      // never seen to end may yet write it, else the config is read back.
-      if (vm) facts.writeMayHaveLanded = error?.taskUnfinished === true || await vmWriteMayHaveLanded(client, job, config);
+      // to know whether PVE may hold the new config after all: a write PVE
+      // never answered, or a config task never seen to end, may yet land it;
+      // after a refusal the config is read back.
+      if (vm) facts.writeMayHaveLanded = error?.writeUnconfirmed === true || await vmWriteMayHaveLanded(client, job, config);
       throw error;
     }
     // Advance the phase the instant PVE confirms the write, before the log
@@ -614,7 +642,10 @@ export function createProxmoxLifecycleManager({
 
   async function run(job) {
     // Set by runReaddress: it shut a VM down (stoppedVm); a VM's failed config
-    // write read back changed or unreadable (writeMayHaveLanded).
+    // write may have landed (writeMayHaveLanded), in three cases: PVE never
+    // answered the write (no status, or a pveproxy pseudo-status of 590 and
+    // up), its config task was never seen to end, or PVE refused it and the
+    // config reads back changed or unreadable.
     const facts = { stoppedVm: false, writeMayHaveLanded: false };
     try {
       if (job.action === 'deprovision') await runDeprovision(job);
@@ -635,8 +666,9 @@ export function createProxmoxLifecycleManager({
         } else {
           // A readdress that failed while the guest was still at its old
           // address (allocate-ip: conflict/unusable, or a stopped VM found
-          // started; shutdown: the VM would not stop; apply: PVE refused, or
-          // its config task failed, and a VM's config reads back unchanged)
+          // started; shutdown: the VM was not seen to stop, or stopped after
+          // the job gave up, unwritten either way; apply: PVE refused, or its
+          // config task failed, and a VM's config reads back unchanged)
           // must not leak the reservation. A relink or start failure keeps it
           // — the guest is using it — and the boot reconcile applies the same
           // phase rule.

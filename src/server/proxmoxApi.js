@@ -99,7 +99,10 @@ export function createProxmoxClient({ host, request = httpsRequest, connect = tl
       const base = res.status === 401 ? 'Proxmox token rejected (401)'
         : res.status === 403 ? 'Proxmox token lacks permission (403)'
         : `Proxmox API error ${res.status}`;
-      throw new Error(detail ? `${base}: ${detail}` : base);
+      // pveStatus tells an answer from no answer: a throw from request() itself
+      // (a timeout, a dropped socket) carries none, so a caller that must know
+      // whether PVE refused a write reads this, never the message.
+      throw Object.assign(new Error(detail ? `${base}: ${detail}` : base), { pveStatus: res.status });
     }
     return res.json ? res.json.data : null;
   }
