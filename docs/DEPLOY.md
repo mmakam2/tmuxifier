@@ -881,7 +881,8 @@ What stays true:
   proves that you tapped, not what you approved. **Approve only a prompt you caused just now.**
   The approval log is the one record the server cannot write: it holds the command line as the
   root-run helper read it on this host, and a line there that differs from what the prompt
-  showed is a sign of exactly this substitution (see [What it installs](#what-it-installs)).
+  showed is a sign that the prompt's text was not the real request's: something stood in front of
+  the socket, or the server itself showed something else (see [What it installs](#what-it-installs)).
 - **One root session is permanent.** Whoever gets root once can keep it.
 - **A root pane, or a pane holding a `sudo` ticket, is still root for the server**, as it is
   without this. An approval leaves `sudo`'s usual ticket behind, as a typed password does: on
@@ -932,13 +933,15 @@ the code. When the service user runs `sudo`:
   code).
 - **Typing alone cannot approve.** An approval needs your passkey itself, with your PIN or
   biometric. The dialog can appear while you are still typing into the terminal, so it never puts
-  the focus on a button (the focus is on the dialog itself), and it ignores every click and key
-  for its first 0.7 s, and again for 0.7 s after a passkey attempt that was cancelled or failed.
-  After that, Tab reaches the buttons and an Enter or Space pressed on one counts, so keys typed
-  blind into the page can deny a request or open the passkey sheet: from the dialog, Tab moves
-  to the command box (a long command scrolls there), then **Deny**, then **Approve with
-  passkey**, and Shift+Tab goes the other way, straight to **Approve with passkey**. A key counts
-  only when its own press began on the button it activates: a key typed ahead into the terminal,
+  the focus on a button (the focus is on the dialog itself), and no click activates a button for
+  its first 0.7 s, whether from the pointer or from Enter or Space (again for 0.7 s after a
+  passkey attempt that was cancelled or failed). Tab still moves the focus from the start, and a
+  Space acts when it is released, so a Space pressed in that time and released after it counts.
+  After that, an Enter or Space pressed on a button counts, so keys typed blind into the page can
+  deny a request or open the passkey sheet: from the dialog, Tab moves to the command box (a
+  long command scrolls there), then **Deny**, then **Approve with passkey**, and Shift+Tab goes
+  the other way, straight to **Approve with passkey**. A key counts only when its own press began
+  on the button it activates: a key typed ahead into the terminal,
   an auto-repeat or a key pressed on the other button never does. Escape and a click outside the
   dialog do nothing. One consequence: assistive technology that activates a button without a key
   press or a pointer press on it cannot answer the prompt, **Deny** included. For such a user the
@@ -989,20 +992,26 @@ the code. When the service user runs `sudo`:
 Besides the helper's code and the configuration's names, they hold no credential (public keys,
 counters and a log); the log can hold what was typed on a `sudo` command line, readable by root
 only. The root-owned files live outside the repo folder because the service user owns that
-folder, and root must not run or trust a file that user can write. The helper refuses (and `sudo` asks for the password) when its own file, the
-configuration or the configuration's directory is not owned by root or is writable by group or
-others, and when group or others can write the state directory. It checks only those: the
-directories above them, and the `node` it runs under, are yours to check (steps 2 and 3).
+folder, and root must not run or trust a file that user can write. The helper refuses (and
+`sudo` asks for the password) when its own file, the configuration or the configuration's
+directory is not owned by root or is writable by group or others, and when group or others can
+write the state directory. It checks only those: the
+directories above them, and the `node` it runs under, are yours to check (steps 2 and 3). It
+cannot check that its own file is whole: an empty or cut-short copy is a script that ends without
+an error, which the PAM line takes as an approval, so the installed helper is only ever replaced
+by a rename (step 3), never edited or copied over in place while a PAM line names it.
 
 Each line of `approvals.log` reads
-`<time> approved label="<label>" tty="<terminal>" command="<command>"`, each value in JSON quotes:
-the time in UTC; the label of the enrolled passkey whose signature passed, as the configuration
-holds it (cut at 64 characters); the terminal as PAM named it (cut at 64 characters); and the
-command line of the `sudo` that asked, as the root-run helper read it from `/proc` on this host:
-its words joined by spaces, control and text-direction characters dropped, cut at 256 characters
-ending in `…`. None of it is text from the socket. The prompt shows the command as the request on the socket
-stated it. Normally the two read the same; a line whose command differs from what the prompt
-showed is a sign that something stood in front of the socket (under [What it does and does not
+`<time> approved label="<label>" tty="<terminal>" command="<command>"`. The time is bare, in UTC
+(`2026-12-14T09:30:00.000Z`); the three values after it are each in JSON quotes: the label of the
+enrolled passkey whose signature passed, as the configuration holds it (cut at 64 characters);
+the terminal as PAM named it (cut at 64 characters); and the command line of the `sudo` that
+asked, as the root-run helper read it from `/proc` on this host: its words joined by spaces,
+control and text-direction characters dropped, cut at 256 characters ending in `…`. None of it is
+text from the socket. The prompt shows the command as the request reached the browser. Normally
+the two read the same; a line whose command differs from what the prompt showed is a sign that
+the prompt's text was not the real request's: something stood in front of the socket, or the
+server itself showed something else (under [What it does and does not
 protect](#what-it-does-and-does-not-protect)). The log records approvals given, not commands
 that ran.
 
@@ -1080,13 +1089,16 @@ in the checkout on this host: the service user can rewrite both files in the che
 between two releases has no published value to compare with. **If the two differ, stop:** remove
 the staged copy (`rm /root/tmuxifier-sudo-stage/helper.new`); nothing has been installed.
 
-If they match, install the checked copy, remove the staged one, and check the result:
+If they match, install the checked copy under a temporary name in the helper's folder, rename it
+onto the helper's name (the `&&` makes the rename wait for a good copy), check it, and remove the
+staged one:
 
 ```bash
 install -d -o root -g root -m 0755 /usr/local/lib/tmuxifier-sudo
-install -o root -g root -m 0755 /root/tmuxifier-sudo-stage/helper.new /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs
-rm /root/tmuxifier-sudo-stage/helper.new
+install -o root -g root -m 0755 /root/tmuxifier-sudo-stage/helper.new /usr/local/lib/tmuxifier-sudo/.helper.new \
+  && mv -f /usr/local/lib/tmuxifier-sudo/.helper.new /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs
 sha256sum /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs     # the same hash
+rm /root/tmuxifier-sudo-stage/helper.new
 P=/usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs
 while :; do stat -c '%U:%G %A %n' "$P"; [ "$P" = / ] && break; P=$(dirname "$P"); done
 ```
@@ -1108,12 +1120,22 @@ runs.
 
 Why this order: the hash is taken of the staged copy, which only root can change, and that copy
 is what gets installed, so the bytes you compared are the bytes root runs, whatever the checkout
-does meanwhile. Nothing reaches `/usr/local/lib` before it is checked: once the PAM line is in
-place (step 6, and on every later upgrade), the installed file runs as root at the next `sudo` of
-any user, so an unchecked copy there would run before you could compare it. And because the
-stage is readable by root only, a link at `deploy/tmuxifier-sudo-helper.mjs` pointing at some
-other file (`install` copies what a link points at) puts that file's contents nowhere anyone
-else can read.
+does meanwhile. Nothing unchecked reaches `/usr/local/lib`: once the PAM line is in place (step
+6, and on every later upgrade), the helper runs as root at the next `sudo` of any user, so an
+unchecked copy there would run before you could compare it. The checked copy is written in full
+under the temporary name, which nothing runs, and then replaces the old helper in a single
+rename (`mv` within one folder), so a `sudo` finds either the old helper or the new one, never a
+missing or half-written file. A `.helper.new` left in that folder by an interrupted run is
+harmless: nothing runs it, and the next run replaces it. And because the stage is readable by
+root only, a link at `deploy/tmuxifier-sudo-helper.mjs` pointing at some other file (`install`
+copies what a link points at) puts that file's contents nowhere anyone else can read.
+
+**Never edit the installed helper, or copy over it in place, while a PAM line names it.** A
+missing helper falls back to the password prompt, but `install` or `cp` onto the helper's own
+name leaves it missing, empty or only part written for a moment before the copy is complete, and
+an empty or cut-short `.mjs` is a script that ends without an error: `node` exits 0, which the
+`sufficient` PAM line takes as an approval. A `sudo` that started the helper in that moment would
+get root with nothing asked. Replace it only as above, by a rename.
 
 **4. Enroll the passkeys that may approve.** This reads the passkeys the server stores and
 writes the ones you pick, with the relying party id and the socket path, into the configuration.
@@ -1269,10 +1291,12 @@ from the root shells), and run:
 sudo -k; sudo true; echo "exit $?"
 ```
 
-The password prompt comes with no waiting line and no dialog; type your own password: `exit 0`.
-That is your way to root, and only the service user's `sudo` may ask the browser (measured for
-another user on sudo-rs 0.2.13 only, so this check is the proof on your host). If your admin
-account is the service user itself, check *b* already covered it.
+What matters: no waiting line and no dialog, and `sudo` behaves for you as it did before. With a
+password rule that is the password prompt (type your own password: `exit 0`); with a
+`NOPASSWD` rule it is no prompt at all, and `exit 0`. That is your way to root, and only the
+service user's `sudo` may ask the browser (measured for another user on sudo-rs 0.2.13 only, so
+this check is the proof on your host). If your admin account is the service user itself, check
+*b* already covered it.
 
 When all four have passed, you can close both root shells.
 
@@ -1281,12 +1305,28 @@ When all four have passed, you can close both root shells.
 After about 3 s, it means no tab took the request: keep the Host Shell's tab visible and focused,
 and try again. **At once**, it is one of these, each with its check (as root):
 
-- **The server's side is off.** `ls -l "$REPO/data/host-sudo.sock"` shows no socket, and
-  `journalctl -u tmuxifier -b | grep 'host sudo approval is off'` says why (step 5).
+- **The server's side is off.** `ls -l "$REPO/data/host-sudo.sock"` shows no socket. Either the
+  setting is not on in the running server, and then the server logs nothing about it: check
+  `.env` and `config.json`, and restart after setting it (step 5):
+
+  ```bash
+  grep -n '^TMUXIFIER_HOST_SUDO_APPROVAL' "$REPO/.env"    # the last line counts: =on
+  grep -n 'hostSudoApproval' "$REPO/config.json"          # only if you use config.json
+  ```
+
+  Or the server could not turn it on, and says why in one line:
+  `journalctl -u tmuxifier -b | grep 'host sudo approval is off'`.
 - **No signed-in Tmuxifier tab is open,** on any device: the server asks only when at least one
   is. Open the app and try again.
+- **Another request is already waiting:** another `sudo` that is still waiting for an answer, in
+  any terminal, or its dialog still open in a tab. The server holds one request at a time. Answer
+  or deny that one, or let it end, then try again.
 - **A pause after a refusal is running** (30 s, or 5 minutes after three in a row): wait, then
   try again.
+- **The helper and the server do not speak the same version.** The server then logs
+  `host sudo: refused a request with an unsupported version`:
+  `journalctl -u tmuxifier -b | grep 'unsupported version'`. Install the helper of the release the
+  server runs (step 3).
 - **The helper refused its own files.** Every line must show `root:root` and no group or other
   write:
 
@@ -1320,9 +1360,9 @@ passkey you used is one you enrolled in step 4, and that the hostname has not ch
 Delete the two PAM lines **first**, then the helper. With a PAM line still in place and the
 helper file gone, `sudo` prints Node's error, about 20 lines, before the password prompt
 (measured for the service user's `sudo` on sudo-rs 0.2.13; classic `sudo` was not measured for
-this). Deleting the line, rather than copying the
-original back, keeps whatever a package upgrade has changed in the file since. From a root shell
-outside the Host Shell, with `SVC_USER` and `REPO` set as in step 1:
+this). Deleting the line, rather than copying the original back, keeps whatever a package upgrade
+has changed in the file since. From a root shell outside the Host Shell, with `SVC_USER` and
+`REPO` set as in step 1:
 
 ```bash
 install -d -o root -g root -m 0700 /root/tmuxifier-sudo-stage
@@ -1340,19 +1380,18 @@ grep -c tmuxifier-sudo-helper /etc/pam.d/sudo /etc/pam.d/sudo-i   # :0 for both
 ```
 
 In the Host Shell, `sudo -k; sudo true` now asks for the password, with no waiting line. Then
-remove the rest, and turn the server's side off:
+remove the rest, and turn the server's side off. The block removes the setting from `.env`; if
+you turned it on in `config.json` instead, with `"hostSudoApproval"`, remove that key there too
+(as the service user) before you run it, or the server's side stays on after the restart:
 
 ```bash
-rm -r /usr/local/lib/tmuxifier-sudo /etc/tmuxifier-sudo
+rm -r /usr/local/lib/tmuxifier-sudo /etc/tmuxifier-sudo   # the helper's folder, a leftover .helper.new included
 rm -r /var/lib/tmuxifier-sudo            # the approval log goes with it: copy it first to keep the record
 rm -f /etc/sudoers.d/tmuxifier-sudo      # only if you added the optional line below and want it gone
 rm -r /root/tmuxifier-sudo-stage         # the staged and original PAM files, once you no longer want them
 sudo -u "$SVC_USER" sed -i '/^TMUXIFIER_HOST_SUDO_APPROVAL=/d' "$REPO/.env"
 systemctl restart tmuxifier             # the socket is gone after the restart
 ```
-
-If you turned it on in `config.json` instead, with `"hostSudoApproval"`, remove that key there
-too (as the service user) before the restart; otherwise the server's side stays on.
 
 ### Keeping it working
 
@@ -1368,14 +1407,16 @@ too (as the service user) before the restart; otherwise the server's side stays 
   id](#passkeys-and-the-relying-party-id)).
 - **A release that changes the helper.** The installed helper is a copy and does not change with
   `git pull`. When a release's notes say under Upgrading that the helper changed, run step 3
-  again exactly as written, from a root shell outside the Host Shell (make the staging folder as
-  in step 1 if it is gone): stage the new file, compare its checksum with the release notes, and
-  only then install it. Never copy it straight into `/usr/local/lib/tmuxifier-sudo/`: the PAM
-  line is live, so an unchecked copy there would run as root at the next `sudo` of any user,
-  before you could compare it. Until you copy it, the old helper keeps working as long as the
-  server still speaks its protocol version; once the server does not, every request is refused,
-  `sudo` asks for the password, and the server logs
-  `host sudo: refused a request with an unsupported version`.
+  again exactly as written, from a root shell outside the Host Shell, with `REPO` set and the
+  staging folder made (`0700`) as in step 1: stage the new file, compare its checksum with the
+  release notes, and only then install it by the rename. Then check *a* of step 7 shows it works.
+  Never copy it straight into `/usr/local/lib/tmuxifier-sudo/`, and never edit it or copy over it
+  in place: the PAM line is live, so an unchecked copy would run as root at the next `sudo` of
+  any user before you could compare it, and a file caught empty or half-written by an in-place
+  copy runs as a script that ends without an error, which the PAM line takes as an approval.
+  Until you copy it, the old helper keeps working as long as the server still speaks its
+  protocol version; once the server does not, every request is refused, `sudo` asks for the
+  password, and the server logs `host sudo: refused a request with an unsupported version`.
 
 **Optional: no `sudo` tickets for the service user.** Recommended once approvals are cheap: with
 this line every `sudo` of the service user asks again, so no pane holds a ticket the server could
@@ -1587,11 +1628,15 @@ sudo rm "$NEW_UNIT" "$NEW_TMPF"
 **Passkey approval for `sudo`, if you installed it.** Its helper is a copy too, in
 `/usr/local/lib/tmuxifier-sudo/`, and `git pull` does not change it. When the release notes say
 under Upgrading that the helper changed, run step 3 of [Installing it](#installing-it) again as
-written: stage the new file in the root-only folder, compare its checksum with the release
-notes, and only then install it. Never copy it straight into place: the PAM line is live, so an
-unchecked copy would run as root at the next `sudo`, before you could compare it. Until you
-copy it, the old helper keeps working as long as the server still speaks its protocol version;
-once the server does not, `sudo` asks for the password and the server logs
+written, from a root shell outside the Host Shell, with `REPO` set and the staging folder made
+(`0700`) as in step 1: stage the new file, compare its checksum with the release notes, and only
+then install it, under a temporary name renamed onto the helper's. Then check *a* of step 7
+shows it works. Never copy it straight into place, and never copy over it or edit it in place:
+the PAM line is live, so an unchecked copy would run as root at the next `sudo` before you could
+compare it, and a file caught empty or half-written by an in-place copy runs as a script that
+ends without an error, which the PAM line takes as an approval. Until you copy it, the old helper
+keeps working as long as the server still speaks its protocol version; once the server does
+not, `sudo` asks for the password and the server logs
 `host sudo: refused a request with an unsupported version`.
 
 **The unit now binds `~/.ssh` read-only.** If your installed unit still has

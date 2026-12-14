@@ -242,9 +242,10 @@ of your passkeys may approve. That section is the full description; in short:
   host?** with the command and terminal as the request states them, **Deny** and **Approve with
   passkey**. A denial, no tab to ask, or no answer in 60 seconds leads to the password prompt.
 - **Typing alone cannot approve.** An approval needs your passkey itself, with your PIN or
-  biometric. The dialog never puts the focus on a button and ignores every click and key for its
-  first 0.7 s. After that, Tab reaches the buttons and an Enter or Space pressed on one counts,
-  so keys typed blind into the page can deny a request or open the passkey sheet.
+  biometric. The dialog never puts the focus on a button, and no click activates a button for
+  its first 0.7 s, whether from the pointer or from Enter or Space (Tab still moves the focus).
+  After that, an Enter or Space pressed on a button counts, so keys typed blind into the page can
+  deny a request or open the passkey sheet.
 - A root-owned helper on the host checks the passkey signature over its own nonce. The server
   only relays, and it refuses device tokens: the Android app and the MCP server can neither see
   nor answer a request.

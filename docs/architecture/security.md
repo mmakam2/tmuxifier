@@ -148,7 +148,12 @@ socket path, the relying party id, the state directory), they hold no credential
 counters and a log); the log can hold what was typed on a `sudo` command line, readable by root
 only. The log records approvals given, not commands that ran; its command is the `sudo` command line as the root-run
 helper read it on the host, never the socket's text, so one that differs from what the prompt
-showed is a sign that something stood in front of the socket. The claim is no worse than typing the password through the server, and better in that
+showed is a sign that the prompt's text was not the real request's: something stood in front of
+the socket, or the server itself showed something else. The installed helper is replaced only by
+a rename (the guide's step 3), never edited or copied over in place while a PAM line names it: a
+missing helper falls back to the password, but an empty or cut-short `.mjs` is a script that
+ends without an error, and `node`'s exit 0 is what the `sufficient` PAM line takes as an
+approval. The claim is no worse than typing the password through the server, and better in that
 nothing reusable crosses it; not that the host is safe from a compromised server.
 
 **Voice.** Off unless `data/voice.json` enables it and a whisper binary and model resolve (or the
