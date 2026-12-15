@@ -2,11 +2,11 @@
 // under the Template field, whether the VM form may save, the CT/VM tag on a
 // master-list row, the Template VM select's rows, which node's storages the form
 // offers, and the one body a VM preset form sends; plus the line a provision job that
-// found no address ends on. proxmoxPresets.ts and proxmoxUi.ts are the DOM halves and
+// found no address ends on, and the job's status line. proxmoxPresets.ts and proxmoxUi.ts are the DOM halves and
 // only paint what this returns (vitest has no DOM, so the logic that can be wrong
 // lives here where it is tested). The note table is the design spec's, "Migration
 // notes".
-import type { PvePresetNet, PvePreset, PveQemuPreset, PveVmTemplate, PveVmTemplateFacts, ProvisionSummary } from './proxmox';
+import type { PvePresetNet, PvePreset, PveQemuPreset, PveVmTemplate, PveVmTemplateFacts, ProvisionSummary, ProvisionJob } from './proxmox';
 
 // `blocks` is a note that refuses Save, not just one that informs.
 export type PresetNote = { text: string; blocks: boolean };
@@ -20,6 +20,8 @@ export interface VmNoteInput {
   storageShared: boolean | null;
   ipMode: string;
   diskGiB: number;
+  // Whether Add to HA is ticked.
+  ha: boolean;
 }
 
 // 3.5 → "3.5", 4 → "4", 3.004 → "3.01": a size from the server, rounded UP to two
@@ -41,6 +43,10 @@ export function vmPresetNotes(i: VmNoteInput): PresetNote[] {
   // A template with no boot disk has no storage to be local or shared: no disk notes.
   const shared = i.storageShared ?? disk?.shared ?? null;
   if (shared === false) inform('Disk on node-local storage: a live migration copies the disk.');
+  // HA restarts a VM on another node from its disk: one that only the failed node holds
+  // cannot be reached. A form check only (the server does not look storage up), and only
+  // for a disk known to be local: an unknown storage refuses nothing.
+  if (i.ha && shared === false) block('HA cannot recover a VM whose disk is on node-local storage. Choose shared storage or untick Add to HA.');
   if (disk && !disk.shared && i.targetNode && i.targetNode !== facts.node) inform(`This template can only be cloned onto ${facts.node}.`);
   // PVE refuses a clone onto another node into a node-local storage at once.
   if (i.targetNode && i.targetNode !== facts.node && i.storageShared === false) block('A clone onto another node needs shared storage; the chosen storage is local to one node.');
@@ -69,6 +75,16 @@ export const vmSaveBlocked = (i: VmSaveInput): boolean =>
 // before VM support has no kind: it was a container's.
 export const needsHostText = (job: Pick<ProvisionSummary, 'vmid'> & { kind?: ProvisionSummary['kind'] }): string =>
   `${job.kind === 'qemu' ? 'VM' : 'Container'} ${job.vmid} is up but no IP was discovered — add a box manually.`;
+
+// What a job that could not add its VM to HA says after its status. The job itself
+// finished: the VM is up and linked, only the HA registration is the operator's to do.
+// `haFailed` is absent on a job from a server older than the field.
+export const haFailedSuffix = (job: Pick<ProvisionSummary, 'haFailed'>): string =>
+  (job.haFailed === true ? ' · not added to HA: add it in Proxmox (Datacenter → HA)' : '');
+
+// The Provision tab's one status line for a job: STATUS · phase · vmid · error.
+export const provisionStatusLine = (job: Pick<ProvisionJob, 'status' | 'phase' | 'vmid' | 'error' | 'haFailed'>): string =>
+  `${job.status.toUpperCase()} · ${job.phase}${job.vmid ? ` · vmid ${job.vmid}` : ''}${job.error ? ` · ${job.error}` : ''}${haFailedSuffix(job)}`;
 
 export const presetKindTag = (p: Pick<PvePreset, 'kind'>): 'CT' | 'VM' => (p.kind === 'qemu' ? 'VM' : 'CT');
 
@@ -133,6 +149,8 @@ export interface VmPresetForm {
   // '' = "same as template" / "same storage as the template".
   node: string; templateVmid: number; templateName: string; storage: string;
   diskGiB: number; cores: number; memoryMiB: number; net: PvePresetNet;
+  // Add to HA, as the form's checkbox stands (never carried over from `editing`).
+  ha: boolean;
   // The preset being edited; its fields the form does not show are carried over.
   editing: Pick<PveQemuPreset, 'onboot' | 'startAfterCreate' | 'dns' | 'boxDefaults'> | null;
 }
@@ -141,7 +159,7 @@ export interface VmPresetSpec {
   kind: 'qemu'; name: string; hostId: string; node: string | null;
   templateVmid: number; templateName: string; storage: string | null;
   diskGiB: number; cores: number; memoryMiB: number; net: PvePresetNet;
-  dns: PveQemuPreset['dns']; onboot: boolean; startAfterCreate: boolean; boxDefaults: PveQemuPreset['boxDefaults'];
+  dns: PveQemuPreset['dns']; onboot: boolean; startAfterCreate: boolean; ha: boolean; boxDefaults: PveQemuPreset['boxDefaults'];
 }
 
 // The body a VM preset save sends: the VM fields only (a container preset's template,
@@ -166,6 +184,7 @@ export function buildVmPresetSpec(f: VmPresetForm): VmPresetSpec {
     dns: e ? { ...e.dns } : { nameserver: null, searchdomain: null },
     onboot: e ? e.onboot : false,
     startAfterCreate: e ? e.startAfterCreate : true,
+    ha: f.ha,
     boxDefaults: e ? { ...e.boxDefaults, tags: [...e.boxDefaults.tags] } : { user: 'root', sessionName: 'web', tags: [] },
   };
 }

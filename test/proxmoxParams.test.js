@@ -3,7 +3,7 @@ import {
   buildNet0, buildCreateParams, parseNet0, net0Field, describeNet0, buildNet0Readdress, normalizeMac, macOfNet0, cleanGuestName, fingerprintComplete,
   qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled, rewriteQemuNet0, buildIpconfig0, parseIpconfig0,
   rewriteIpconfig0, describeQemuNet,
-  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, agentIpv4sForMac,
+  buildQemuCloneParams, buildQemuConfigParams, agentIpv4ForMac, agentIpv4sForMac, tokenHasRootPrivilege,
 } from '../src/server/proxmoxParams.js';
 
 test('buildNet0 dhcp and static (with vlan + override)', () => {
@@ -439,4 +439,24 @@ test('describeQemuNet reads name, bridge, tag and the static IPv4 of ipconfig0; 
   expect(describeQemuNet({ net0: 'virtio=BC:24:11:AA:BB:CC,bridge=vmbr0' })).toEqual({ hostname: null, bridge: 'vmbr0', vlan: null, ip: null, gateway: null });
   expect(describeQemuNet({ name: 'x'.repeat(400), net0 }).hostname).toHaveLength(255);
   expect(() => describeQemuNet({ name: 'vm-01' })).toThrow('VM has no net0 interface');
+});
+
+// The answer of GET /access/permissions is cluster output: one privilege is read
+// by own key on the path "/", and any other shape is "absent".
+test('tokenHasRootPrivilege reads one privilege on "/" and nothing else', () => {
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 1 } }, 'Sys.Console')).toBe(true);
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': true } }, 'Sys.Console')).toBe(true);
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 1, 'VM.Audit': 1 }, '/vms': { 'VM.Audit': 1 } }, 'Sys.Console')).toBe(true);
+  // The value is PVE's propagate flag, not "has it": a privilege granted on "/" without
+  // Propagate is listed with 0, and PVE accepts a call that asks for it on "/".
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 0 } }, 'Sys.Console')).toBe(true);
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': false } }, 'Sys.Console')).toBe(true);
+  for (const answer of [null, undefined, 'x', 5, [], {}, { '/': null }, { '/': [] }, { '/': 'Sys.Console' },
+    { '/': { 'Sys.Console': '1' } }, { '/': { 'Sys.Console': '0' } }, { '/': { 'Sys.Console': null } },
+    { '/': { 'Sys.Console': 2 } }, { '/': { 'Sys.Console': {} } },
+    { '/': { 'VM.Audit': 1 } }, { '/vms': { 'Sys.Console': 1 } }, [{ '/': { 'Sys.Console': 1 } }],
+    Object.create({ '/': { 'Sys.Console': 1 } })]) expect(tokenHasRootPrivilege(answer, 'Sys.Console')).toBe(false);
+  expect(tokenHasRootPrivilege({ '/': Object.create({ 'Sys.Console': 1 }) }, 'Sys.Console')).toBe(false);
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 1 } }, 'toString')).toBe(false);
+  expect(tokenHasRootPrivilege({ '/': { 'Sys.Console': 1 } }, undefined)).toBe(false);
 });

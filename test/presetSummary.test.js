@@ -36,6 +36,15 @@ test('a VM preset with no vlan and dhcp drops the vlan part', () => {
     .toBe('VM · clone of ubuntu-2604-cloud · 4c / 1.5 GiB · disk 32 GiB · DHCP');
 });
 
+test('a VM preset that is added to HA says so last', () => {
+  const vm = { kind: 'qemu', templateName: 'ubuntu-2604-cloud', cores: 2, memoryMiB: 2048, diskGiB: 20, net: { vlan: 3, ipMode: 'static' } };
+  expect(presetSummary({ ...vm, ha: true })).toBe('VM · clone of ubuntu-2604-cloud · 2c / 2 GiB · disk 20 GiB · vlan 3 · static IP · HA');
+  expect(presetSummary({ ...vm, ha: false })).toBe('VM · clone of ubuntu-2604-cloud · 2c / 2 GiB · disk 20 GiB · vlan 3 · static IP');
+  expect(presetSummary(vm)).toBe('VM · clone of ubuntu-2604-cloud · 2c / 2 GiB · disk 20 GiB · vlan 3 · static IP');
+  // only a VM preset: a container record that carried the key says nothing
+  expect(presetSummary({ ...base, ha: true })).toBe('debian-12-standard_12.7-1_amd64 · 2c / 2 GiB · disk 8 GiB · vlan 3 · IP auto (NetBox)');
+});
+
 test('strips .tar.bz2 template extension', () => {
   const p = { ...base, template: 'local:vztmpl/alpine-3.20-default_20240606_amd64.tar.bz2' };
   expect(presetSummary(p)).toBe('alpine-3.20-default_20240606_amd64 · 2c / 2 GiB · disk 8 GiB · vlan 3 · IP auto (NetBox)');

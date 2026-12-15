@@ -677,7 +677,7 @@ function vmClient({ templateNode = 'pve-a', resources, templateConfig = TEMPLATE
   const calls = [];
   const reads = [];
   const polls = [];
-  const defaults = { cloneQemu: 'UPID:clone', setQemuConfig: null, resizeQemuDisk: 'UPID:resize', startGuest: 'UPID:start', qemuAgentInterfaces: null, destroyGuest: 'UPID:destroy' };
+  const defaults = { cloneQemu: 'UPID:clone', setQemuConfig: null, resizeQemuDisk: 'UPID:resize', startGuest: 'UPID:start', qemuAgentInterfaces: null, destroyGuest: 'UPID:destroy', addHaResource: null };
   const recorded = Object.fromEntries(Object.keys(defaults).map((name) => [name, async (...args) => {
     calls.push([name, ...args]);
     const answer = Object.hasOwn(answers, name) ? answers[name] : defaults[name];
@@ -688,6 +688,12 @@ function vmClient({ templateNode = 'pve-a', resources, templateConfig = TEMPLATE
     nextId: async () => '131',
     clusterResources: async () => { reads.push(['clusterResources']); return resources ?? [{ type: 'qemu', vmid: 9000, name: 'ubuntu-2604-cloud', node: templateNode, template: 1 }]; },
     guestConfig: async (kind, node, vmid) => { reads.push(['guestConfig', kind, node, vmid]); return vmid === 9000 ? templateConfig : cloneConfig; },
+    // The token's own privileges: Sys.Console on / unless a test answers otherwise.
+    tokenPermissions: async (path) => {
+      reads.push(['tokenPermissions', path]);
+      if (!Object.hasOwn(answers, 'tokenPermissions')) return { '/': { 'Sys.Console': 1 } };
+      return typeof answers.tokenPermissions === 'function' ? answers.tokenPermissions(path) : answers.tokenPermissions;
+    },
     taskStatus: async (node, upid) => { polls.push([node, upid]); return { status: 'stopped', exitstatus: 'OK' }; },
     taskLog: async () => [],
     createLxc: async () => { calls.push(['createLxc']); return 'UPID:create'; },
@@ -1097,4 +1103,179 @@ test('an agent that never answers: no warning, job done once agentCheckMs has pa
   } finally {
     vi.useRealTimers();
   }
+});
+
+// --- Add to HA: a VM preset's option. The VM is registered as a plain HA resource
+// once it is started and linked; a failed add never fails the job. ---
+
+const PRESET_VM_HA = { ...PRESET_VM, ha: true };
+const HA_INTERRUPTED = '# interrupted before the VM was confirmed in HA: check it in Proxmox (Datacenter → HA)\n';
+
+test('an HA preset: the VM is added to HA after the box is linked, before the address check', async () => {
+  let boxesAtAdd = null;
+  let setupsAtAdd = null;
+  const h = vmHarness({ preset: PRESET_VM_HA, agentCheckMs: 0, client: {
+    cloneConfig: AGENT_CLONE,
+    answers: { addHaResource: () => { boxesAtAdd = h.boxStore.added.length; setupsAtAdd = h.setups.length; return null; } } } });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01', setupOptions: SETUP });
+  await h.mgr._settled(job.id);
+  const names = h.calls.map((c) => c[0]);
+  expect(h.calls.filter((c) => c[0] === 'addHaResource')).toEqual([['addHaResource', { vmid: 131, state: 'started', comment: 'dev-01' }]]);
+  expect(names.indexOf('addHaResource')).toBeGreaterThan(names.indexOf('startGuest'));
+  expect(names).toContain('qemuAgentInterfaces');
+  expect(names.indexOf('addHaResource')).toBeLessThan(names.indexOf('qemuAgentInterfaces'));
+  expect(boxesAtAdd).toBe(1);
+  expect(setupsAtAdd).toBe(1);
+  expect(h.reads).toContainEqual(['tokenPermissions', '/']);
+  expect(h.mgr.getProvision(job.id)).toMatchObject({ status: 'done', phase: 'done', boxId: 'box-1', ha: true, haAdded: true, haFailed: false });
+  expect(h.mgr.getProvision(job.id).log).toContain('# added to HA as vm:131 (started)\n');
+  expect(h.mgr.listProvisions()[0].haFailed).toBe(false);
+});
+
+test('the job is in phase ha while the HA call is out', async () => {
+  let phaseAtAdd = null;
+  const h = vmHarness({ preset: PRESET_VM_HA, client: { answers: {
+    addHaResource: () => { phaseAtAdd = h.mgr.listProvisions()[0].phase; return null; } } } });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await h.mgr._settled(job.id);
+  expect(phaseAtAdd).toBe('ha');
+});
+
+test('an HA preset that does not start its VM adds it as stopped', async () => {
+  const h = vmHarness({ preset: { ...PRESET_VM_HA, startAfterCreate: false, diskGiB: 4 } });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await h.mgr._settled(job.id);
+  expect(h.calls.map((c) => c[0])).toEqual(['cloneQemu', 'setQemuConfig', 'addHaResource']);
+  expect(h.calls.at(-1)).toEqual(['addHaResource', { vmid: 131, state: 'stopped', comment: 'dev-01' }]);
+  expect(h.mgr.getProvision(job.id)).toMatchObject({ status: 'done', haAdded: true });
+  expect(h.mgr.getProvision(job.id).log).toContain('# added to HA as vm:131 (stopped)\n');
+});
+
+test('a preset without ha never asks about HA', async () => {
+  const h = vmHarness({ preset: { ...PRESET_VM, diskGiB: 4 } });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await h.mgr._settled(job.id);
+  expect(h.calls.map((c) => c[0])).not.toContain('addHaResource');
+  expect(h.reads).not.toContainEqual(['tokenPermissions', '/']);
+  const done = h.mgr.getProvision(job.id);
+  expect(done.status).toBe('done');
+  for (const key of ['ha', 'haAdded', 'haFailed']) expect(Object.hasOwn(done, key)).toBe(false);
+  expect(done.log).not.toContain('HA');
+  expect(h.mgr.listProvisions()[0].haFailed).toBe(false);
+});
+
+// A record the validator never saw (a hand-edited data file): only a VM preset whose
+// ha is exactly true is acted on.
+test('only a VM preset whose ha is exactly true is added to HA', async () => {
+  const vm = vmHarness({ preset: { ...PRESET_VM, ha: 'yes', diskGiB: 4 } });
+  const j1 = await vm.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await vm.mgr._settled(j1.id);
+  expect(vm.mgr.getProvision(j1.id).status).toBe('done');
+  expect(vm.calls.map((c) => c[0])).not.toContain('addHaResource');
+  expect(vm.reads).not.toContainEqual(['tokenPermissions', '/']);
+  expect(Object.hasOwn(vm.mgr.getProvision(j1.id), 'ha')).toBe(false);
+
+  const asked = [];
+  const client = { ...okClient(), tokenPermissions: async () => { asked.push('tokenPermissions'); return {}; }, addHaResource: async () => { asked.push('addHaResource'); return null; } };
+  const ct = createProvisionManager(base({ proxmoxStore: makeStore({ ...PRESET_STATIC, ha: true }), makeClient: () => client }));
+  const j2 = await ct.createProvision({ presetId: 'p2', hostname: 'dev-02' });
+  await ct._settled(j2.id);
+  expect(ct.getProvision(j2.id).status).toBe('done');
+  expect(asked).toEqual([]);
+  expect(Object.hasOwn(ct.getProvision(j2.id), 'ha')).toBe(false);
+});
+
+test('a failed HA add warns, sets haFailed and leaves a finished job and a linked box', async () => {
+  const h = vmHarness({ preset: PRESET_VM_HA, client: { answers: {
+    addHaResource: () => { throw new Error("Proxmox API error 500: resource ID 'vm:131'\nalready defined"); } } } });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01', setupOptions: SETUP });
+  await h.mgr._settled(job.id);
+  const done = h.mgr.getProvision(job.id);
+  expect(done).toMatchObject({ status: 'done', phase: 'done', error: null, haAdded: false, haFailed: true, boxId: 'box-1' });
+  expect(done.log).toContain("# WARNING: the VM was not added to HA: Proxmox API error 500: resource ID 'vm:131' already defined. Add it in Proxmox (Datacenter → HA).\n");
+  expect(done.log).not.toContain('may exist');
+  expect(h.boxStore.added).toHaveLength(1);
+  expect(h.setups).toHaveLength(1);
+  expect(h.mgr.listProvisions()[0].haFailed).toBe(true);
+});
+
+test('the HA warning bounds a long cause to 300 characters, and names a cause that is no Error', async () => {
+  const long = vmHarness({ preset: PRESET_VM_HA, client: { answers: { addHaResource: () => { throw new Error('x'.repeat(1000)); } } } });
+  const j1 = await long.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await long.mgr._settled(j1.id);
+  expect(long.mgr.getProvision(j1.id).log).toContain(`# WARNING: the VM was not added to HA: ${'x'.repeat(300)}. Add it in Proxmox (Datacenter → HA).\n`);
+
+  const odd = vmHarness({ preset: PRESET_VM_HA, client: { answers: { addHaResource: () => { throw undefined; } } } }); // eslint-disable-line no-throw-literal
+  const j2 = await odd.mgr.createProvision({ presetId: 'v1', hostname: 'dev-02' });
+  await odd.mgr._settled(j2.id);
+  expect(odd.mgr.getProvision(j2.id)).toMatchObject({ status: 'done', haFailed: true });
+  expect(odd.mgr.getProvision(j2.id).log).toContain('# WARNING: the VM was not added to HA: undefined. Add it in Proxmox (Datacenter → HA).\n');
+});
+
+test('a VM that linked no box is still added to HA', async () => {
+  const h = vmHarness({ preset: { ...PRESET_VM_DHCP, ha: true }, leaseTimeoutMs: 0 });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await h.mgr._settled(job.id);
+  expect(h.mgr.getProvision(job.id)).toMatchObject({ status: 'done', needsHost: true, boxId: null, haAdded: true, haFailed: false });
+  expect(h.calls.filter((c) => c[0] === 'addHaResource')).toEqual([['addHaResource', { vmid: 131, state: 'started', comment: 'dev-01' }]]);
+  expect(h.boxStore.added).toHaveLength(0);
+});
+
+test.each([
+  ['lacks Sys.Console', () => ({ '/': { 'VM.Audit': 1 } }),
+    /^this preset adds the VM to HA, which needs Sys\.Console on \/ for the API token — nothing was provisioned$/],
+  ['answers nothing usable', () => null,
+    /^this preset adds the VM to HA, which needs Sys\.Console on \/ for the API token — nothing was provisioned$/],
+  ['cannot be read', () => { throw new Error('Proxmox token lacks permission (403)'); },
+    /^could not read the API token's permissions: Proxmox token lacks permission \(403\) — nothing was provisioned$/],
+])('an HA preset is refused before anything is built when the token %s', async (_name, tokenPermissions, message) => {
+  const saves = [];
+  const h = vmHarness({ preset: PRESET_VM_HA, save: (list) => saves.push(list), client: { answers: { tokenPermissions } } });
+  await expect(h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' })).rejects.toThrow(message);
+  expect(h.reads).toContainEqual(['tokenPermissions', '/']);
+  expect(h.calls).toEqual([]);
+  expect(h.mgr.listProvisions()).toEqual([]);
+  expect(saves.flat()).toEqual([]);
+});
+
+// PVE lists a privilege granted without Propagate with the value 0: it is held on "/",
+// which is all the HA call asks for.
+test('an HA preset is accepted with Sys.Console granted on / without Propagate', async () => {
+  const h = vmHarness({ preset: PRESET_VM_HA, client: { answers: { tokenPermissions: () => ({ '/': { 'Sys.Console': 0 } }) } } });
+  const job = await h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' });
+  await h.mgr._settled(job.id);
+  expect(h.mgr.getProvision(job.id)).toMatchObject({ status: 'done', haAdded: true });
+});
+
+test('the template is checked before the token: a renamed template is what the refusal names', async () => {
+  const h = vmHarness({ preset: PRESET_VM_HA, resources: [{ type: 'qemu', vmid: 9000, name: 'other', node: 'pve-a', template: 1 }],
+    client: { answers: { tokenPermissions: () => ({}) } } });
+  await expect(h.mgr.createProvision({ presetId: 'v1', hostname: 'dev-01' }))
+    .rejects.toThrow(/^template VM 9000 is no longer named "ubuntu-2604-cloud" — nothing was provisioned$/);
+  expect(h.reads).not.toContainEqual(['tokenPermissions', '/']);
+});
+
+test.each([
+  ['in ha with no box', { phase: 'ha', boxId: null, ha: true }, `# VM vmid 131 may exist on node pve-b\n${HA_INTERRUPTED}`],
+  ['in ha with a box', { phase: 'ha', boxId: 'B1', ha: true }, HA_INTERRUPTED],
+  ['in link with a box', { phase: 'link', boxId: 'B1', ha: true }, HA_INTERRUPTED],
+  ['in link with no box', { phase: 'link', boxId: null, ha: true }, '# VM vmid 131 may exist on node pve-b\n'],
+  ['after the add was recorded', { phase: 'ha', boxId: 'B1', ha: true, haAdded: true }, ''],
+  ['after the add failed', { phase: 'ha', boxId: 'B1', ha: true, haFailed: true }, ''],
+  ['with no ha asked', { phase: 'link', boxId: 'B1' }, ''],
+  ['with an ha that is not true', { phase: 'ha', boxId: 'B1', ha: 'yes' }, ''],
+])('an HA job interrupted %s', (_name, fields, log) => {
+  const rows = [{ id: 'j1', kind: 'qemu', status: 'running', vmid: 131, node: 'pve-b', templateNode: 'pve-a', log: '', createdAt: 'now', ...fields }];
+  const { mgr } = vmHarness({ load: () => rows });
+  expect(mgr.getProvision('j1').status).toBe('interrupted');
+  expect(mgr.getProvision('j1').log).toBe(log);
+});
+
+test('a finished HA job and a container job are never called interrupted before HA', () => {
+  const rows = [
+    { id: 'a', kind: 'qemu', status: 'done', phase: 'done', boxId: 'B1', ha: true, haAdded: false, vmid: 131, node: 'pve-a', log: '', createdAt: 'now' },
+    { id: 'b', kind: 'lxc', status: 'running', phase: 'link', boxId: 'B2', ha: true, vmid: 132, node: 'pve-a', log: '', createdAt: 'now' },
+  ];
+  const { mgr } = vmHarness({ load: () => rows });
+  for (const id of ['a', 'b']) expect(mgr.getProvision(id).log).toBe('');
 });

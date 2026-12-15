@@ -5,7 +5,9 @@ import { startFakePve } from '../helpers/fakePve.js';
 // and the provision job in proxmoxProvision.js). The pure halves are unit-tested; what
 // only a browser can show lives here: the Type radios swap in the VM form, a template's
 // facts turn into notes under it and a blocking one disables Create, the saved preset is
-// tagged VM, and provisioning it clones the template through the real job.
+// tagged VM, and provisioning it clones the template through the real job. Add to HA: the
+// checkbox, its blocking note, the refusal of a token that may not add an HA resource,
+// the HA call once the box is linked, and what a failed add leaves on the status line.
 //
 // Everything is the real server and the real store; the only stand-in is the Proxmox
 // API itself (helpers/fakePve.js), whose request log is what the clone test reads.
@@ -167,4 +169,102 @@ test('a VM preset saves, is tagged VM, and provisions by cloning', async ({ page
   expect(configBody.get('ipconfig0')).toBe('ip=192.0.2.50/24,gw=192.0.2.1');
   const resizeBody = new URLSearchParams(pve.requests.find((r) => r.path.endsWith('/131/resize'))!.body);
   expect(Object.fromEntries(resizeBody)).toEqual({ disk: 'scsi0', size: '20G' });
+});
+
+const HA_LOCAL = 'HA cannot recover a VM whose disk is on node-local storage. Choose shared storage or untick Add to HA.';
+const NOT_IN_HA = 'not added to HA: add it in Proxmox (Datacenter → HA)';
+
+// Fills the VM form for an HA preset on the 9000 template and saves it.
+async function createHaPreset(page: Page, name: string, cidr: string) {
+  await page.getByLabel('Preset Name').fill(name);
+  await page.getByLabel('Template VM').selectOption({ label: '9000 ubuntu-2604-cloud (pve-a)' });
+  await expect(control(page, 'Storage').locator('option')).toHaveText(['same as template', 'ceph', 'local-lvm']);
+  await page.getByLabel('Add to HA').check();
+  await page.getByLabel('IP mode').selectOption('static');
+  await page.getByLabel('CIDR').fill(cidr);
+  await page.getByLabel('Gateway').fill('192.0.2.1');
+}
+
+async function provision(page: Page, preset: string, hostname: string) {
+  await page.click('.pve-tab[data-tab="Provision"]');
+  const content = page.locator('.pve-hub .pve-content');
+  await control(content, 'Preset').selectOption({ label: `VM · ${preset}` });
+  await content.getByLabel('Hostname', { exact: true }).fill(hostname);
+  return content;
+}
+
+const boxHost = async (page: Page, label: string) => {
+  const boxes: { label: string; host: string }[] = await (await page.request.get('/api/boxes')).json();
+  return boxes.find((b) => b.label === label)?.host ?? null;
+};
+const writes = () => pve.requests.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.path}`);
+
+test('a VM preset with Add to HA refuses node-local storage, and its VM is added to HA once linked', async ({ page }) => {
+  await openHub(page, 'Presets');
+  await newVmPreset(page);
+  // Off for a new preset.
+  await expect(page.getByLabel('Add to HA')).not.toBeChecked();
+  await createHaPreset(page, 'e2e-vm-ha', '192.0.2.51/24');
+
+  const storage = control(page, 'Storage');
+  await storage.selectOption('local-lvm');
+  await expect(page.locator('.pve-notes li.blocks')).toHaveText(HA_LOCAL);
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled();
+  // Unticking lifts the refusal; so does shared storage.
+  await page.getByLabel('Add to HA').uncheck();
+  await expect(page.locator('.pve-notes li.blocks')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeEnabled();
+  await page.getByLabel('Add to HA').check();
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled();
+  await storage.selectOption('');
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+
+  // Saved, the edit form of that preset opens with the box still ticked.
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Add to HA')).toBeChecked();
+  const saved: { name: string; ha?: boolean }[] = await (await page.request.get('/api/proxmox/presets')).json();
+  expect(saved.find((p) => p.name === 'e2e-vm-ha')?.ha).toBe(true);
+
+  const content = await provision(page, 'e2e-vm-ha', 'e2e-vm-02');
+  await expect(content.locator('.pve-sub').first()).toHaveText('VM · clone of ubuntu-2604-cloud · 2c / 2 GiB · disk 20 GiB · static IP · HA');
+
+  // A token that may not add an HA resource is refused before anything is built.
+  pve.setTokenPrivileges({ 'VM.Audit': 1 });
+  await content.getByRole('button', { name: 'Provision', exact: true }).click();
+  await expect(content.locator('.pve-err')).toHaveText('this preset adds the VM to HA, which needs Sys.Console on / for the API token — nothing was provisioned');
+  expect(writes()).toEqual([]);
+
+  pve.setTokenPrivileges({ 'Sys.Console': 1 });
+  await content.getByRole('button', { name: 'Provision', exact: true }).click();
+  await expect.poll(() => boxHost(page, 'e2e-vm-02'), { timeout: 30_000 }).toBe('192.0.2.51');
+  // The HA call is the job's last write, after the start and the link.
+  await expect.poll(() => writes().at(-1), { timeout: 30_000 }).toBe('POST /api2/json/cluster/ha/resources');
+  expect(writes()).toEqual(['POST /api2/json/nodes/pve-a/qemu/9000/clone', 'PUT /api2/json/nodes/pve-a/qemu/131/config',
+    'PUT /api2/json/nodes/pve-a/qemu/131/resize', 'POST /api2/json/nodes/pve-a/qemu/131/status/start',
+    'POST /api2/json/cluster/ha/resources']);
+  const haBody = new URLSearchParams(pve.requests.find((r) => r.path.endsWith('/cluster/ha/resources'))!.body);
+  expect(Object.fromEntries(haBody)).toEqual({ sid: 'vm:131', state: 'started', comment: 'e2e-vm-02' });
+  expect(pve.haResources()).toEqual([{ sid: 'vm:131', state: 'started', comment: 'e2e-vm-02' }]);
+  await expect(page.locator('.pve-log').first()).toContainText('# added to HA as vm:131 (started)');
+  await expect(page.locator('.pve-phase')).not.toContainText(NOT_IN_HA);
+});
+
+test('a VM that could not be added to HA is still linked, and its status line says so through setup', async ({ page }) => {
+  // The vmid the next clone gets already has an HA resource: PVE refuses a second one.
+  pve.seedHaResource('vm:131');
+  await openHub(page, 'Presets');
+  await newVmPreset(page);
+  await createHaPreset(page, 'e2e-vm-ha', '192.0.2.52/24');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+
+  const content = await provision(page, 'e2e-vm-ha', 'e2e-vm-03');
+  await content.getByRole('button', { name: 'Provision', exact: true }).click();
+  await expect.poll(() => boxHost(page, 'e2e-vm-03'), { timeout: 30_000 }).toBe('192.0.2.52');
+  await expect(page.locator('.pve-log').first()).toContainText("# WARNING: the VM was not added to HA: Proxmox API error 500: resource ID 'vm:131' already defined. Add it in Proxmox (Datacenter → HA).", { timeout: 30_000 });
+  // The setup job's line replaces the job's own: the note stays on it.
+  await expect(page.locator('.pve-phase')).toHaveText(new RegExp(`^vmid 131 · .* · ${NOT_IN_HA.replace(/[()]/g, '\\$&')}`), { timeout: 30_000 });
+  const jobs: { hostname: string; status: string; haFailed: boolean }[] = await (await page.request.get('/api/proxmox/provisions')).json();
+  expect(jobs.find((j) => j.hostname === 'e2e-vm-03')).toMatchObject({ status: 'done', haFailed: true });
 });

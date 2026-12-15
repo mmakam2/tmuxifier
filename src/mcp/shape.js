@@ -200,7 +200,8 @@ export function jobLine(kind, job) {
     ctx = `${c.ok}/${c.total} ok, ${c.failed} failed — ${String(job.scriptName || job.command || '').slice(0, 60)}`;
   }
   else if (kind === 'setup') ctx = `${job.boxLabel} phase ${job.phase}`;
-  else if (kind === 'provision') ctx = `${job.hostname} phase ${job.phase}`;
+  // haFailed: the job finished, but its VM is not in Proxmox HA as its preset asked.
+  else if (kind === 'provision') ctx = `${job.hostname} phase ${job.phase}${job.haFailed === true ? ', not added to HA' : ''}`;
   else ctx = `${job.action} ${job.boxLabel} phase ${job.phase}`;
   return `${kind} ${job.id} ${job.status} ${ctx} · ${job.createdAt}`;
 }
@@ -248,7 +249,8 @@ export function presetsText(presets, hosts) {
     const netSeg = `net ${net.bridge}${net.vlan != null ? ` vlan ${net.vlan}` : ''} ${net.ipMode}${net.cidr ? ` ${net.cidr}` : ''}`;
     const sizeSeg = `${p.cores}c ${p.memoryMiB}MiB disk ${p.diskGiB}GiB ${netSeg}`;
     const hostSeg = `host=${host?.name || p.hostId}`;
-    if (p.kind === 'qemu') return `${p.id} ${p.name} VM ${hostSeg} node=${p.node || 'template node'} clone-of=${p.templateVmid} ${p.templateName} ${sizeSeg}`;
+    // ` ha`: the preset registers its VMs with Proxmox HA (a VM preset's option only).
+    if (p.kind === 'qemu') return `${p.id} ${p.name} VM ${hostSeg} node=${p.node || 'template node'} clone-of=${p.templateVmid} ${p.templateName} ${sizeSeg}${p.ha === true ? ' ha' : ''}`;
     return `${p.id} ${p.name} CT ${hostSeg} node=${p.node || host?.defaultNode || 'host default'} template=${p.template} ${sizeSeg}`;
   }).join('\n');
 }

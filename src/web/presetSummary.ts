@@ -13,5 +13,7 @@ export function presetSummary(p: PvePreset): string {
   const parts = [...what, `${p.cores}c / ${mem} GiB`, `disk ${p.diskGiB} GiB`];
   if (p.net.vlan != null) parts.push(`vlan ${p.net.vlan}`);
   parts.push(p.net.ipMode === 'auto-static' ? 'IP auto (NetBox)' : p.net.ipMode === 'static' ? 'static IP' : 'DHCP');
+  // A VM preset that registers its VMs with Proxmox HA says so last.
+  if (p.kind === 'qemu' && p.ha === true) parts.push('HA');
   return parts.join(' · ');
 }

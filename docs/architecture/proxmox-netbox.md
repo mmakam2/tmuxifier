@@ -9,16 +9,23 @@ a change to a module updates its entry here in the same commit.
 - `proxmoxValidate.js` — pure validators (incl. link `kind`: absent, `'lxc'`, or `'qemu'`).
   `assertPresetInput` validates per preset kind (absent = `'lxc'`, any other refused): a VM preset
   names `templateVmid` + `templateName` (`isGuestName`), `storage` null = the template's, and a
-  non-empty `mounts`/`features` is refused, never dropped.
+  non-empty `mounts`/`features` is refused, never dropped. A VM preset's `ha` (Add to HA) is
+  absent or a boolean; on a container preset `ha: true` is refused
+  (`a container preset cannot be added to HA`), never dropped.
 - `proxmoxStore.js` — `data/proxmox.json`; seals on write, redacts on read
   (`getHost(id, { withSecret })` is the only decrypting path). A preset record holds only its
   kind's fields; a container record has no `kind` key (read as `'lxc'`), and an update that
-  changes the kind is refused.
+  changes the kind is refused. A VM record always carries `ha` (`false` when not sent; a record
+  written before the field has none and reads as off); a container record never does.
 - `proxmoxApi.js` — PVE client with TLS pinning. Guest power/destroy/list/`guestConfig` take
   `kind` and re-validate it before it becomes a path segment. `createLxc`, `lxcInterfaces`,
   `setLxcConfig` are LXC-only. The four qemu methods, `cloneQemu` (on the template's node),
   `setQemuConfig`, `resizeQemuDisk` (absolute `<n>G` only) and `qemuAgentInterfaces`, re-check the
-  vmid (and disk key and size) right before interpolation. An answer with an HTTP status ≥ 400
+  vmid (and disk key and size) right before interpolation. `tokenPermissions(path)` reads the
+  calling token's own privileges (`GET /access/permissions`). `addHaResource({ vmid, state,
+  comment })` posts a plain HA resource to `/cluster/ha/resources`: the `sid` is `vm:` plus a
+  re-checked vmid, `state` is `started` or `stopped` and nothing else, `comment` is absent or an
+  `isGuestName`, and nothing else is sent. An answer with an HTTP status ≥ 400
   rejects with that status as `pveStatus` (a number; the message is unchanged); a throw from the
   request itself (a timeout, a socket error: no answer) carries none.
 - `proxmoxParams.js` — preset → LXC create params; `parseNet0`/`describeNet0`/
@@ -34,6 +41,9 @@ a change to a module updates its entry here in the same commit.
   no key doubles; the gateway is required). `describeQemuNet` reads a VM's hostname, bridge,
   tag and static IPv4 from `net0` and `ipconfig0` (dhcp reads as null; no `net0` throws).
   `QEMU_NO_CLOUDINIT` is the one refusal line for a VM with no cloud-init drive.
+  `tokenHasRootPrivilege(permissions, privilege)` reads one privilege on `/` out of a
+  permissions answer by own key. The value is PVE's propagate flag, so `0` (granted without
+  Propagate) counts as held like `1`; any other shape is `false`, never a throw.
 - `defaultKey.js` — the host's SSH public key as the default management key
   (`TMUXIFIER_PVE_DEFAULT_PUBKEY` overrides).
 - `proxmoxProvision.js` / `provisionStore.js` — create → poll → start → discover → link → auto
@@ -51,6 +61,17 @@ a change to a module updates its entry here in the same commit.
   host key is forgotten only when `uniquenessConflict` says no box has it (`addBox` still refuses
   the link). A failed VM job, or one a restart interrupted in `create`…`link` before a box was
   linked, logs the vmid and node that may exist (`noteVmMayExist`) and destroys nothing.
+  **Add to HA** (a VM preset whose `ha` is exactly `true`; a stored record is not trusted beyond
+  that): at request time, after the template checks, `createProvision` reads the token's
+  privileges and refuses (a 400 ending "— nothing was provisioned") a token without `Sys.Console`
+  on `/`, or a read that fails. The job carries `ha`, `haAdded`, `haFailed` and gets one more
+  phase, `ha`, after the link and the setup start and before the address check; it also runs for
+  a VM that linked no box. `addToHa` sends `vm:<vmid>`, `started` (`stopped` for a preset that
+  does not start its VM) and the hostname as comment, and never throws: a failed add sets
+  `haFailed`, logs one bounded `WARNING` line with PVE's cause and the job still ends `done`
+  (`summary().haFailed`). A job a restart interrupted before the add was recorded, in `ha` or
+  earlier with a box linked, logs `# interrupted before the VM was confirmed in HA`; one
+  interrupted in `ha` with no box is also named as a VM that may exist.
 - `proxmoxInventory.js` — linked-guest (LXC + QEMU) status authority, one
   `/cluster/resources?type=vm` per host; rows carry `template`. Follows in-cluster node migrations
   (CAS + active-job guards) and re-homes orphaned links on a re-added profile. A kind mismatch

@@ -37,7 +37,8 @@ device (design: `docs/superpowers/specs/2026-08-19-mcp-server-design.md`). `json
 `ROUTES` table **is** the blast-radius boundary — no deprovision, deletes, forget-hostkey, or
 settings/credential CRUD; pinned by `test/mcpApiClient.test.js`), `tools.js` (19 tools;
 `guest_power` excludes `deprovision`; `provision_guest` builds whichever kind the preset
-describes, and `list_presets` lines name `CT`/`VM` and a VM's `clone-of=<vmid> <name>`;
+describes, and `list_presets` lines name `CT`/`VM`, a VM's `clone-of=<vmid> <name>` and a trailing
+` ha` for a VM preset that adds its VMs to Proxmox HA;
 `read_pane` never sends `cols`/`rows` and reports the state of the pane it captured; `list_boxes`/`box_health` list each agent pane as `name[%N]=state`;
 `wait_for_agent` waits on the focused agent pane of `session` (default the configured one), or
 with `pane` on that pane in whatever session it is, a `session` also given having to be that

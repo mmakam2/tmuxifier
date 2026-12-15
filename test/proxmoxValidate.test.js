@@ -241,6 +241,17 @@ test('a VM preset validates its own fields', () => {
   expect(okVm({ net: { bridge: 'vmbr0', ipMode: 'auto-static' } })).toThrow(/auto-static requires a vlan/);
 });
 
+test('a VM preset takes ha as a boolean or not at all', () => {
+  for (const ha of [true, false, undefined, null]) expect(okVm({ ha })).not.toThrow();
+  for (const ha of ['yes', 1, 0, {}]) expect(okVm({ ha })).toThrow('ha must be true or false');
+});
+
+test('a container preset cannot be added to HA', () => {
+  const okCt = (ha) => () => assertPresetInput({ ...PRESET, ha }, { hostIds: ['h1'] });
+  for (const ha of [false, undefined, null]) expect(okCt(ha)).not.toThrow();
+  for (const ha of [true, 'yes', 1]) expect(okCt(ha)).toThrow('a container preset cannot be added to HA');
+});
+
 test('a VM preset ignores the container settings that are not its own', () => {
   expect(okVm({ swapMiB: 512, unprivileged: true, template: 'local:vztmpl/x.tar.zst' })).not.toThrow();
   expect(okVm({ swapMiB: -1 })).not.toThrow(); // not a VM setting, never read

@@ -17,7 +17,12 @@ import { execFileSync } from 'node:child_process';
 // resize, start, the guest agent's interfaces, and a task's status (always finished OK)
 // and log, and a node's guest lists (its VMs; it has no containers). A template is
 // `{ vmid, name, node, config }`, and `guests` takes plain VMs of the same shape plus a
-// `status`; moveGuest() puts one on another node, as a migration leaves it. A clone copies its config with
+// `status`; moveGuest() puts one on another node, as a migration leaves it. It also answers
+// the token's own privileges on a path (`tokenPrivileges`, Sys.Console by default;
+// setTokenPrivileges() changes them) and keeps the HA resources added through
+// POST /cluster/ha/resources (haResources() lists them, seedHaResource() defines one
+// beforehand): a sid that is not `vm:<vmid>` of a VM it has, or one already defined, is
+// refused as PVE refuses it. A clone copies its config with
 // a fresh MAC, the cloud-init and disk volumes renamed to the new vmid and no `template`
 // line, and its agent reports the address its ipconfig0 was given. Anything else is a
 // 501 naming the path, so a route the product starts calling fails loudly instead of
@@ -33,9 +38,10 @@ import { execFileSync } from 'node:child_process';
  *   nodes?: string[],
  *   templates?: Array<{ vmid: number, name: string, node: string, config: Record<string, string | number | undefined> }>,
  *   guests?: Array<{ vmid: number, name: string, node: string, status?: string, config: Record<string, string | number | undefined> }>,
+ *   tokenPrivileges?: Record<string, number>,
  * }} [options]
  */
-export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templates = [], guests: plain = [] } = {}) {
+export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templates = [], guests: plain = [], tokenPrivileges = { 'Sys.Console': 1 } } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-pve-'));
   const cert = path.join(dir, 'cert.pem');
   const key = path.join(dir, 'key.pem');
@@ -50,6 +56,9 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
     guests.set(g.vmid, { vmid: g.vmid, name: g.name, node: g.node, template: 0, status: g.status || 'stopped', config: { ...g.config } });
   }
   const requests = [];
+  let privileges = { ...tokenPrivileges };
+  // sid -> { sid, state, comment }
+  const haResources = new Map();
   let taskSeq = 0;
   let macSeq = 0;
 
@@ -102,6 +111,18 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
     if (method === 'GET' && n === 1 && at(0) === 'nodes') return { data: nodes.map((node) => ({ node, status: 'online' })) };
     if (method === 'GET' && n === 2 && at(0) === 'cluster' && at(1) === 'resources') return { data: resourceRows(query.get('type')) };
     if (method === 'GET' && n === 2 && at(0) === 'cluster' && at(1) === 'nextid') return { data: String(nextFreeId()) };
+    // The calling token's own privileges, keyed by the path asked for.
+    if (method === 'GET' && n === 2 && at(0) === 'access' && at(1) === 'permissions') {
+      return { data: { [query.get('path') || '/']: { ...privileges } } };
+    }
+    if (method === 'POST' && n === 3 && at(0) === 'cluster' && at(1) === 'ha' && at(2) === 'resources') {
+      const sid = form.get('sid') || '';
+      const guest = /^vm:\d+$/.test(sid) ? guests.get(Number(sid.slice(3))) : null;
+      if (!guest || guest.template) return { status: 500, message: `unable to add HA resource '${sid}': no such guest` };
+      if (haResources.has(sid)) return { status: 500, message: `resource ID '${sid}' already defined` };
+      haResources.set(sid, { sid, state: form.get('state') || 'started', comment: form.get('comment') || '' });
+      return { data: null };
+    }
     if (at(0) !== 'nodes' || !nodes.includes(at(1))) return null;
     const node = at(1);
     if (method === 'GET' && n === 3 && at(2) === 'storage') return { data: storages() };
@@ -190,6 +211,10 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
       if (!guest || !nodes.includes(node)) throw new Error(`fake PVE cannot move ${vmid} to ${node}`);
       guest.node = node;
     },
+    setTokenPrivileges(next) { privileges = { ...next }; },
+    haResources: () => [...haResources.values()],
+    // An HA resource the cluster already holds, as a stale entry for a reused vmid is.
+    seedHaResource(sid) { haResources.set(sid, { sid, state: 'started', comment: '' }); },
     async close() {
       if (closed) return;
       closed = true;

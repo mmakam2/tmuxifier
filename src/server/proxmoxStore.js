@@ -23,6 +23,7 @@ function normalizePreset(spec, id, createdAt) {
       storage: spec.storage || null, diskGiB: spec.diskGiB, cores: spec.cores, memoryMiB: spec.memoryMiB,
       net: normalizeNet(spec.net), dns: normalizeDns(spec),
       onboot: !!spec.onboot, startAfterCreate: spec.startAfterCreate !== false,
+      ha: spec.ha === true,
       boxDefaults: normalizeBoxDefaults(spec),
       createdAt,
     };
