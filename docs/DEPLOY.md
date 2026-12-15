@@ -950,7 +950,7 @@ the code. When the service user runs `sudo`:
   code).
 - **Typing alone cannot approve.** An approval needs your passkey itself, with your PIN or
   biometric. The dialog can appear while you are still typing into the terminal, so it never puts
-  the focus on a button (the focus is on the dialog itself), and no click activates a button for
+  the focus on a button (it puts it on the dialog itself), and no click activates a button for
   its first 0.7 s, whether from the pointer or from Enter or Space (again for 0.7 s after a
   passkey attempt that was cancelled or failed). Tab still moves the focus from the start, and a
   Space acts when it is released, so a Space pressed in that time and released after it counts.
@@ -959,8 +959,10 @@ the code. When the service user runs `sudo`:
   long command scrolls there), then **Deny**, then **Approve with passkey**, and Shift+Tab goes
   the other way, straight to **Approve with passkey**. A key counts only when its own press began
   on the button it activates: a key typed ahead into the terminal,
-  an auto-repeat or a key pressed on the other button never does. Escape and a click outside the
-  dialog do nothing. One consequence: assistive technology that activates a button without a key
+  an auto-repeat or a key pressed on the other button never does. Escape does nothing. A click
+  outside the dialog neither closes nor answers it: it takes the focus off the dialog to the page
+  itself, where, while the dialog waits for your choice, keys reach neither the terminal nor a
+  button. One consequence: assistive technology that activates a button without a key
   press or a pointer press on it cannot answer the prompt, **Deny** included. For such a user the
   password prompt remains the way in, once the request ends.
 - **Not in the phone app.** The Android app never shows the prompt and cannot answer it: the
@@ -999,12 +1001,14 @@ the code. When the service user runs `sudo`:
   button) installs it as the service user, and when `git`, `tmux` or (for Oh My Zsh) `zsh` is
   missing on the host, that install runs the package manager with `sudo` and no terminal:
   `sudo apt-get update`, then `sudo env DEBIAN_FRONTEND=noninteractive apt-get install …`, or the
-  same with `dnf`, `yum`, `pacman`, `apk` or `zypper`. The helper does not need a terminal, so each
-  can show a dialog with a command you did not type (from the code; not measured). Denying is
-  safe: with no terminal `sudo` cannot ask for the password, so the install stops and saving
-  reports an error that says to install the missing package as root. Approving runs that package
-  manager command as root. The same goes for any `sudo` the service user runs on this host
-  without you, such as a setup job of a box that reaches this host over ssh as that user.
+  same with `dnf`, `yum`, `pacman`, `apk` or `zypper`. The helper does not need a terminal
+  (measured on both `sudo`s: with no terminal, an approval ran the command), so each can show a
+  dialog with a command you did not type. Denying is safe: with no terminal `sudo` cannot ask for
+  the password, so the install stops and saving reports an error that says to install the missing
+  package as root (from the code and `sudo`'s documented behaviour; not measured). Approving runs
+  that package manager command as root. The same goes for any `sudo` the service user runs on
+  this host without you, such as a setup job of a box that reaches this host over ssh as that
+  user.
 
 ### What it installs
 
@@ -1120,7 +1124,9 @@ Upgrading in each release that changed the helper, and the same value is the new
 `deploy/tmuxifier-sudo-helper.versions.json` at your release's tag on GitHub. Read it there, not
 in the checkout on this host: the service user can rewrite both files in the checkout. A checkout
 between two releases has no published value to compare with. **If the two differ, stop:** remove
-the staged copy (`rm /root/tmuxifier-sudo-stage/helper.new`); nothing has been installed.
+the staged copy (`rm /root/tmuxifier-sudo-stage/helper.new`); nothing has been installed. On an
+upgrade, the helper already installed has not been touched and works as before: find out why the
+two differ before you try again.
 
 If they match, make the helper's folder, and check it and every directory above it before
 anything goes into it:
@@ -1141,7 +1147,9 @@ root:root drwxr-xr-x /
 
 The same test as in step 2: owner `root` on every line and no `w` in the 6th or 9th character.
 **If any line fails, stop** and fix that directory first: nothing new has been installed (on a
-first install, `rmdir /usr/local/lib/tmuxifier-sudo` removes the empty folder). The helper checks
+first install, `rmdir /usr/local/lib/tmuxifier-sudo` removes the empty folder). On an upgrade, the
+helper already installed has not been touched and works as before: remove the staged copy and
+find out why the line fails before you try again. The helper checks
 only its own file, its configuration and its state, so a directory above it that someone else can
 write lets them swap the file root runs.
 
@@ -1434,11 +1442,20 @@ these, each with its check (as root):
   ls -l /usr/bin/node /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs
   ```
 
-If it comes **after you approved**, the helper did not accept the answer, and logs nothing about
-it (it prints nothing it was sent). The causes:
+If it comes **after you approved**, the helper did not accept the answer, or never got it, and logs
+nothing about it (it prints nothing it was sent). The causes:
 
+- **The request had ended before the approval arrived**: its 60 s deadline had passed, a Ctrl-C
+  had stopped the wait (classic `sudo` then asks for the password; sudo-rs exits), or another tab
+  had answered it first. The helper had stopped waiting, so nothing took the approval.
 - **The passkey is not enrolled.** Only the passkeys you picked in step 4 approve; an answer from
   any other passkey is refused. A passkey added in Settings since then needs step 4 again.
+- **The helper could not write its records.** An approval counts only once the helper has written
+  the passkey's new count to `counters.json` and its line to `approvals.log`, both in
+  `/var/lib/tmuxifier-sudo`; if either write fails, the answer is refused like any other. That
+  directory's owner and mode are checked before anything is asked (a wrong one gives the password
+  prompt at once: **The helper refused its own files**, above), so here the write itself failed: a
+  filesystem with no room left, for one.
 - **`counters.json` is damaged, or holds a count the passkey does not pass.** The helper keeps
   each enrolled passkey's last sign count in `/var/lib/tmuxifier-sudo/counters.json`. If that file
   is not a JSON object of whole, non-negative counts, every answer is refused. If it holds a count

@@ -258,10 +258,11 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   file, imports only `node:` built-ins and nothing from the checkout. `hostSudo.js` and its three
   routes relay and limit prompts: no crypto, no `passkeyStore`, browser sessions only (never in
   `DEVICE_ALLOWED_ROUTES` or the MCP `ROUTES`), and the command a prompt shows is the asker's
-  claim, never evidence. Its limiter protects only while the server is intact. A change to the
-  helper bumps `HELPER_VERSION` and adds its sha256 to `deploy/tmuxifier-sudo-helper.versions.json`
-  (a test pins it; an older entry is never edited), and the release notes carry that sha256
-  (Shipping). The limits are stated in
+  claim, never evidence. Its limiter protects only while the server is intact. A change to a
+  released helper bumps `HELPER_VERSION` and adds its sha256 to
+  `deploy/tmuxifier-sudo-helper.versions.json`, and an entry once released is never edited (before
+  the first release the one entry follows the file). A test pins the file to the entry of its
+  `HELPER_VERSION`, and the release notes carry that sha256 (Shipping). The limits are stated in
   `docs/DEPLOY.md` and are not to be rounded up.
 
 ## Architecture map
