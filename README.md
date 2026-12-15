@@ -364,11 +364,14 @@ every browser you sign in from follows the same pick; details, and how to add a 
 
 ## Security
 Tmuxifier can SSH into your whole fleet, so the login gate is the crown jewel. It binds to
-`127.0.0.1` by default. To expose it on a network, **always use TLS** — either set
+`127.0.0.1` by default. To reach it from anywhere else, **always use TLS**. The recommended way
+is to leave it on loopback and publish it through a
+[Cloudflare tunnel](docs/DEPLOY.md#publishing-through-a-cloudflare-tunnel-recommended): no
+inbound port, a real certificate, and a hostname passkeys can use, at the price that TLS ends at
+Cloudflare. The alternatives are another TLS reverse proxy, or setting
 `TMUXIFIER_TLS_CERT`/`TMUXIFIER_TLS_KEY` to serve HTTPS directly (a self-signed cert works; browsers
-show a one-time warning), or front it with a TLS reverse proxy — and set `TMUXIFIER_BIND`
-accordingly. Serving the login over plain HTTP on a non-loopback address sends credentials
-in cleartext. Passwords are scrypt-hashed and login attempts are rate-limited per IP (set
+show a one-time warning) with `TMUXIFIER_BIND` on the interface. Serving the login over plain
+HTTP on a non-loopback address sends credentials in cleartext. Passwords are scrypt-hashed and login attempts are rate-limited per IP (set
 `TMUXIFIER_TRUST_PROXY` behind a proxy so the limiter sees real client IPs); OIDC mode uses an
 per-provider exact-email allowlist; the session cookie is signed, httpOnly, SameSite=lax, expires after 7 days
 (server-enforced), and is marked `Secure` for local TLS or an `https://` base external URL.
@@ -401,10 +404,18 @@ Run Tmuxifier as a long-lived **systemd** service. A deployment is just a checko
 plus the sample unit at [deploy/tmuxifier.service](deploy/tmuxifier.service), which runs the
 server as a non-root user inside a systemd sandbox. Config (`.env`), certs (`tls/`), and state
 (`data/`) all stay inside the repo folder, so `git pull` never touches your secrets. An install
-that already runs as root keeps working unchanged; moving to the sandboxed unit is opt-in. The
-full guide (the unit walkthrough, what the sandbox does and does not protect, passwordless SSH
-key setup for the service user, TLS certs, OIDC behind a Cloudflare tunnel, the file-layout
-table, and password rotation) is [docs/DEPLOY.md](docs/DEPLOY.md).
+that already runs as root keeps working unchanged; moving to the sandboxed unit is opt-in.
+
+**Recommended way to publish it: a Cloudflare tunnel.** Keep the server on `127.0.0.1` and put
+`cloudflared` in front of it, with `TMUXIFIER_BASE_EXTERNAL_URL` set to the tunnel's hostname and
+`TMUXIFIER_TRUST_PROXY` on. The host then opens no inbound port, the certificate is Cloudflare's
+to renew, and passkeys get the hostname they need. What that costs (Cloudflare can read the
+traffic, and the sign-in faces the internet) and the steps are in
+[the deploy guide](docs/DEPLOY.md#publishing-through-a-cloudflare-tunnel-recommended).
+
+The full guide (the unit walkthrough, what the sandbox does and does not protect, passwordless SSH
+key setup for the service user, the Cloudflare tunnel, TLS certs, OIDC behind a tunnel, the
+file-layout table, and password rotation) is [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Attributions
 

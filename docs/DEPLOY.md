@@ -78,6 +78,60 @@ cp .env.example .env   # only if you didn't run set-password first; otherwise ed
 Node (20.19 or newer) has to be installed system-wide: the unit runs `/usr/bin/node`, and a copy
 under a home directory is hidden from the sandbox.
 
+### Publishing through a Cloudflare tunnel (recommended)
+
+The recommended way to reach Tmuxifier from anywhere but the host itself is a
+[Cloudflare tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
+(`cloudflared`) in front of a server that stays on loopback:
+
+- **Nothing listens on the network.** `TMUXIFIER_BIND` stays `127.0.0.1` and no TLS keys are
+  set; `cloudflared` makes outbound connections only, so the host opens no inbound port and
+  the login page is not on your LAN.
+- **A real certificate, with nothing to renew.** TLS is Cloudflare's, on a hostname of yours.
+- **Passkeys work.** A passkey belongs to a hostname, and an IP address cannot be one
+  ([Passkeys and the relying party id](#passkeys-and-the-relying-party-id)).
+
+In the tunnel's public hostname, set the service to `http://127.0.0.1:7437`. Write the address,
+not `localhost`: Tmuxifier listens on IPv4 there, and `cloudflared` can resolve `localhost` to
+`::1` and find nothing. Then tell Tmuxifier where it is reached:
+
+```ini
+TMUXIFIER_BIND=127.0.0.1
+TMUXIFIER_BASE_EXTERNAL_URL=tmuxifier.example.com
+TMUXIFIER_TRUST_PROXY=true
+```
+
+The base external URL marks the session cookie `Secure`, builds the OIDC callback addresses and
+gives passkeys their hostname. `TMUXIFIER_TRUST_PROXY` lets the login rate limiter see each
+visitor's address and not the tunnel's. The terminal's WebSockets need no setting of their own.
+
+What it costs, stated plainly:
+
+- **Cloudflare sees everything that passes.** TLS ends at Cloudflare, so what you type into a
+  terminal and what a box prints back are readable there, a `sudo` password included.
+- **The sign-in is the only gate, and it faces the internet.** Use OIDC or a passkey, turn on
+  "Require a passkey" once one is enrolled ([authentication guide](authentication.md)), and
+  consider a Cloudflare Access policy in front of the hostname as a second gate.
+- **Reaching it depends on Cloudflare and on your uplink.** Keep SSH to the host as the way in
+  when either is down.
+
+To require post-quantum key agreement on the tunnel's own connections, set
+`TUNNEL_POST_QUANTUM=true` for the `cloudflared` service in a systemd drop-in, not on its
+`ExecStart` line, which holds the tunnel token:
+
+```ini
+# /etc/systemd/system/cloudflared.service.d/post-quantum.conf
+[Service]
+Environment=TUNNEL_POST_QUANTUM=true
+```
+
+Then `sudo systemctl daemon-reload && sudo systemctl restart cloudflared`. It pins the tunnel to
+QUIC, with no HTTP/2 fallback, so outbound UDP 7844 must be open; removing the file is the way
+back.
+
+Any other TLS-terminating reverse proxy on the same host works the same way (loopback bind, base
+external URL, trust proxy). Without one, serve TLS directly:
+
 ### TLS (recommended whenever you bind off loopback)
 
 Generate a self-signed cert into the repo's `tls/` dir (valid for your IP):
