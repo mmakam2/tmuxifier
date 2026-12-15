@@ -29,10 +29,11 @@
 // request does, or when one of its two buttons is used. While it is ready a focusin guard sends
 // focus back to the panel, since the terminal behind would otherwise take it whenever the stage
 // repaints and what the operator types would reach the sudo prompt the request came from. The
-// guard rests while the passkey is asked for (focusGuardActive, hostSudo.ts): a password manager
-// may draw its passkey sheet inside the page, and the guard would pull focus away from it. When
-// the ceremony ends without an answer the prompt is ready again and the repaint puts focus on
-// the panel.
+// guard rests while the prompt is approving (focusGuardActive, hostSudo.ts), the whole ceremony:
+// while the passkey is asked for and then while the answer is posted. A password manager may
+// draw its passkey sheet inside the page, and the guard would pull focus away from it. When the
+// ceremony ends without an answer the prompt is ready again and the repaint puts focus on the
+// panel.
 //
 // ENDING. close() is for logout and is idempotent. An ended prompt drops a late result: every
 // prompt carries a token, and a passkey that finishes (or a post that returns) after the prompt
@@ -331,8 +332,9 @@ export function mountPromptSurface(first: PromptView, on: PromptActions): Prompt
   modal.focus();
 
   // While the prompt is ready, focus that goes outside it (the terminal behind, when the stage
-  // repaints) comes back to the panel. It rests while the passkey is asked for, so a passkey sheet
-  // a password manager draws inside the page keeps the focus it takes.
+  // repaints) comes back to the panel. It rests while the prompt is approving, through the passkey
+  // request and then the answer's post, so a passkey sheet a password manager draws inside the
+  // page keeps the focus it takes.
   const onFocusIn = (e: FocusEvent): void => {
     if (!guardFocus) return;
     if (e.target instanceof Node && !backdrop.contains(e.target)) modal.focus();

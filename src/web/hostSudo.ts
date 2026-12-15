@@ -150,12 +150,15 @@ export interface PromptView {
 }
 
 /**
- * Whether the prompt's focus guard holds: while it is ready, and not while the passkey is asked
- * for (`approving`, when navigator.credentials.get is in flight). The guard keeps the terminal
- * behind from taking focus while the operator may still be typing; during the ceremony focus
- * belongs to the passkey sheet, which a password manager may draw inside the page, and pulling
- * it back to the panel would take the sheet's keyboard away. When the ceremony ends without an
- * answer the state is ready again, the guard holds, and the repaint puts focus on the panel.
+ * Whether the prompt's focus guard holds: while it is ready, and not while it is `approving`, the
+ * whole ceremony: from Approve until navigator.credentials.get and then the answer's POST have
+ * returned (or the prompt ends). While it rests, keys typed can reach the terminal behind, and so
+ * the waiting `sudo`'s terminal as type-ahead; both buttons are off, so they cannot answer. The
+ * guard keeps the terminal behind from taking focus while the operator may still be typing;
+ * during the ceremony focus belongs to the passkey sheet, which a password manager may draw
+ * inside the page, and pulling it back to the panel would take the sheet's keyboard away. When
+ * the ceremony ends without an answer the state is ready again, the guard holds, and the repaint
+ * puts focus on the panel.
  */
 export function focusGuardActive(s: PromptState): boolean {
   return s.kind === 'ready';
