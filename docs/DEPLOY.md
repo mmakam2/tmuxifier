@@ -856,7 +856,10 @@ browser. The other half was tested separately: the real helper, started the way 
 with the real server and a real browser answering with a virtual authenticator, but no `sudo`.
 Not rehearsed: another distribution, Node version or a host that is not
 a container, a `targetpw` or `rootpw` sudoers policy, and a real browser with the real server and
-the real `sudo` together. Where a sentence below names a `sudo`, that is the one it was measured
+the real `sudo` together. A live validation has since run the real `sudo` (sudo-rs only), the
+real server and real browsers together, on Ubuntu 26.04 in a virtual machine that is not a
+container: see [Live validation, 2026-12-15](superpowers/specs/2026-12-13-host-sudo-passkey-build-notes.md#live-validation-2026-12-15)
+in the build notes. Where a sentence below names a `sudo`, that is the one it was measured
 on. On your host, the proof is the four checks of step 7.
 
 ### What it does and does not protect
@@ -1148,8 +1151,8 @@ root:root drwxr-xr-x /
 The same test as in step 2: owner `root` on every line and no `w` in the 6th or 9th character.
 **If any line fails, stop** and fix that directory first: nothing new has been installed (on a
 first install, `rmdir /usr/local/lib/tmuxifier-sudo` removes the empty folder). On an upgrade, the
-helper already installed has not been touched and works as before: remove the staged copy and
-find out why the line fails before you try again. The helper checks
+helper already installed has not been touched and runs as before, under that same directory:
+remove the staged copy and find out why the line fails before you try again. The helper checks
 only its own file, its configuration and its state, so a directory above it that someone else can
 write lets them swap the file root runs.
 
@@ -1169,7 +1172,12 @@ rm /root/tmuxifier-sudo-stage/helper.new
 
 `sha256sum` prints the hash you compared, and `stat` prints
 `root:root -rwxr-xr-x /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs`. If either does
-not, stop (on a first install, `rm -r /usr/local/lib/tmuxifier-sudo` removes the copy). The two
+not, stop. On a first install, `rm -r /usr/local/lib/tmuxifier-sudo` removes the copy. On an
+upgrade, the PAM lines already run what is now under the helper's name, as root, at the next
+`sudo` of any user: remove it at once (`rm /usr/local/lib/tmuxifier-sudo/tmuxifier-sudo-helper.mjs`;
+with the helper missing, `sudo` asks for the password, after Node's error of about 20 lines, as
+measured for the service user's `sudo` on sudo-rs 0.2.13 under [Removing it](#removing-it)), and
+find out why before you install it again. The two
 `sync`s are a precaution, not something measured here: the first is meant to put the new file's
 contents on disk before the rename, the second the rename itself, so that a crash or power cut at
 that moment does not leave the helper's name on an empty file. An empty helper under a live PAM
@@ -1347,8 +1355,8 @@ exit
 
 The password prompt comes at once, with no waiting line. Type the service user's password: it
 prints `exit 0`, and `exit` takes you back to root. Paste the next block on its own, once the
-root prompt is back: pasted in one go with `exit`, it is read by the shell that `exit` ends, and
-the service stays stopped. Then, as root:
+root prompt is back: pasted in one go with `exit`, it can be read by the shell that `exit` ends
+(in the live validation it was), and the service then stays stopped. Then, as root:
 
 ```bash
 systemctl start tmuxifier
@@ -1447,7 +1455,8 @@ nothing about it (it prints nothing it was sent). The causes:
 
 - **The request had ended before the approval arrived**: its 60 s deadline had passed, a Ctrl-C
   had stopped the wait (classic `sudo` then asks for the password; sudo-rs exits), or another tab
-  had answered it first. The helper had stopped waiting, so nothing took the approval.
+  had denied it first (or sent an approval the helper refused). The helper had stopped waiting, so
+  nothing took the approval.
 - **The passkey is not enrolled.** Only the passkeys you picked in step 4 approve; an answer from
   any other passkey is refused. A passkey added in Settings since then needs step 4 again.
 - **The helper could not write its records.** An approval counts only once the helper has written

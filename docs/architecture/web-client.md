@@ -116,8 +116,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   answer is posted. A password manager may draw its passkey sheet inside the page, and the guard
   would pull focus away from it; back in `ready` the repaint puts focus on the panel again. So keys
   typed in that time can reach the terminal behind, and through it the waiting `sudo`'s terminal
-  as type-ahead, read by whatever reads that terminal next: the command being approved, once it
-  runs. They cannot answer the prompt: both buttons are off in `approving`. A click on the backdrop takes focus off the panel to the page body (the
+  as type-ahead, read by whatever reads that terminal next: the command being approved once it
+  runs, or `sudo`'s password prompt when the approval does not count. They cannot answer the prompt: both buttons are off in `approving`. A click on the backdrop takes focus off the panel to the page body (the
   backdrop cannot hold it), where a key reaches neither the terminal nor a button. The operator reaches a button with Tab (panel, the command box,
   Deny, Approve; the command box is a Tab stop, `tabindex="0"` with `aria-label="Command"`, always,
   so a long command can be scrolled and read in full before approving and the order never depends on

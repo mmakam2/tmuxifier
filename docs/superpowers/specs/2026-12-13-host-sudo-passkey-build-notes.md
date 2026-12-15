@@ -1106,10 +1106,13 @@ run G3-silent-ctrl-c-then-wait --user op --reset-tickets --secret-file $PW --int
 The first run with everything real at once: the real `sudo` under real PAM, the real server and
 real browsers. Point-in-time, like the rest of this file.
 
-- **Where.** The live host: Ubuntu 26.04, with sudo-rs, the default `sudo` there. The server ran
-  as the sandboxed unit, with the Host Shell run through the user manager. The candidate was this
-  branch merged with main at v1.24.133. The operator ran the guide's install steps
-  (`docs/DEPLOY.md`, "Passkey approval for sudo (optional)") as root, over ssh from an admin
+- **Where.** The live host: Ubuntu 26.04, with sudo-rs, the default `sudo` there. The host is a
+  KVM virtual machine, not a container: `systemd-detect-virt` prints `kvm`, and
+  `systemd-detect-virt --container` prints `none`. So for sudo-rs this validation covers the gap
+  "Not measured" names above (a non-container host); for classic `sudo` it is still open. The
+  server ran as the sandboxed unit, with the Host Shell run through the user manager. The
+  candidate was this branch merged with main at v1.24.133. The operator ran the guide's install
+  steps (`docs/DEPLOY.md`, "Passkey approval for sudo (optional)") as root, over ssh from an admin
   account, with a second root shell kept open.
 - **The helper installed** was `HELPER_VERSION` 1, sha256
   `73324a6313a5c3930a79a0d11decab7acc813f152ebd00b05bac28d1291b1899`. These bytes differ from the
@@ -1128,8 +1131,9 @@ What the install steps printed:
 - Step 5: after the setting and a restart, the socket was `srw------- tmuxifier`.
 - Step 6: the PAM `diff` was `8a9`, with the one added line, in both `sudo` and `sudo-i`.
 
-The checks, all on sudo-rs. Each passed; this is what was seen. Checks 1, 5, 6 and 7 are the
-guide's step 7 *a*, *b*, *c* and *d*.
+The checks, all on sudo-rs. Each passed. Rows 1 to 5 give what was seen; for 6 and 7 the operator
+reported only that the check passed, and the row gives what the check asks for. Checks 1, 5, 6 and
+7 are the guide's step 7 *a*, *b*, *c* and *d*.
 
 | Check | Result |
 |---|---|
