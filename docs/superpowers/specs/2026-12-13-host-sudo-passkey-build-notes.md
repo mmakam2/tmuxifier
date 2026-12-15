@@ -1100,3 +1100,63 @@ setmode silent
 run G3-silent-ctrl-c-then-wait --user op --reset-tickets --secret-file $PW --intr-after 5 \
   --expect "$PROMPT" --send @SECRET --probe-at 2 --probe-at 6 --probe-at 8 --timeout 90 -- sudo true
 ```
+
+## Live validation, 2026-12-15
+
+The first run with everything real at once: the real `sudo` under real PAM, the real server and
+real browsers. Point-in-time, like the rest of this file.
+
+- **Where.** The live host: Ubuntu 26.04, with sudo-rs, the default `sudo` there. The server ran
+  as the sandboxed unit, with the Host Shell run through the user manager. The candidate was this
+  branch merged with main at v1.24.133. The operator ran the guide's install steps
+  (`docs/DEPLOY.md`, "Passkey approval for sudo (optional)") as root, over ssh from an admin
+  account, with a second root shell kept open.
+- **The helper installed** was `HELPER_VERSION` 1, sha256
+  `73324a6313a5c3930a79a0d11decab7acc813f152ebd00b05bac28d1291b1899`. These bytes differ from the
+  rehearsed ones (`68b58f3f…`, then `b05379bd…` with one comment changed) by the refusals added
+  after the rehearsal (commit `fix(host-sudo): the helper refuses a config the relay would drop`):
+  a configuration that could make a request the relay would drop is refused, and three invisible
+  characters (U+200E, U+200F, U+061C) are stripped from the command text (and from the terminal
+  name and the label). This was their first run under real PAM and `sudo`.
+
+What the install steps printed:
+
+- Step 2, the interpreter walk: four lines, each `root:root`.
+- Step 3: the staged copy's hash matched. `mv -f` (verbose on that host) reported the rename.
+- Step 4: `enroll` listed two passkeys, and both were enrolled. The configuration was
+  `root:root 644` and the state directory `root:root 700`.
+- Step 5: after the setting and a restart, the socket was `srw------- tmuxifier`.
+- Step 6: the PAM `diff` was `8a9`, with the one added line, in both `sudo` and `sudo-i`.
+
+The checks, all on sudo-rs. Each passed; this is what was seen. Checks 1, 5, 6 and 7 are the
+guide's step 7 *a*, *b*, *c* and *d*.
+
+| Check | Result |
+|---|---|
+| 1. `sudo -k; sudo true` in the Host Shell | `[sudo] waiting for approval in Tmuxifier`, and the dialog: the title, `sudo true`, `asked from /dev/pts/3`, the caveat line, **Deny** and **Approve with passkey**, the focus ring on the panel. Approved with a passkey: `exit 0`, no password prompt |
+| 2. `sudo -k; sudo -i` | approved: a root prompt with no password, about 12 s from Enter to the prompt, the tap included |
+| 3. Two devices, each with a focused tab | both showed the dialog. The approval was given on the second (a platform authenticator, with a fingerprint): `exit 0` on the first, whose dialog closed by itself |
+| 4. A `sudo` started while no tab was focused (`sudo -k; sleep 5; sudo true`, switching away during the sleep) | on return: no dialog, and the password prompt waiting. Also seen, as designed: a `sudo` started while the tab was focused is taken at once, and switching away afterwards leaves its dialog open until it is answered or the deadline passes |
+| 5. A denial | the password prompt followed. Within the 30 s pause a new `sudo -i` went straight to the password prompt, and the service user's password gave a root shell |
+| 6. Server stopped (`systemctl stop`, then `su - <service user>` and `sudo -k; sudo true`) | the password prompt at once, `exit 0` after the password; the service was started again and the socket returned. The operator's report: passed, no detail recorded |
+| 7. The admin account's own `sudo` | the usual password prompt, no waiting line, no dialog. The operator's report: passed, no detail recorded |
+
+Not checked in this validation:
+
+- classic `sudo` on the live host;
+- Ctrl-C at a waiting `sudo`;
+- the 60 s deadline;
+- three denials in a row;
+- the `approvals.log` line: the operator was asked to read it and did not report it;
+- a `sudo` the server starts itself.
+
+Two lessons:
+
+- **Check 4: the `sudo` must start while no tab is focused.** Typing it in a focused tab and
+  switching away afterwards tests something else: that tab has already taken the request (the
+  second half of check 4).
+- **Check 6: paste `exit` and the root commands that follow separately.** At the service user's
+  prompt they were pasted as one block, and the shell that `exit` ends consumed the rest: the
+  service stayed stopped until the start was typed again. The guide's step 7c already gave them
+  as separate blocks. One sentence was added there, in the commit that adds this record, saying to
+  paste the root block on its own.

@@ -1338,7 +1338,9 @@ exit
 ```
 
 The password prompt comes at once, with no waiting line. Type the service user's password: it
-prints `exit 0`, and `exit` takes you back to root. Then, as root:
+prints `exit 0`, and `exit` takes you back to root. Paste the next block on its own, once the
+root prompt is back: pasted in one go with `exit`, it is read by the shell that `exit` ends, and
+the service stays stopped. Then, as root:
 
 ```bash
 systemctl start tmuxifier
