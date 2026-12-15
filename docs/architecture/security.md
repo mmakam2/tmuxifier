@@ -32,6 +32,11 @@ Passkeys mount in both modes.
   email does **not** revoke that user's passkey — remove it in Settings → Passkeys. Enrollment
   requires an authenticated session. Challenge storage is bounded per client address, so a
   many-address attacker can still evict challenges (same residual limit as the rate limiter).
+  An RSA passkey's key is held to a shape at enrollment and again at every sign-in: 2048 to
+  8192 bits with no leading zero byte, and an odd exponent of at least 3. With an exponent of 1
+  a signature needs no key, so the credential id stored in `data/passkeys.json` would sign in
+  by itself. A passkey enrolled by someone who held a session for a moment is still a passkey:
+  that check does not find it, the list in Settings → Passkeys does.
 - **"Require a passkey"** (`passkeyOnly`) disables password and OIDC sign-in. Arming requires a
   fresh successful assertion in the arming browser and a usable RP id (409 when it is `null`,
   i.e. IP-derived, or doesn't match the enrolled credentials); removing the last credential

@@ -188,7 +188,13 @@ injected as arguments — that is what makes them testable without mocks. Follow
 - `oidcAuth.js` — dependency-free multi-provider OIDC: discovery (cached), code flow, PKCE, per-provider exact-email allowlist.
 - `webauthn.js` — dependency-free WebAuthn: minimal CBOR reader (fed only registration
   attestation or previously validated stored keys), COSE→`KeyObject` (ES256/RS256/EdDSA),
-  `verifyRegistration`/`verifyAssertion`. Attestation `none` only.
+  `verifyRegistration`/`verifyAssertion`. Attestation `none` only. An RS256 key is a modulus of
+  2048 to 8192 bits with no leading zero byte and an odd exponent of at least 3, in at most 8
+  bytes: with an exponent of 1 the padded hash is its own signature, and the credential id in
+  `data/passkeys.json` would be all a sign-in takes. Enrollment and every sign-in read the key
+  through that one check, so a stored key that fails it no longer verifies. The rule is the sudo
+  helper's (`coseToJwk`), which shares no code with the checkout;
+  `test/passkeyKeyShapeParity.test.js` feeds one list of keys to both.
 - `passkeyChallenges.js` — bounded single-use 120s challenges in a signed `SameSite=strict`
   `tmuxifier_pk` cookie; per-owner quota (3) so one flooding source evicts only its own entries.
 - `passkeyStore.js` — `data/passkeys.json` CRUD, `passkeyOnly`, pinned RP id (pinned by first

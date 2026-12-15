@@ -49,10 +49,14 @@ function esSign(privateKey, data) {
 export function makeAssertion({
   authenticator, challenge, origin, rpId,
   signCount = 1, flags = FLAG_UP | FLAG_UV, tamper = null, type = 'webauthn.get',
+  // `sign(signedBytes)` stands in for the authenticator's own key: how a test
+  // presents a signature that no private key made.
+  sign = null,
 }) {
   const authData = buildAuthData({ rpId, flags, signCount });
   const clientDataJSON = buildClientData({ type, challenge, origin });
-  const signature = esSign(authenticator.privateKey, Buffer.concat([authData, createHash('sha256').update(clientDataJSON).digest()]));
+  const signed = Buffer.concat([authData, createHash('sha256').update(clientDataJSON).digest()]);
+  const signature = sign ? sign(signed) : esSign(authenticator.privateKey, signed);
   if (tamper === 'signature') signature[signature.length - 1] ^= 0xff;
   return {
     id: authenticator.id,

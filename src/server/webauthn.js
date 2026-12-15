@@ -82,6 +82,11 @@ export function cborDecodeFirst(buf) {
 // COSE algorithm ids we advertise in pubKeyCredParams, in preference order.
 export const SUPPORTED_ALGS = [-7, -257, -8];
 
+// What an RS256 key may look like: the same three bounds as the sudo helper's.
+const RSA_MIN_MODULUS_BYTES = 256; // 2048 bits
+const RSA_MAX_MODULUS_BYTES = 1024; // 8192 bits
+const RSA_MAX_EXPONENT_BYTES = 8;
+
 const b64u = (b) => Buffer.from(b).toString('base64url');
 
 // node:crypto's own JWK import is the last line of defense on key shape, but
@@ -124,16 +129,29 @@ export function coseMapToKey(m) {
     if (!Buffer.isBuffer(n) || !Buffer.isBuffer(e)) throw new Error('cose: bad RSA parameters');
     // A registration attestation is attacker-influenced, and node:crypto's
     // JWK import performs no strength/sanity check of its own: a 1-byte or
-    // even empty modulus, and an empty or all-zero exponent, all import
+    // even empty modulus, and an empty, all-zero or unit exponent, all import
     // without error (confirmed against this project's Node version). Left
-    // unchecked, a planted degenerate credential would be a durable backdoor.
-    // 2048 bits is the project's floor (matches the modulus size the test
-    // suite generates); a genuine RSA modulus of that size always has its top
-    // bit set, so this never rejects a legitimate key.
-    if (n.length < 256) throw new Error('cose: RSA modulus too small (must be at least 2048 bits)');
-    // Buffer#every is vacuously true on an empty exponent, so this one check
-    // also covers the empty case, not just all-zero.
-    if (e.every((byte) => byte === 0)) throw new Error('cose: RSA exponent must be non-zero');
+    // unchecked, a planted degenerate credential would be a durable backdoor,
+    // and one that needs no key: data/passkeys.json would hold all a sign-in
+    // takes. A stored key is read here again at every sign-in, so one that
+    // reached the store before a check below existed stops verifying.
+    //
+    // The rule is the sudo helper's (`coseToJwk` in
+    // deploy/tmuxifier-sudo-helper.mjs), which shares no code with this file
+    // by design; test/passkeyKeyShapeParity.test.js feeds one list to both.
+    //
+    // 2048 bits is the project's floor, and it is a count of bits: a genuine
+    // modulus of that size has its top bit set, so a leading zero byte is a
+    // smaller key in disguise (128 zero bytes in front of a 1024-bit modulus
+    // once passed a check that counted bytes). Neither bound rejects a
+    // legitimate key.
+    if (n.length < RSA_MIN_MODULUS_BYTES || n[0] === 0) throw new Error('cose: RSA modulus too small (must be at least 2048 bits)');
+    if (n.length > RSA_MAX_MODULUS_BYTES) throw new Error('cose: RSA modulus too large (at most 8192 bits)');
+    // An exponent below 3, or an even one, is not an RSA public exponent.
+    // With 1 the padded hash is its own signature: anyone can forge one.
+    if (e.length === 0 || e.length > RSA_MAX_EXPONENT_BYTES) throw new Error('cose: RSA exponent must be 1 to 8 bytes');
+    const exponent = BigInt(`0x${e.toString('hex')}`);
+    if (exponent < 3n || (exponent & 1n) === 0n) throw new Error('cose: RSA exponent must be odd and at least 3');
     return { alg, key: importCoseKey('RSA', { kty: 'RSA', n: b64u(n), e: b64u(e) }) };
   }
   if (kty !== 1) throw new Error('cose: EdDSA requires an OKP key');

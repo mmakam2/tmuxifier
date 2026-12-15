@@ -9,6 +9,7 @@ import { createPasskeyChallenges } from '../src/server/passkeyChallenges.js';
 import { createDeviceStore } from '../src/server/deviceStore.js';
 import { hashPassword } from '../src/server/auth.js';
 import { makeAuthenticator, makeRegistration, makeAssertion, b64u } from './helpers/webauthnFixtures.js';
+import { MODULUS, rsaCose, keylessRs256Signature } from './helpers/rsaKeyVectors.js';
 
 const RP = 'tmux.example.com';
 const ORIGIN = `https://${RP}`;
@@ -244,6 +245,48 @@ test('a full passkey login mints a session cookie that authenticates', async () 
   const me = await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: `${session.name}=${session.value}` } });
   expect(me.statusCode).toBe(200);
   expect((await passkeyStore.listRaw())[0].signCount).toBe(5);
+});
+
+// An RSA public exponent of 1 makes the padded hash a valid signature, so the
+// credential's id would be all a sign-in needs, and the id sits in
+// data/passkeys.json beside a key that is supposed to be harmless to read.
+test('enrollment refuses an RSA key whose public exponent is 1', async () => {
+  const h = await headers();
+  const begin = await app.inject({ method: 'POST', url: '/api/passkeys/register/begin', headers: h });
+  const credentialId = Buffer.from('cred-exp-one');
+  const reg = makeRegistration({
+    authenticator: { credentialId, id: b64u(credentialId), cose: rsaCose(MODULUS, Buffer.from([1])) },
+    challenge: Buffer.from(begin.json().challenge, 'base64url'), origin: ORIGIN, rpId: RP,
+  });
+  const fin = await app.inject({
+    method: 'POST', url: '/api/passkeys/register/finish',
+    headers: { ...h, cookie: `${h.cookie}; ${pkCookie(begin)}` },
+    payload: { label: 'Laptop', response: reg.response },
+  });
+  expect(fin.statusCode).toBe(400);
+  expect(fin.json().error).toMatch(/RSA exponent/);
+  expect(await passkeyStore.listRaw()).toHaveLength(0);
+});
+
+// One that reached the store before enrollment refused it (or was written into
+// the file) stops working too: no session, no key, only the id.
+test('a stored exponent-1 credential cannot sign in with a signature no key made', async () => {
+  const credentialId = Buffer.from('cred-exp-one');
+  await passkeyStore.add({
+    id: b64u(credentialId), publicKey: b64u(rsaCose(MODULUS, Buffer.from([1]))), alg: -257,
+    signCount: 0, label: 'Laptop', transports: [],
+  }, { rpId: RP });
+  const begin = await app.inject({ method: 'POST', url: '/api/auth/passkey/login/begin' });
+  const fin = await app.inject({
+    method: 'POST', url: '/api/auth/passkey/login/finish', headers: { cookie: pkCookie(begin) },
+    payload: makeAssertion({
+      authenticator: { id: b64u(credentialId) }, challenge: Buffer.from(begin.json().challenge, 'base64url'),
+      origin: ORIGIN, rpId: RP, sign: keylessRs256Signature,
+    }),
+  });
+  expect(fin.statusCode).toBe(401);
+  expect(fin.json()).toEqual({ error: 'passkey verification failed' });
+  expect(fin.cookies.find((c) => c.name === 'tmuxifier_session')).toBeUndefined();
 });
 
 test('an unknown credential and a bad signature are indistinguishable', async () => {

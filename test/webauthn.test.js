@@ -3,6 +3,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { cborDecodeFirst, coseToKey, SUPPORTED_ALGS, verifyAssertion, verifyRegistration, makeOriginCheck } from '../src/server/webauthn.js';
 import { enc } from './helpers/cbor.js';
 import { makeAuthenticator, makeAssertion, makeRegistration, buildAuthData, buildClientData, b64u, FLAG_UP, FLAG_UV, FLAG_AT } from './helpers/webauthnFixtures.js';
+import { REFUSED_RSA_KEYS, ACCEPTED_RSA_KEYS, MODULUS, rsaCose, keylessRs256Signature } from './helpers/rsaKeyVectors.js';
 
 test('decodes unsigned and negative integers across width boundaries', () => {
   for (const n of [0, 23, 24, 255, 256, 65535, 65536, -1, -24, -25, -256]) {
@@ -192,10 +193,36 @@ test('refuses an all-zero RSA exponent', () => {
   expect(() => coseToKey(cose)).toThrow(/cose:.*exponent/i);
 });
 
+// Each of these once imported without error (the first check was "not all
+// zero", the second counted bytes), and a key that imports is a key that can
+// sign in.
+test.each(REFUSED_RSA_KEYS)('refuses an RSA key with %s', (_name, make) => {
+  expect(() => coseToKey(make())).toThrow(/^cose: RSA (modulus|exponent)/);
+});
+
+test.each(ACCEPTED_RSA_KEYS)('accepts an RSA key with %s', (_name, make) => {
+  expect(coseToKey(make()).alg).toBe(-257);
+});
+
 const RP = 'tmux.example.com';
 const ORIGIN = `https://${RP}`;
 const originOk = makeOriginCheck(RP);
 const CHALLENGE = Buffer.alloc(32, 7);
+
+// A stored key passes through the same reader at every sign-in, so a
+// credential with a public exponent of 1 that reached the store before that
+// reader refused it does not verify afterwards: the padded hash is all its
+// "signature" ever was, and nobody needs a key to compute that.
+test('a signature made with no key does not verify against a stored exponent-1 credential', () => {
+  const credential = { id: b64u(Buffer.from('cred-exp-one')) };
+  const assertion = makeAssertion({
+    authenticator: credential, challenge: CHALLENGE, origin: ORIGIN, rpId: RP, sign: keylessRs256Signature,
+  });
+  expect(() => verifyAssertion({
+    response: assertion.response, expectedChallenge: CHALLENGE, rpId: RP, originOk,
+    publicKey: b64u(rsaCose(MODULUS, Buffer.from([1]))), storedSignCount: 0,
+  })).toThrow(/^cose: RSA exponent/);
+});
 
 function verify(assertion, over = {}) {
   const auth = over.authenticator ?? AUTH;
