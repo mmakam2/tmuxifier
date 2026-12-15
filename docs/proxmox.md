@@ -257,6 +257,14 @@ in HA: check it in Proxmox (Datacenter → HA)*. A job interrupted earlier, with
 names the VM it may have left instead, and that VM was not added to HA. Neither was the VM of a
 job that failed.
 
+**Shutdown, Start and Re-address go through HA.** For a VM in HA, Proxmox answers a shutdown or a
+start with a request to HA (the job log reads *Requesting HA stop for VM …* or *Requesting HA
+start for VM …*), and HA carries it out some ten seconds later. A Shutdown sets the HA resource
+to `stopped`, so HA leaves the VM off until you start it; a Start sets it back to `started`. The
+job waits for the VM itself to stop or to run, not for the request. Re-address of a running VM
+stops and starts it the same way and leaves it `started` in HA. Measured on PVE 9.3; Reboot and
+Stop were not.
+
 **Afterwards.** Deprovision deletes the VM with PVE's `purge` option, which removes the guest
 from HA as well. Unticking **Add to HA**
 on a preset changes only VMs provisioned later: Tmuxifier neither adds an existing guest to HA nor
