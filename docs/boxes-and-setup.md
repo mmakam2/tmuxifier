@@ -116,7 +116,9 @@ Ticking it makes the setup run do five things, each skipping cleanly when alread
 
 - **Install the CLI** if the box doesn't have it (an existing install is left untouched).
 - **Push this host's statusline**: merges a `statusLine` block into the box's
-  `~/.claude/settings.json`, preserving every other key in that file.
+  `~/.claude/settings.json`, preserving every other key in that file. The statusline needs
+  `jq` to render: on a box without it, the step also tries to install it with the box's package
+  manager (through `sudo` when not root; a failure changes nothing else).
 - **Install the agent-state hook**: a small Claude Code hook that records whether the agent
   is working or waiting for you, for its own tmux pane — the **only** source the agent chips, the
   sidebar's agent rows, and the agent notifications read. There is no guessing from
@@ -165,11 +167,12 @@ Ticking it makes the setup run do five things, each skipping cleanly when alread
   `python3` gets no voice link at all (the step reports `skipped`) rather than an unsafe
   substitute. What the pipe carries is whatever Claude Code negotiates with ALSA, and the step
   picks one of two recipes for it: on a VM or a bare-metal box Claude reads the pipe directly
-  and hears you at full quality (`pipe=direct` in the setup log); in an unprivileged LXC
+  and hears you at full quality (`pipe: direct` in the job's `voiceLink` result, as `GET /api/setup/:id` returns it; the
+  setup panel shows only what happened to the voice setting); in an unprivileged LXC
   container the kernel may cap every pipe at 8 KB — pipe memory is accounted per user across
   the whole host, and a container's root is the same host user on every container — which is
   too small for Claude's reads, so the step falls back to the recipe that puts ALSA's rate
-  converter in the way (`pipe=rate`): it works, with speech reaching Claude slightly
+  converter in the way (`pipe: rate`): it works, with speech reaching Claude slightly
   stretched. To get the direct recipe on containers, set `fs.pipe-user-pages-soft = 0` on the
   Proxmox host (a line in `/etc/sysctl.d/`, then `sysctl --system`; it lifts a limit that only
   guards against unprivileged users hoarding pipe memory) and re-run setup with Claude Code
@@ -195,7 +198,7 @@ pane has no chip:
 open the box's Edit dialog, tick **Claude Code**, save, and once the setup job reports done, restart
 claude in that pane (Claude Code reads its hooks at startup).
 
-To remove the hook from a box: delete the five `tmuxifier-agent-hook` entries from the box's
+To remove the hook from a box: delete every `tmuxifier-agent-hook` entry (thirteen, under eleven hook events) from the box's
 `~/.claude/settings.json` and `rm -rf ~/.tmuxifier-agent`. With it removed, that box reports
 no agent state at all; the next setup run with Claude Code ticked reinstalls it.
 

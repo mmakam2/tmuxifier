@@ -68,16 +68,16 @@ ControlMaster); grouped box list with reachability, resource metrics, sparklines
 events; agent idle/done detection with browser notifications; Fleet Command with bounded
 concurrency and persisted job history; Proxmox container and VM provisioning from presets
 with auto box-linking and server-side setup jobs (tools catalog, shell frameworks, AI auth
-seeding, statusline push); NetBox next-free-IP allocation and release; password, Google
-OAuth, and passkey login (passkey-only mode with `.env` break-glass); terminal file uploads
+seeding, statusline push); NetBox next-free-IP allocation and release; password, OIDC
+(Google or any provider), and passkey login (passkey-only mode with `.env` break-glass); terminal file uploads
 with pane-aware path injection; local voice dictation; box list export/import.
 
 Durable constraints:
 
 - **Self-contained principle**: configuration, secrets, and runtime state live inside the
   repo folder; no `$HOME`-level dependencies beyond the operator's SSH setup.
-- **No SSH secrets stored**; the few stored credentials (Proxmox API token, NetBox token,
-  management keys) are AES-256-GCM sealed at rest and never returned to the browser.
+- **No SSH secrets stored**; the few stored credentials (Proxmox API token and root password, NetBox
+  token, management keys, service-tile credentials) are AES-256-GCM sealed at rest and never returned to the browser.
 - The login gate is the security crown jewel — Tmuxifier can SSH into the whole fleet.
 - The GitHub repo is public: committed files never contain real hostnames, IPs, emails, or
   box names; placeholders only.
@@ -97,8 +97,9 @@ Tmuxifier host itself), **hub** (the Proxmox operations modal).
 
 ## Evidence on Hand
 
-- Real product screenshots: `docs/screenshots/dashboard.png`, `fleet-command.png`,
-  `proxmox-provision.png` (used in README).
+- Real product screenshots: `docs/screenshots/agents-v1.24.png` (used in README),
+  `agents-board-v1.24.png`, `agent-messaging-v1.24.png`, `fleet-command-v1.19.png`,
+  `proxmox-provision-v1.19.png`.
 - README.md documents real setup, configuration, and security posture.
 - No testimonials, case studies, user counts, or benchmarks exist — future marketing or
   landing surfaces must not fabricate any.

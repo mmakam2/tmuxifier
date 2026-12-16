@@ -39,12 +39,12 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 | Proxmox provision timeout (ms) | `TMUXIFIER_PVE_PROVISION_TIMEOUT_MS` | `600000` |
 | Proxmox DHCP-lease wait (ms) | `TMUXIFIER_PVE_LEASE_TIMEOUT_MS` | `60000` |
 | Proxmox provision job history kept | `TMUXIFIER_PVE_MAX_JOBS` | `50` |
-| Proxmox default management pubkey | `TMUXIFIER_PVE_DEFAULT_PUBKEY` | auto-detect `~/.ssh/*.pub` |
+| Proxmox default management pubkey | `TMUXIFIER_PVE_DEFAULT_PUBKEY` | auto-detect `~/.ssh/id_{ed25519,rsa,ecdsa}` (the `.pub`, or derived from the private key) |
 | trust reverse-proxy X-Forwarded-For | `TMUXIFIER_TRUST_PROXY` | off |
 | auth mode (`password` or `oidc`; `oauth`/`google` are aliases) | `TMUXIFIER_AUTH_MODE` | `password` |
 | password hash (password mode only; ignored in OIDC mode) | `TMUXIFIER_PASSWORD_HASH` | — (required in password mode) |
 | cookie secret | `TMUXIFIER_COOKIE_SECRET` | — (required) |
-| base external URL | `TMUXIFIER_BASE_EXTERNAL_URL` | (none) |
+| base external URL | `TMUXIFIER_BASE_EXTERNAL_URL` (legacy alias `TMUXIFIER_PUBLIC_URL`) | (none) |
 | OIDC provider ids (ordered) | `TMUXIFIER_OIDC_PROVIDERS` | (none) |
 | OIDC provider settings | `TMUXIFIER_OIDC_<ID>_{ISSUER,CLIENT_ID,CLIENT_SECRET,LABEL,ALLOW_UNVERIFIED_EMAIL,ALLOWED_EMAILS}` | (none) |
 | legacy Google client id/secret | `TMUXIFIER_OAUTH_CLIENT_ID` / `_SECRET` (or `TMUXIFIER_GOOGLE_CLIENT_ID` / `_SECRET`) | (none) |
@@ -64,6 +64,12 @@ high: built-in defaults → `config.json` → `.env` → shell environment.
 | whisper idle shutdown (ms) | `TMUXIFIER_VOICE_IDLE_MS` | `600000` |
 | voice upload size limit (MB) | `TMUXIFIER_VOICE_MAX_MB` | `8` |
 | voice dictation max length (s) | `TMUXIFIER_VOICE_MAX_SECONDS` | `120` |
+| Claude Code OAuth token that AI auth seeding hands to boxes (a full-account credential) | `TMUXIFIER_CLAUDE_OAUTH_TOKEN` | (none) |
+| Firebase service-account file for Android push (a path) | `TMUXIFIER_FCM_CREDENTIALS` | (none → no push) |
+| Firebase client config served to enrolled devices (a path) | `TMUXIFIER_FCM_APP_CONFIG` | (none) |
+
+The MCP server reads three settings of its own (`TMUXIFIER_MCP_URL`, `TMUXIFIER_MCP_TOKEN`,
+`TMUXIFIER_MCP_INSECURE`), which the Tmuxifier server ignores: see [MCP server](mcp.md).
 
 ## Settings that name a file
 
@@ -104,7 +110,7 @@ As an alternative to `.env`, a `config.json` in the repo root works too, using c
 `healthMemWarnPct`, `healthDiskWarnPct`, `healthThresholdHysteresisPct`, `pvePollMs`, `pveTimeoutMs`, `pveProvisionTimeoutMs`,
 `pveLeaseTimeoutMs`, `pveMaxJobs`, `pveDefaultPubKeyPath`, `authMode`, `publicUrl`, `rpId`,
 `passkeyOnlyKillSwitch`, `hostSudoApproval`, `oidcProviders` (array of `{ id, label, issuer, clientId, clientSecret, allowUnverifiedEmail, allowedEmails }`; `issuer` is `https://`, or `http://` only for `127.0.0.1`/`localhost`/`[::1]`), `googleClientId`, `googleClientSecret`, `allowedEmails`, `dataDir`,
-`controlDir`, `sshConfigFile`, `tlsCert`, `tlsKey`, `uploadMaxMb`, `claudeOauthToken`,
+`controlDir`, `sshConfigFile`, `tlsCert`, `tlsKey`, `uploadMaxMb`, `claudeOauthToken`, `hostRunner`, `fcmCredentials`, `fcmAppConfig`,
 `whisperBin`, `whisperModel`, `voiceIdleMs`, `voiceMaxMb`, `voiceMaxSeconds`, `voiceOff`).
 `config.json` is merged wholesale rather than filtered through an allowlist, so any documented
 setting works there under its camelCase name. The UI saves the Host Shell's `localShell` choice in
@@ -146,16 +152,16 @@ The sidebar itself and each tag group can be collapsed (‹ next to the brand, c
 header); both states persist across reloads. The collapsed sidebar keeps the icons from its top
 row: expand, Messages (when agent messaging is on), Settings and Log out.
 
-A ⚙ **settings** modal (top of the sidebar) has eight tabs: **Boxes** (box-list export/import,
+A ⚙ **settings** modal (top of the sidebar) has ten tabs: **Boxes** (box-list export/import,
 above), **Services** (the standby dashboard's service tiles — name, URL, icon, group, and the
 liveness check, including the credentialed Pi-hole/TrueNAS/UniFi/Immich kinds), **NetBox** (an http/https selector +
 host and token — the TLS options, including fingerprint pinning for self-signed certs, appear
 only for https — plus a connection test; also powers `auto-static` IP allocation during
 provisioning), **Proxmox** (host profiles and the keys and password new guests get), **Passkeys** (enroll, remove, and the
-optional "require a passkey" sign-in policy), **Voice** (whisper.cpp install, model choice, and a
+optional "require a passkey" sign-in policy), **Devices** (pair, list and revoke the Android app and the MCP server; get or build the app), **Voice** (whisper.cpp install, model choice, and a
 mic test), **Notifications** (browser
-notification permission and per-event-kind toggles), and **Appearance** (the theme, the
-working-agent animation and the sidebar usage graph, all saved on the Tmuxifier host so every browser follows); see
+notification permission and per-event-kind toggles), **Appearance** (the theme, the
+working-agent animation and the sidebar usage graph, all saved on the Tmuxifier host so every browser follows) and **Hotkeys** (the agent switcher and voice shortcuts); see
 [Proxmox](proxmox.md) for NetBox and Proxmox details,
 [Authentication](authentication.md#passkeys) for the sign-in policy,
 [Terminal features](terminal.md#voice-dictation) for the voice install flow, and

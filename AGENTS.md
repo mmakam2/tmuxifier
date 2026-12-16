@@ -26,16 +26,16 @@ Configuration, secrets, and runtime state all live **inside the repo** (all giti
 - `vendor/` — `vendor/whisper/` (whisper.cpp checkout, build, model; ~1.2 GB, from
   `npm run setup-voice`) and `vendor/icons/` (service-logo catalog from `npm run fetch-icons`;
   deleting it falls back to scraped favicons).
-- `data/` — runtime state, every file written `0o600` via `jsonFile.js`. One row per file, with
-  what it holds and how its secret is kept (sealed, digest only, or plaintext by design), in
-  `docs/architecture/data-files.md`.
+- `data/` — runtime state, every JSON state file written `0o600` via `jsonFile.js`. One row per
+  file, with what it holds and how its secret is kept (sealed, digest only, or plaintext by
+  design), in `docs/architecture/data-files.md`.
 
 When adding a config knob or persisted file, keep it under the repo folder. Don't depend on
 `$HOME`-level state other than the user's existing SSH setup. A knob whose value is a path must
 name a file inside the repo folder: the sandboxed unit (`deploy/tmuxifier.service`) shows the
 server only the repo and a few binds of the service user's home. Any file that must hold real
 secrets or PII is gitignored **and ships with a placeholder counterpart** in the same change
-(`.env` → `.env.example`; `config.json` → camelCase keys in `.env.example`; `tls/` → steps in
+(`.env` → `.env.example`; `config.json` → its keys in `docs/configuration.md`; `tls/` → steps in
 `docs/DEPLOY.md`; `data/*` → created at runtime).
 
 **The one exception is root-owned.** Passkey approval for `sudo` installs a helper
@@ -55,9 +55,10 @@ npm run build        # vite build -> dist/ (server serves this statically; build
 npm run set-password # writes TMUXIFIER_PASSWORD_HASH + TMUXIFIER_COOKIE_SECRET into ./.env
 npm run gen-secret   # writes only TMUXIFIER_COOKIE_SECRET for OIDC mode
 npm start            # node src/server/index.js
-npm run dev          # vite + node --watch, proxies /api and /term to the backend
+npm run dev          # vite + node --watch, proxies /api, /term and /live to the backend
 npm run typecheck    # tsc --noEmit over src/web only (vite/vitest strip types unchecked)
 npm test             # typecheck + vitest run (unit + integration)
+npm run test:watch   # vitest in watch mode (no typecheck)
 npm run test:e2e     # playwright (spins up an isolated sshd-backed box; see test/helpers/localBox.js)
 npm run setup-voice  # headless Settings -> Voice: builds whisper.cpp + pinned model into vendor/
 npm run fetch-icons  # pinned service-logo catalog into vendor/icons/ (server never contacts the CDN)
@@ -114,9 +115,9 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   (AI-auth seed, post-setup script) runs before the box's tmux session is created; setup creates
   the session **last**.
 - **A running setup job gates the box.** `/term`, the pane sizing viewer, `/voice-link`, session
-  create, window select and kill all refuse (`1008 'setting up'` / 409) while that box's setup
-  job is `running`, and so does the worker starter (`setup-running`). `mode=provision` and the
-  read-only probe stay ungated.
+  create, window select, kill and `pane-kind` all refuse (`1008 'setting up'` / 409) while that
+  box's setup job is `running`, and so does the worker starter (`setup-running`).
+  `mode=provision` and the read-only probe stay ungated.
 - **One tmux attach per viewer**, keyed `terminalKey(boxId, clientId)`; never pass `-D` and never
   write `window-size` into the operator's tmux config — sizing is tmux's own `latest`.
 - **The terminal creates only the sessions it owns.** `new-session -A` is for the box's configured
@@ -161,8 +162,9 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   of the box (`deviceStore.setView`) and writes nothing to the box: a tap on a worker's
   notification once made `worker-<project>-<n>` a box's default, and the pane's Reconnect then
   led there. Agent messaging and the worker starter never write it either.
-- **Never auto-promote best-effort phases.** Setup's seed/statusline/hooks/voice-link/script
-  phases record their result and never fail the job; a failed setup never removes the box.
+- **Never auto-promote best-effort phases.** Setup's seed, statusline, hooks, agent-mail,
+  voice-link, opencode-plugin, osc-reporter and script phases record their result and never fail
+  the job; a failed setup never removes the box.
 - **Every web fetch goes through `http.ts`** (the 401 → login seam); `test/webHttp.test.js`
   forbids hand-rolled `res.ok` checks elsewhere.
 - **Agent mail is never typed into a terminal.** Mail is addressed to a session and reaches it only
@@ -298,9 +300,9 @@ every module listed under it.
   a device bearer token held to the default-deny `DEVICE_ALLOWED_ROUTES`. A new route is
   browser-session only until listed there.
 - Route groups, each with its gates and status codes in the area file: auth, setup, tmux
-  (sessions, window, kill, probe), app/MCP reads (pane, keys, pane-kind), devices and the APK
-  build (`apkBuild.js`), Proxmox, Host Shell, term close codes (`4000` release, `4005` no
-  session), live, agent mail, agent workers, host sudo approval.
+  (sessions, window, kill, probe), app/MCP reads (pane, keys), the browser-only `pane-kind`,
+  devices and the APK build (`apkBuild.js`, `apkBuildStore.js`), Proxmox, Host Shell, term close
+  codes (`4000` release, `4005` no session), live, agent mail, agent workers, host sudo approval.
 - `/api/` answers `Cache-Control: no-store` unless a route set its own.
 
 ### Boxes, SSH, tmux, terminals — `boxes-ssh-tmux.md`
@@ -372,7 +374,8 @@ and starter are built either way.
 - `fleet.js` / `fleetStore.js` / `fleetScriptsStore.js` — Fleet Command jobs (run under the
   box's **login shell**) and saved scripts.
 - `servicesStore.js` / `serviceCheck.js` / `serviceChecker.js` / `serviceClientRegistry.js` —
-  dashboard tiles and their liveness sweep.
+  dashboard tiles and their liveness sweep; `piholeRegistry.js`, `truenasRegistry.js`,
+  `unifiRegistry.js`, `immichRegistry.js` are its one-per-kind wrappers.
 - Integrations, all read-only: `piholeApi.js`, `truenasApi.js`, `unifiApi.js` /
   `unifiMetrics.js`, `immichApi.js` / `immichMetrics.js`.
 - Icons: `iconResolve.js` / `iconCatalog.js` / `iconStore.js`.
@@ -396,8 +399,8 @@ and starter are built either way.
 TypeScript + xterm.js, bundled by Vite. Vitest runs `environment: 'node'` with no DOM, so modules
 are split into a pure half (unit-tested) and a DOM half (Playwright).
 
-- **Shell & plumbing** — `main.ts`, `api.ts`, `http.ts`, `dom.ts`, `modalRegistry.ts`,
-  `arming.ts`, `fmt.ts`.
+- **Shell & plumbing** — `main.ts`, `loginRoute.ts`, `api.ts`, `http.ts`, `dom.ts`,
+  `modalRegistry.ts`, `arming.ts`, `fmt.ts`.
 - **Terminal** — `terminal.ts` (the PTY learns sizes through xterm's own `onResize`: never add a
   separate `sendResize` beside `fit.fit()`), `touchGesture.ts`, `termFont.ts`, `reconnect.ts`,
   `clipboard.ts`, `upload.ts`, `termClose.ts`.
@@ -448,7 +451,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 
 ## Conventions
 
-- ESM everywhere (`"type": "module"`); Node 20+ to run, 22.12+ to build and test (vite 8 / vitest 5). Server is plain `.js`; web client is `.ts`.
+- ESM everywhere (`"type": "module"`); Node 20+ to run, 20.19+ to build (vite 8), 22.12+ to test (vitest 5). Server is plain `.js`; web client is `.ts`.
 - TDD: write the failing test first (see `test/`). Tests use **real code, not mocks** — enabled by
   the factories above. A green test over a fake transport proves nothing about the real one.
 - Integration and e2e suites run against an **isolated** box: `test/helpers/localBox.js` spawns
@@ -548,7 +551,8 @@ What must hold:
   `127.0.0.1` by default; expose it only behind TLS.
 - `.env` holds the password hash, the cookie secret (which signs the session cookie and derives
   the key for sealed secrets; it does not make a session by itself), `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and
-  `TMUXIFIER_FCM_CREDENTIALS`; `upsertEnvFile` writes it `0o600` — keep that.
+  any OIDC client secret (`TMUXIFIER_FCM_CREDENTIALS` is only a path: the key is in the file it
+  names); `upsertEnvFile` writes it `0o600` — keep that.
 - Stored credentials (the Proxmox API token, SSH management keys and root password, the NetBox
   token, service-tile credentials) are AES-256-GCM sealed at rest, files `0o600`, never returned
   to the browser (`hasToken`/`hasPassword` only).

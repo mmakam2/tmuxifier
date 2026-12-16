@@ -152,7 +152,7 @@ export function parseMeta(stdout) {
   return Object.keys(out).length ? out : null;
 }
 
-// Closed sets for the on-box marker `<session>:<state>:<epoch>:<cause>`.
+// Closed sets for the on-box marker `<session>:<state>:<epoch>:<cause>[:%<pane>]`.
 export const AGENT_MARK_STATES = ['working', 'blocked', 'ready'];
 export const AGENT_MARK_CAUSES = ['prompt', 'resume', 'stop', 'start', 'permission', 'question', 'elicitation', 'unblock'];
 
@@ -176,9 +176,10 @@ function liveKeys({ panes, complete }) {
 // allowlists and ts must be a positive safe integer written as plain digits
 // (an acknowledgement posts it back, and the route takes only a safe integer);
 // anything else drops (never rewritten). Five fields is the
-// Claude hook's per-pane format (`...:<cause>:%<pane>`), and `pane` is then its
-// validated id. Four fields is a session-wide marker (`pane` null): the OpenCode
-// plugin and OSC reporter, or the Claude hook without a usable $TMUX_PANE. Three
+// per-pane format every writer uses (`...:<cause>:%<pane>`: the Claude hook, the
+// OpenCode plugin, the OSC reporter), and `pane` is then its validated id. Four
+// fields is a session-wide marker (`pane` null): the Claude hook without a usable
+// $TMUX_PANE, or a writer from before per-pane markers. Three
 // fields is the legacy `<session>:<state>:<epoch>` a box writes until setup is
 // rerun, also session-wide: `working` maps to { working, prompt } and `waiting`
 // to { ready, stop }. Two fields, six or more, or a legacy word with a cause drop.

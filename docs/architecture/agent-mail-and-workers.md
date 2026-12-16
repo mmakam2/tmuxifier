@@ -32,7 +32,7 @@ next start: never a reason to run with messaging off), and hands the one per-fil
 listener.
 
 - `agentMailPolicy.js` — pure: `EMPTY_POLICY`, `normalizePolicy` (refuses an unknown box id,
-  drops the box's own), `isEnabled`, `mayStart(policies, fromId, toId)`. A thread between two boxes
+  drops the box's own; a list holds at most 200 boxes, `MAX_LIST`, else `too many boxes`), `isEnabled`, `mayStart(policies, fromId, toId)`. A thread between two boxes
   needs all four of sender's `send` + target in `sendTo` + target's `receive` + sender in
   `receiveFrom`; two sessions of one box need only that box's two switches. Box ids are
   user-controlled keys: `Object.hasOwn`, null-prototype maps. Test: `test/agentMailPolicy.test.js`.
@@ -141,7 +141,7 @@ listener.
 - `agentMailHub.js` — the delivery engine and the box-side operations (`who`, `send`, `reply`,
   `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `boxChanged`,
   `openWorkerNames`, `workerStarted`, `policyChanged`, `boxRemoved`, `boxReaddressed`, `closeThread`,
-  `prune`, `threadStatus`). Mail is addressed to
+  `listening`, `prune`, `threadStatus`). Mail is addressed to
   `box/session`; agent state is per
   pane (`paneMarksOf`, the poller snapshot's `paneMarks`, `{}` for a reachable box with none, null
   for an unreachable one). A session "runs an agent" when any pane mark names it, and where it
@@ -156,7 +156,8 @@ listener.
   every sweep reads only threads with mail for a session that can take it. Every held request
   settles exactly once. `send` checks the caller's own send switch before it looks the target up
   (a box that may not send learns nothing about which boxes exist) and asks the store for room
-  last (`store-full` when 1000 threads are all active within the hour); every close, the storage
+  last (`store-full` when 1000 threads are all open and active within the hour: a closed thread is
+  dropped for room however recent); every close, the storage
   one included, goes through `endThread`, so waits on the thread end. `threadStatus(thread,
   viewer)`: for a participant (`tmx wait`'s lines) it is about the newest message **that side**
   sent, `nothing new since the last reply` when the other side's newest message has reached it;
@@ -314,7 +315,8 @@ listener.
   parameter refused); every parameter is allowlisted before any hub call (`POST /v1/threads`'s
   optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400; `files` on a send or reply is
   1-5 distinct `FILE_ID_RE` ids, else 400); 64 open / 32 held
-  requests, then 503. Files: `POST /v1/files` is dispatched before any body is read and streams
+  requests, then 503; a request that is not a file is refused over 256 KiB (413), and a wait
+  names at most 16 threads (400). Files: `POST /v1/files` is dispatched before any body is read and streams
   the raw body to `hub.stageFile`, never buffered; its parameters are headers (`X-Mail-Session`,
   `X-Mail-Name`, a required digits-only `Content-Length`, no `Transfer-Encoding`, none given
   twice); a length over `maxFileBytes` is a 413 before a byte is read, more than 2 uploads at

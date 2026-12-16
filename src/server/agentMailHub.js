@@ -174,7 +174,7 @@ import {
 // status calls listening (`who` calls a waiter listening once its pane's marker names its
 // session, whatever the state). Either way the thread's
 // permission is re-checked at that moment, and a thread whose permission is gone is closed
-// instead. A `worker ended` close keeps the worker side's undelivered entries for the starter: the
+// instead. A worker close (`worker ended`, `worker closed`) keeps the worker side's undelivered entries for the starter: the
 // note has no permission to re-check, and a kept message refused at that moment is dropped, the
 // thread being closed already (A worker that is gone, below). `ack` confirms a handed message; a
 // waiter
@@ -1494,7 +1494,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const thread = store.thread(threadId);
     const side = sideOf(thread, me);
     if (!side) return refuse(me, threadId, refusalText('not-a-participant'));
-    // A closed thread delivers only what a `worker ended` close kept for its starter (takeable).
+    // A closed thread delivers only what a worker close kept for its starter (takeable).
     // A session whose idle close is under way is shown the thread but takes nothing (mayHand): what
     // it would take dies with it, and its lead must be told so.
     if (mayHand(me)) for (const m of takeable(thread, side, policies)) markDelivered(thread.id, m.id);
@@ -1628,7 +1628,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const id of ids) {
       const t = store.thread(id);
       if (t.state !== 'open') closed = true;
-      // A closed thread gives only what a `worker ended` close kept for its starter (takeable). A
+      // A closed thread gives only what a worker close kept for its starter (takeable). A
       // session whose idle close is under way takes nothing (mayHand): the wait holds, and a close
       // that does not happen hands it what queued meanwhile.
       const side = sideOf(t, me);

@@ -42,10 +42,10 @@ a change to a module updates its entry here in the same commit.
   against a real tmux by `test/tmuxClipboardDefault.integration.test.js`), `execCommand` for Fleet, master liveness/stale-socket reaping, and the
   exact-target remotes (`buildEnsureSessionRemote`, `buildSelectWindowRemote`,
   `buildSelectPaneRemote`, `buildKillSessionRemote`/`buildKillWindowRemote`). `buildKillTmuxRemote` is the separate
-  best-effort teardown for box removal (sanitizes, `|| true`) — don't widen it.
+  best-effort teardown for box removal and the box-level Reconnect (sanitizes, `|| true`) — don't widen it.
   Every catalog tool is install-if-missing: a copy already on the box is never upgraded, even a
   Node older than the pin (only the `upgrade` tool upgrades). The `node` tool installs NodeSource
-  `NODE_MAJOR` (26) on apt/dnf/yum, removing distro `npm`/`libnode-dev` first, then moves npm to
+  `NODE_MAJOR` (26) on apt/dnf/yum, on apt removing distro `npm`/`libnode-dev` first, then moves npm to
   its newest release (`--engine-strict`, best-effort). The `opencode` tool runs the native v2
   installer with `--no-modify-path` (binary in `~/.opencode/bin`); the PATH line is ours, one
   tagged line per rc file via `binPathBlock` (`# tmuxifier-opencode-bin`, beside claude/agy's
@@ -60,7 +60,7 @@ a change to a module updates its entry here in the same commit.
   (`entry.group` = box id, `closeGroup(group, kind?)`). `safeClientId` falls back to `shared`.
   `maxViewersPerBox` (8) with grace-window slot reclamation. Refcounted listeners + `graceSeconds`
   keep a dropped PTY for reconnects. Reattach replays the last 64KB prefixed with the tracked
-  DEC private modes (mouse, DECCKM, alt screen, bracketed paste — in last-set order) and
+  DEC private modes (mouse, DECCKM, focus events, alt screen, bracketed paste — in last-set order) and
   `REPLAY_CLEAR` (SGR reset + clear) — don't rely on the size nudge to clean the screen or
   re-announce modes: over ssh it usually collapses to no resize at all.
   `hasOutputForBox(boxId)` says whether any live PTY of a box has printed: ssh is silent while it
@@ -82,7 +82,7 @@ a change to a module updates its entry here in the same commit.
   `installAgentHooks()`/`installVoiceLink()` reuse the box pushers over a local `/bin/sh`
   transport, triggered only by `claudeHooks === true` on `PATCH /api/local-shell`;
   `installOpencodePlugin()` likewise, only on `opencodePlugin === true`. `installOscReporter()`
-  (the OSC reporter, below) rides the same `claudeHooks === true` knob. `selectWindow({ windowId,
+  (the OSC reporter, in [setup-and-agent-stacks.md](setup-and-agent-stacks.md)) rides the same `claudeHooks === true` knob. `selectWindow({ windowId,
   paneId? })` runs the box route's select (pane form included) against `=local` only. Two kinds
   of transport: the actions that need only the tmux socket (`paneSnapshot`, `selectWindow`) are
   direct children of the server, while everything that writes the service user's home
@@ -128,8 +128,8 @@ a change to a module updates its entry here in the same commit.
   `~/.tmuxifier-uploads/` writer (24h self-prune). Route `POST /api/upload`
   (`TMUXIFIER_UPLOAD_MAX_MB`); it and `POST /api/voice` take `?session=` (the pane's own session —
   duplicate panes attach their own), validated, defaulting to the configured one.
-- `tmuxInject.js` — pane-aware path injection: `#{pane_current_command}` first (idle shell or
-  `claude*`), screen heuristics as fallback; types via `send-keys -l`, never auto-Enter; busy
+- `tmuxInject.js` — pane-aware path injection: `#{pane_current_command}` first (idle shell,
+  `claude*` or `codex*`), screen heuristics as fallback; types via `send-keys -l`, never auto-Enter; busy
   panes get a `display-message`. Exports `NAMED_KEYS`, `sanitizeSendText`, `classifyPaneState`.
   `buildPaneSnapshotRemote` captures the session's active pane, or one pane by its exact
   `'=<session>:<@id>.<%N>'` target, and reports the captured `#{pane_id}`.
@@ -145,5 +145,5 @@ a change to a module updates its entry here in the same commit.
   every box with nobody told. Test: `test/knownHostsSeed.test.js`; the real ssh, sshd and
   `ssh-keygen` are in `test/knownHostsFile.integration.test.js`.
 - `boxRemoval.js` — shared cleanup for removal and verified deprovision. `onRemoved(box)` (best-effort,
-  awaited) drops the box's worker settings (messaging on or off), its agent-mail policy and closes
-  its threads.
+  awaited) drops every device's view of the box, the box's worker settings (messaging on or off), its
+  agent-mail policy, and closes its threads.

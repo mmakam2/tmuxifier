@@ -20,8 +20,7 @@ right a state chip (the agent state of what the terminal shows, or connection
 state while the terminal reconnects) beside the voice, reconnect ↻, and — in a split —
 undock ✕ buttons, so nothing floats over the terminal itself. The dropdown lists the box's
 live tmux sessions in name order — the same order in every pane, whichever session it is
-on — with each session's windows indented beneath it, `→ 1: zsh`-style; a session row shows
-the most urgent agent state in that session and a window row the most urgent in that window, and
+on — with each session's windows indented beneath it, `→ 1: zsh`-style, and
 the selected row tracks whichever window the session actually has active — so the dropdown
 answers "which window am I looking at", not just which session. Its contents are re-read
 from the box the moment you reach for the control — hovering it, or tapping it on a phone —
@@ -48,7 +47,7 @@ most urgent state among the agents you can see in that terminal: the panes of th
 front, or only the zoomed one when a pane is zoomed. Agents in the session's other windows are
 not in the chip; they show on their own rows in the sidebar. The dropdown's rows carry no agent
 state: a row is a session or a window, and state belongs to a pane. A session whose name falls outside Tmuxifier's safe charset (letters,
-digits, `_`, `-`, up to 64) is listed but greyed out — switching would silently rename it, so
+digits, `_`, `-`, up to 64) is listed but greyed out — the terminal refuses such a name and never rewrites one, so
 it can only be attached from the command line — and its windows are greyed out with it,
 except when it's the pane's own current session, where no switch is needed to reach them. The
 focused pane's bar
@@ -198,7 +197,7 @@ included) is that phone's own and leaves the box and the browser alone.
 Pasting an image (Ctrl/Cmd+V) or dropping any file onto a terminal uploads it to
 `~/.tmuxifier-uploads/` on that box over the existing SSH connection (the local
 shell terminal writes to the Tmuxifier host instead). Tmuxifier then checks what
-the pane is doing before typing anything: at a Claude Code or shell prompt it
+the pane is doing before typing anything: at a Claude Code, Codex or shell prompt it
 types the quoted path into the tmux pane itself — so the path appears in every
 attached tmux client, not just the browser tab — and shows a tmux status
 message. If the pane is busy (vim, a running build), nothing is typed; the path
@@ -210,8 +209,8 @@ upload to that machine. The size limit is 25 MB by default
 (`TMUXIFIER_UPLOAD_MAX_MB`).
 
 **Copying out of a terminal:** selecting text copies it to your clipboard
-automatically (plus Cmd+C on macOS, Ctrl+Shift+C elsewhere; both need an HTTPS
-dashboard). When a full-screen app owns the mouse — Claude Code, vim, tmux
+automatically, which needs an HTTPS dashboard (Cmd+C on macOS, Ctrl+Shift+C elsewhere,
+works over plain HTTP too). When a full-screen app owns the mouse — Claude Code, vim, tmux
 copy-mode — a plain drag goes to the app instead of selecting: either hold
 **Shift** while dragging to select in the browser, or just use the app's own
 copy — Tmuxifier understands OSC 52, so in-app copies (a tmux copy-mode yank,
@@ -427,14 +426,15 @@ installs it. The service user cannot, so the dialog says:
 `The Host Shell user is not root: install the missing package as root (zsh, git, curl), then retry.`
 
 The same ✎ dialog carries an **Install Claude Code hooks and voice link** checkbox. Ticking it
-and saving installs on the Tmuxifier host itself the same two things a box gets from its setup
-run. First the agent-state hook: the hook script lands in the host account's `~/.claude/` (or
+and saving installs on the Tmuxifier host itself the same things a box gets from its setup
+run (the two below, and the OSC 7501 pane reporter that reports Codex, pi and Antigravity
+state: see [Boxes & setup jobs](boxes-and-setup.md)). First the agent-state hook: the hook script lands in the host account's `~/.claude/` (or
 `$CLAUDE_CONFIG_DIR`) and the matching entries are merged into that account's
 `~/.claude/settings.json` alongside any hooks you already have. Then the voice link: a
 user-level `~/.asoundrc`, the pipe and its feeder program under `~/.tmuxifier-voice/`, and the
 `SessionStart` entry that restarts the feeder, so the mic button can link
 a Host Shell pane running Claude Code exactly as it links a box's (see
-[Voice dictation](#voice-dictation)). Both require Claude Code to be installed on the host — if
+[Voice dictation](#voice-dictation)). The hook and the voice link require Claude Code to be installed on the host — if
 it isn't, the dialog stays open and reports what was skipped, and the shell choice is saved
 either way — and the hooks take effect only after you restart any `claude` that is already
 running, since Claude Code reads its settings at startup.
@@ -514,15 +514,16 @@ suppresses the browser's own touch handling of a press-and-hold, which a mouse n
 a ☰ button that opens the drawer, and a dropdown that switches which pane the stage is showing.
 An open drawer is dismissed by tapping the dimmed area beside it (or Escape, if you have a
 hardware keyboard), and by anything in it that changes the screen — opening a box or the Host
-Shell, the nameplate, Settings, Log out, Add box, Fleet Jobs, Proxmox, Events, and the fleet
-bar's **Run on N** button. Controls that act *inside* the drawer deliberately leave it open:
+Shell, an agent row under one, the nameplate, Settings, Log out, Add box, Fleet Jobs, Proxmox,
+Events, Messages, and the fleet bar's **Run on N** button. Controls that act *inside* the drawer deliberately leave it open:
 the search field, the group headers, and the **Fleet Command** toggle, whose whole job is to
 reveal the fleet bar and the per-box checkboxes within the drawer itself. Modals and the
 Fleet/Events panels stack above the drawer, since on a phone the drawer is the only route to
 them. With nothing docked the top bar shows the nameplate in place of the dropdown, which has
 nothing to list until a pane is on the stage.
 
-A box row in the drawer keeps one key, ✎ **Edit**. The two that destroy something, ↻
+A box row in the drawer keeps ✎ **Edit** (and the forget-host-key key on a box whose host key
+changed). The two that destroy something, ↻
 **Reconnect** (it kills the box's tmux session) and ✕ **Remove**, are desktop-only: side by
 side at thumb size they were too easy to hit by accident. Use a wider window for those.
 

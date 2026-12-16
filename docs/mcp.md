@@ -105,7 +105,7 @@ Every tool returns compact text. Ids come from `list_boxes` / `list_jobs` / `lis
 
 Timing out is **not** an error: both wait tools return the current state with
 `timed_out: true` and leave the next move to the orchestrator. Errors from the server are
-relayed with the route and message (`409 /api/boxes/b1/keys: pane has no mouse tracking`) so
+relayed with the route and message (`409 /api/boxes/b1/keys: pane does not accept mouse input`) so
 the model can self-correct. A response that is not JSON (for instance the app's HTML served
 from a wrong base URL) is reported as an error rather than read as an empty result, so a
 misconfigured `TMUXIFIER_MCP_URL` fails loudly.

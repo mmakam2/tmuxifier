@@ -28,7 +28,7 @@ the unit, start, and the check that the fleet key does not open this host).
 | `.env` | no (gitignored) | All `TMUXIFIER_*` config, incl. password hash + cookie secret (mode `0600`) |
 | `config.json` | no (gitignored) | Optional camelCase alternative to `.env`. The server never writes it |
 | `tls/` | no (gitignored) | `cert.pem` / `key.pem` for HTTPS (private key stays out of git) |
-| `data/` | no (gitignored) | `boxes.json`, `known_hosts` (under the sandboxed unit, the server's own SSH known hosts, with ssh-keygen's backup `known_hosts.old`), `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (LXC power/deprovision job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `sessions.json` (browser sessions, as SHA-256 digests; delete it and restart to sign every browser out), `auth-state.json` (the logout record of earlier releases; no longer used, left for a rollback), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`) |
+| `data/` | no (gitignored) | `boxes.json`, `known_hosts` (under the sandboxed unit, the server's own SSH known hosts, with ssh-keygen's backup `known_hosts.old`), `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (container and VM power, deprovision and re-address job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `sessions.json` (browser sessions, as SHA-256 digests; delete it and restart to sign every browser out), `auth-state.json` (the logout record of earlier releases; no longer used, left for a rollback), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`). These are the files an operator is most likely to meet; every file the server keeps there (devices, agent messaging, workers, UI settings and the rest) has a row in [docs/architecture/data-files.md](architecture/data-files.md) |
 | `deploy/tmuxifier.service` | yes | Sample systemd unit: a non-root, sandboxed service (no secrets) |
 | `deploy/tmuxifier.tmpfiles.conf` | yes | Companion to the unit: creates the Host Shell's tmux socket directory |
 | `.env.example` | yes | Template for `.env` |
@@ -345,7 +345,7 @@ Nothing in the build is instance-specific, so it reaches whichever server you pa
 do not need a published APK on your own host at all if this is how your phones get it.
 
 **Or build it yourself** — the option that trusts no binary, and the one to use if you have
-modified the app. Either press **Settings → Devices → Build app** (it runs Gradle on this host
+modified the app. Either press **Settings → Devices → Build the app on the server** ("Build app" below; it runs Gradle on this host
 with the toolchain below) or run the steps by hand. A one-time toolchain install plus one Gradle
 run; any Linux box with ~5 GB free disk and ~3 GB RAM works, the Tmuxifier host itself is fine.
 
@@ -1134,8 +1134,8 @@ counters and a log); the log can hold what was typed on a `sudo` command line, r
 only. The root-owned files live outside the repo folder because the service user owns that
 folder, and root must not run or trust a file that user can write. The helper refuses (and
 `sudo` asks for the password) when its own file, the configuration or the configuration's
-directory is not owned by root or is writable by group or others, and when group or others can
-write the state directory. It checks only those: the
+directory is not owned by root or is writable by group or others, and when the state directory
+is not root's or group or others can write it. It checks only those: the
 directories above them, and the `node` it runs under, are yours to check (steps 2 and 3). It
 cannot check that its own file is whole: an empty copy, and a copy cut short at some points, is a
 script that ends without an error, which the PAM line takes as an approval, so the installed
@@ -1917,6 +1917,7 @@ If everything checks out, commit and push:
 
 ```bash
 git add -A
+git diff --cached                    # PII scrub: no real domains, IPs, emails or hostnames
 VERSION="v$(node -p "require('./package.json').version")"
 test "$(node -p "require('./package-lock.json').version")" = "${VERSION#v}"
 test "$(node -p "require('./package-lock.json').packages[''].version")" = "${VERSION#v}"
@@ -1927,6 +1928,7 @@ PREV="$(git describe --tags --abbrev=0 "$VERSION^")"  # the release before this 
 REPO_URL="$(gh repo view --json url --jq .url)"
 NOTES="$(mktemp)"                      # outside the repo, so git add -A never stages it
 git log --no-merges --format='--- %s%n%b' "$PREV..$VERSION"  # what the notes are written from
+git diff --stat "$PREV" "$VERSION" -- deploy/tmuxifier-sudo-helper.mjs  # any output: Upgrading gives the helper's sha256
 # Write the release notes into "$NOTES" (rules below), then scrub them as you scrubbed the diff.
 test -s "$NOTES"
 gh release create "$VERSION" --title "$VERSION" --notes-file "$NOTES"
@@ -1937,7 +1939,7 @@ test "$(gh release view "$VERSION" --json tagName --jq .tagName)" = "$VERSION"
 
 Every release carries release notes written for the operator who updates: what changed for
 them, and under `### Upgrading` anything they must do (rerun setup on boxes, install the unit
-again, a new setting). The shape and the rules are in `CLAUDE.md`, under "Shipping". The notes
+again, a new setting, the sudo helper's sha256 when the helper changed). The shape and the rules are in `CLAUDE.md`, under "Shipping". The notes
 are public, so scrub them as you scrub the diff.
 
 ## Changing the password later

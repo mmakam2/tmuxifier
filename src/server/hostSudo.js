@@ -8,7 +8,7 @@ import path from 'node:path';
 // unix socket, sends one request line carrying a nonce and waits for one answer line; a tab
 // claims the request, has the operator sign the nonce with a passkey and posts the signature
 // back; this module hands that signature to the helper. The wire format is one JSON object and
-// a newline each way (shared-context.md of the plan names every field).
+// a newline each way (docs/architecture/server-core.md names every field).
 //
 // WHAT THIS MODULE IS NOT. It relays and it never verifies. There is no crypto here, no look at
 // the passkey store, no check that the credential id in an answer is one the request listed:

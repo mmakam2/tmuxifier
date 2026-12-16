@@ -2,7 +2,7 @@ import fs from 'node:fs';
 
 // Real-time agent state, box -> server.
 //
-// Agent state lives in marker files on the box (~/.tmuxifier-agent/<session>,
+// Agent state lives in marker files on the box (under ~/.tmuxifier-agent/, one per pane,
 // written by the Claude hook, the OpenCode plugin or the OSC reporter) and the
 // server learns it from the status probe, once per statusPollMs. A prompt that
 // is answered between two sweeps was never seen, and a push could lag by a

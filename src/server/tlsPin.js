@@ -1,7 +1,7 @@
 import tls from 'node:tls';
 
 // Shared TLS fingerprint-pinning helpers (TOFU, like ssh accept-new) used by the
-// Proxmox and NetBox API clients.
+// Proxmox, NetBox and UniFi API clients.
 
 // The one subtle piece of pin-mode glue, shared by both HTTP clients: route
 // the request through pinnedSocket so the fingerprint is verified on the

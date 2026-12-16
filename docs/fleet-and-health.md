@@ -58,7 +58,7 @@ already collects — **no extra SSH**. Each box row can show a small sparkline o
 the CPU/memory/disk figures in the row's meta line are always shown), and the sidebar's **Events** button opens an in-app
 timeline of transitions: box went down / recovered / needs login / host key changed, plus
 CPU/mem/disk crossing a warn threshold (default 90%, with hysteresis so a hovering value doesn't
-flap). Unseen events show as a count badge on the button and are marked seen when the panel is
+flap). Unseen events of the kinds whose notification toggle is on show as a count badge on the button (so by default a recovery or a cleared threshold is in the log without raising the count) and are marked seen when the panel is
 opened. Events survive restarts in `data/health-events.json`; the sample series is in-memory
 only. Tune with `TMUXIFIER_HEALTH_HISTORY_MAX`, `TMUXIFIER_HEALTH_EVENTS_MAX`,
 `TMUXIFIER_HEALTH_{CPU,MEM,DISK}_WARN_PCT`, and `TMUXIFIER_HEALTH_HYSTERESIS_PCT`.
@@ -246,14 +246,16 @@ the stylesheet. The token contract and the rules a theme has to respect are in
 
 ## Fleet Command
 
-Click **Fleet** in the sidebar to enter selection mode, tick any number of boxes (or whole tag
-groups), type a command, and **Run**. The command runs once on each selected box over the same
+Click **Fleet Command** in the sidebar to enter selection mode, tick any number of boxes (or whole tag
+groups), type a command, and press **Run on N**. The command runs once on each selected box over the same
 non-interactive SSH path used for status probes, and each box's exit code and output are captured
 centrally. Each run is a **job** held on the server: close the tab and the run keeps going —
-reopen the dashboard and the **Jobs** button lists recent jobs with their per-box results. Jobs
+reopen the dashboard and the **Fleet Jobs** button lists recent jobs with their per-box results, and a running job can be cancelled from its detail view. Jobs
 are persisted to `data/fleet-jobs.json` (last `TMUXIFIER_FLEET_MAX_JOBS`, default 50). The fan-out
 is capped at `TMUXIFIER_FLEET_CONCURRENCY` (default 4) so a fleet-wide run never bursts SSH
-connections. Password-only boxes with no live connection come back as a per-box error (the
+connections; each box's run is cut off after `TMUXIFIER_FLEET_TIMEOUT_MS` (default 15 s), each of
+its output streams is clipped at `TMUXIFIER_FLEET_MAX_OUTPUT_BYTES` (default 64 KiB), and a box in
+the middle of an interactive login is skipped. Password-only boxes with no live connection come back as a per-box error (the
 non-interactive path can't answer a password prompt) — open that box's terminal once to establish
 the connection, then re-run.
 
@@ -262,7 +264,7 @@ you can write a real script rather than a one-liner (⌘/Ctrl+Enter runs it).
 
 Scripts you expect to run again can be **saved**. Give the script a name — and an optional note —
 in the editor and press **Save** (⌘/Ctrl+S), and it joins the rail on the left of the modal, ready
-to load, edit, rename or delete. Saved scripts live in `data/fleet-scripts.json` on the Tmuxifier
+to load, edit, rename or delete (up to 200 scripts; a name of 80 characters, a note of 200). Saved scripts live in `data/fleet-scripts.json` on the Tmuxifier
 host, so they survive a browser change, a different device, and a restart; the job history labels
 each run with the name of the script it came from.
 

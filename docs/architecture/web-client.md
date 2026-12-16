@@ -10,7 +10,11 @@ TypeScript + xterm.js, bundled by Vite. Vitest runs `environment: 'node'` with n
 are split into a pure half (unit-tested) and a DOM half (Playwright).
 
 - **Shell & plumbing** — `main.ts` (boot, login incl. passkey, workspace, stage, provision panel,
-  setup-job viewer; `loadUiSettings()` at boot and after each login path), `api.ts`, `http.ts`
+  setup-job viewer; `loadUiSettings()` at boot and after each login path), `loginRoute.ts` (pure: `decideLogin`
+  answers `redirect` or `page`; it goes straight to the provider only in OIDC mode with exactly
+  one provider, on a fresh boot, with no `?login`, no `?error` and no signed-out flag, so an
+  expired session or a log-out always shows the page and cannot loop through the provider;
+  `SIGNED_OUT_KEY` is the localStorage flag a log-out sets and a login clears), `api.ts`, `http.ts`
   (shared fetch helpers + the `onUnauthorized` seam), `dom.ts` (builders, `openModal` — its
   `closeOnEscape` and `closeOnBackdrop` can each be turned off — and `makeRadio`), `modalRegistry.ts` (body-mounted modals register `close()` for logout teardown),
   `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters).

@@ -60,7 +60,7 @@ export function isSwitchableSession(name: string): boolean {
 // disconnected pane has no live agent worth reporting on. The agent chip is the
 // worst state among the agents `visible` in THIS pane's session, that is, what
 // the terminal shows: agents in the session's other windows (or hidden by a
-// zoom) are on their picker and sidebar rows, not here. An agent with no hook
+// zoom) are on their sidebar rows, not here. An agent with no hook
 // marker has no state and no agent chip: the silence is the cue that the box
 // needs a setup rerun, not a state to invent.
 export function paneHeaderChip(i: PaneHeaderInput): PaneChip | null {

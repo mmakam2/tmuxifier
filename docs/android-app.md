@@ -44,7 +44,8 @@ Sign out only forgets the token locally.
 
 - **Fleet** — one card per box (status dot, distro + cores, RAM + disk) with a row under it for
   every agent running on the box, one per tmux pane. A row is named the way the browser's sidebar
-  names it: the window's number and name, such as `2:build`. When one window holds several agents
+  names it (except beside a pane that runs no agent, where the browser adds a pane number or a
+  session the app leaves out): the window's number and name, such as `2:build`. When one window holds several agents
   the pane's number follows (`2:build.1`), and when the box has agents in several sessions the
   session leads (`work › 2:build`). Each row ends in a state chip: `blocked` (with its cause, as in
   `blocked · permission`), `done` (a finished turn you have not looked at yet), `working` or

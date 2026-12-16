@@ -13,7 +13,8 @@ a change to a module updates its entry here in the same commit.
   absent or a boolean; on a container preset `ha: true` is refused
   (`a container preset cannot be added to HA`), never dropped.
 - `proxmoxStore.js` — `data/proxmox.json`; seals on write, redacts on read
-  (`getHost(id, { withSecret })` is the only decrypting path). A preset record holds only its
+  (the decrypting paths are `getHost(id, { withSecret })` for the token, `listKeys({ withSecret })`
+  for added SSH keys and `getRootPassword({ withSecret })`). A preset record holds only its
   kind's fields; a container record has no `kind` key (read as `'lxc'`), and an update that
   changes the kind is refused. A VM record always carries `ha` (`false` when not sent; a record
   written before the field has none and reads as off); a container record never does.

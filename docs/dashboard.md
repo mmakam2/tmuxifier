@@ -30,7 +30,7 @@ When no terminal is docked, the stage shows a standby dashboard instead of a bla
   cards already carry those, and repeating a gauge told you nothing. Clicking a card opens that
   box's terminal.
 - **Infrastructure readout** — a Proxmox group showing each physical cluster node's health
-  (online lamp, cpu/mem/disk, linked-container tally) and, when NetBox is configured, an
+  (online lamp, cpu/mem/disk, linked-guest tally: running/total, containers and VMs) and, when NetBox is configured, an
   IPAM group with utilization for each IPv4 prefix NetBox knows (first 100).
 
 On a fresh install (no boxes, no services) the dashboard collapses to the original standby
@@ -170,7 +170,7 @@ one. The chip reports library size and job state.
    permissions, so grant only what the card reads: `server.about`, `server.storage`,
    `server.statistics`, `server.versionCheck`, `job.read` and `systemConfig.read`.
 2. In Tmuxifier, open **Settings (⚙) → Services**, add or edit the tile, choose the **Immich**
-   check, and paste the key. Leave the probe URL blank to reuse the tile's own link.
+   check, and paste the key. Leave the API base URL blank to reuse the tile's own link.
 3. Press **Test connection**. It confirms the key and names any permission it could not use.
 
 `server.statistics` and `job.read` are admin-scoped. A key without them still produces a working

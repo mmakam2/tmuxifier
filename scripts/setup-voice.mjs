@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Build whisper.cpp into the repo-local vendor/ directory and download a model,
-// then record both paths in .env. This is the stage-1, command-line half of
-// voice setup; stage 2 adds the same flow behind a Settings tab.
+// then turn voice on in data/voice.json. This is the command-line half of
+// voice setup; Settings -> Voice runs the same flow.
 //
 // Self-contained per the repo principle: everything lands under the repo
 // folder, nothing in $HOME.

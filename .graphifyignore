@@ -7,6 +7,9 @@
 docs/superpowers/
 docs/*-review-*.md
 docs/feature-suggestions-*.md
+# A security scan's dated output folder (report, SARIF, patches): the same kind of
+# record, and it is written at the repo root.
+CLAUDE-SECURITY-*/
 
 # Image material with no queryable structure.
 docs/screenshots/

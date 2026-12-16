@@ -5,7 +5,7 @@ What each file under `data/` holds and how its secrets are handled. Part of
 self-contained principle in `CLAUDE.md` / `AGENTS.md`. A living doc: a new persisted file gets a
 row here in the same commit.
 
-- `data/` — runtime state, every file written `0o600` via `jsonFile.js`:
+- `data/` — runtime state, every JSON state file the server writes going `0o600` through `jsonFile.js`:
 
   | File | Holds | Secret handling |
   |---|---|---|
@@ -31,4 +31,5 @@ row here in the same commit.
   | `local-shell.json` | the Host Shell's shell framework choice (`none`/`omz`/`omb`) | — |
   | `voice.json` | voice enable flag + model choice | — |
   | `known_hosts` (+ `.old`) | the server's own SSH known hosts, in `user-manager` mode only: copied once from `~/.ssh/known_hosts`, then written by ssh and `ssh-keygen -R`, not by `jsonFile.js` (`0600` through the unit's `UMask`) | — |
+  | `fcm-service-account.json`, `google-services.json` | not the server's: the usual places for the two Firebase files an operator sets up for Android push, named by `TMUXIFIER_FCM_CREDENTIALS` and `TMUXIFIER_FCM_APP_CONFIG` (any path the server can see works). The server only reads them: the service account on the first push, then kept in memory until a restart (`fcmPush.js`); the client config on each `GET /api/devices/fcm-config` | the service account holds a **plaintext private key** (keep it `0600`); the client config is public identifiers |
   | `icons/`, `app/`, `cm/` | scraped favicons; the published APK (served by `GET /api/devices/apk`, never committed); SSH ControlMaster sockets | — |

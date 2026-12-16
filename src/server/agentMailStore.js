@@ -106,7 +106,7 @@ export const FILE_REMOVED = Object.freeze([STORAGE_REASON, 'missing']);
 // The close of a thread whose target was an agent Tmuxifier started, when that start never became one.
 export const WORKER_FAILED_REASON = 'worker did not start';
 // The close of a thread whose target was a worker Tmuxifier closed for idleness, and of one whose worker ended
-// some other way. Only the second leaves the peer side's undelivered entries (its report, the note) deliverable
+// some other way. Both leave the peer side's undelivered entries (its report, the note) deliverable
 // on the closed thread (see the header).
 export const WORKER_CLOSED_REASON = 'worker closed';
 export const WORKER_ENDED_REASON = 'worker ended';

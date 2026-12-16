@@ -7,21 +7,28 @@ a change to a module updates its entry here in the same commit.
 ### Fleet Command
 
 - `fleet.js` / `fleetStore.js` — one command across many boxes as a persisted job at
-  `fleetConcurrency`. Commands run under the box's **login shell**. `scriptName` is a frozen
+  `fleetConcurrency`; each box's run ends at `fleetTimeoutMs` (15 s), each stream is clipped at
+  `fleetMaxOutputBytes` (64 KiB), a box mid interactive login is skipped, and a running job can be
+  cancelled (`POST /api/fleet/jobs/:id/cancel`). Commands run under the box's **login shell**. `scriptName` is a frozen
   display label, never re-resolved (an invalid one is dropped, never fails the run).
-- `fleetScriptsStore.js` — saved scripts CRUD (unique names case-insensitively, 65536-char body
-  cap matching the route). Deliberately unsealed. `getScript(id)` returns `null`, never throws.
+- `fleetScriptsStore.js` — saved scripts CRUD (unique names case-insensitively; at most 200
+  scripts, a name of 80 chars, a note of 200, and a 65536-char body cap matching the route). Deliberately unsealed. `getScript(id)` returns `null`, never throws.
 
 
 ### Dashboard services
 
 - `servicesStore.js` / `serviceCheck.js` / `serviceChecker.js` — tile CRUD (`section`, `group`,
   check kind `http|tcp|pihole|truenas|unifi|immich|none`, `icon`), the HTTP/TCP liveness engine
-  (TLS errors tolerated — no credentials sent), and the sweep (`TMUXIFIER_SERVICE_POLL_MS`, ≥5s)
+  (TLS errors tolerated — no credentials sent), and the sweep (`TMUXIFIER_SERVICE_POLL_MS`, ≥5s; 8 tiles at a time; an HTTP/TCP check times out
+  after 5 s, a Pi-hole call after 8 s, the other three kinds after 10 s)
   behind `GET /api/services/status`. Credentials are redacted to `hasPassword`;
   `getServiceSecret` is the only decrypting path. A rejected credential is `auth`, not `down`.
 - `serviceClientRegistry.js` — one API client per service id, rebuilt when its options change,
-  `retain`/`closeAll`. The four integrations below each wrap it in a `*Registry.js`.
+  `retain`/`closeAll`. The four integrations below each wrap it: `piholeRegistry.js`,
+  `truenasRegistry.js`, `unifiRegistry.js` and `immichRegistry.js` only say which tile fields and
+  the sealed secret make that kind's client options, so a changed target, credential or TLS mode
+  replaces the client. Built in `index.js`, handed to the sweep, closed at shutdown; the
+  `/api/services/<kind>/test` routes build throwaway clients instead.
 - `piholeApi.js` — Pi-hole **v6** REST; holds exactly one session (v6 caps them), reused until 80%
   of validity, revoked on shutdown. Read-only.
 - `truenasApi.js` — JSON-RPC over one WebSocket to `wss://<host>/api/current` (REST is gone);

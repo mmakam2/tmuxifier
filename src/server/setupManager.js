@@ -96,8 +96,8 @@ export function createSetupManager({
   pushStatusline = null,
   // Post-setup agent-state hooks push (claudeAgentHooks.js). Default null:
   // an unwired manager skips the step, which is what existing tests
-  // construct. Unlike seed/statusline there is NO options gate — the push is
-  // always-on and the box decides via its own command -v claude check.
+  // construct. Gated like the statusline by the one `claude` tools selection
+  // (wantsClaudeStack); the box then decides via its own command -v claude check.
   pushAgentHooks = null,
   // Post-setup agent mail push (claudeAgentMail.js): tmx, its skill, the mail hooks and the
   // permission rule. Default null: an unwired manager skips the step. Called as

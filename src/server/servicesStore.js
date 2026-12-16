@@ -150,7 +150,7 @@ export function createServicesStore({ dataDir, secretBox = null }) {
     return (await readJson(file, { fallback: { version: 1, services: [] }, validate: valid })).services;
   }
   async function writeAll(services) {
-    // 0o600 because a pihole tile's record carries a sealed app password.
+    // 0o600 because a credentialed tile's record carries a sealed secret.
     await writeJson(file, { version: 1, services }, { mode: 0o600 });
   }
 

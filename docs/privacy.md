@@ -1,6 +1,6 @@
 # Privacy Policy — tmuxifier console (Android app)
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-16_
 
 Tmuxifier is self-hosted software. The Android app ("tmuxifier console", package
 `com.tmuxifier.console`) is a client for a Tmuxifier server that **you** run, on hardware you
@@ -13,9 +13,13 @@ infrastructure, and therefore **collects no data from you whatsoever**.
 - A device token issued by that server during pairing, held in encrypted storage backed by the
   Android Keystore. The token authenticates this device to your own server; it is not known to,
   or usable by, anyone else.
-- Your notification preferences.
+- The name you gave this device when pairing.
+- Text you have typed in the composer and not yet sent, per machine, and your font sizes.
+- When push is on: the FCM registration token last sent to your server, and the Firebase
+  client configuration your server gave the app.
 
-All of it is removed when you uninstall the app.
+All of it is removed when you uninstall the app. Your notification preferences are not kept on
+the device: they are stored on your Tmuxifier server, with this device's record.
 
 ## What the app sends, and to whom
 

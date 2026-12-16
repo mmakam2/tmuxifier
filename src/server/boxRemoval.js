@@ -1,5 +1,5 @@
 // `onRemoved(box)` is awaited once the store no longer lists the box (index.js uses it to drop
-// the box's agent-mail policy and close its threads). It is best-effort: a throw is swallowed
+// every device's view of the box, its worker settings and agent-mail policy, and close its threads). It is best-effort: a throw is swallowed
 // and the removal still answers { ok: true }.
 export function createBoxRemoval({ store, sessions, boxActions, statusChecker = null, onRemoved = null }) {
   return async function removeBox(id) {

@@ -1,8 +1,8 @@
 // Push the Tmuxifier agent-state hook to a box. Structural twin of
 // claudeStatusline.js: a pure remote-installer builder + a small DI pusher,
 // run as a post-setup step. The apply-or-skip decision is made ON THE BOX by
-// a command -v claude presence check — always-on, no option flag (the
-// framework-clamps precedent: run every setup, gate on evidence).
+// a command -v claude presence check; setupManager runs the step only for the
+// `claude` tools selection (wantsClaudeStack).
 //
 // The installer script text goes into ssh argv and interpolates NO input;
 // the hook script bytes arrive on stdin.

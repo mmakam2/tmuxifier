@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 // the credential is hashed rather than stored, so the plaintext lives only
 // inside the client that needs it.
 //
-// The Pi-hole and TrueNAS registries differ solely in which inputs form that
+// The four registries (Pi-hole, TrueNAS, UniFi, Immich) differ solely in which inputs form that
 // fingerprint and how the client is constructed; everything else — the cache,
 // retain, closeAll, and the best-effort close that keeps a dead service from
 // stalling shutdown — lives here.

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readEnvFile, upsertEnvFile } from '../src/server/envFile.js';
 
-// Google auth mode still needs TMUXIFIER_COOKIE_SECRET to sign the session and
+// OIDC mode still needs TMUXIFIER_COOKIE_SECRET to sign the session and
 // oauth cookies, but set-password also writes a password hash. This seeds only
 // the cookie secret, and leaves an existing value untouched.
 export function ensureCookieSecret(file, { makeSecret = () => randomBytes(32).toString('hex') } = {}) {

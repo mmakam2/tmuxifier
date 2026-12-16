@@ -55,7 +55,8 @@ the moment of the close the server drops what the socket sends, and it cuts the 
   `https://` `TMUXIFIER_BASE_EXTERNAL_URL`.
 - `.env` holds the password hash, the cookie secret (it signs the session cookie and derives the
   key for sealed secrets; it does not make a session by itself), `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and
-  `TMUXIFIER_FCM_CREDENTIALS`; `upsertEnvFile` writes it `0o600` — keep that.
+  any OIDC client secret (`TMUXIFIER_FCM_CREDENTIALS` is only a path: the private key is in the
+  file it names); `upsertEnvFile` writes it `0o600` — keep that.
 - WebSocket auth rides the normal cookie path (`@fastify/websocket` v11); the session lookup keeps a manual
   cookie-header parse as a backstop.
 - **Passkeys** share the login rate-limit bucket and return one generic 401 (no credential-id

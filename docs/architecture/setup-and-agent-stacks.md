@@ -20,6 +20,9 @@ a change to a module updates its entry here in the same commit.
   Password-only boxes work only while a ControlMaster is alive. `start(box, options, { waitForSsh,
   readyTimeoutMs })`: `waiting-ssh` probes an authenticated ssh `true` 10 times 3 s apart, or, with
   `readyTimeoutMs` (a provisioned VM), until that deadline on the injected clock; then it runs anyway.
+  Limits: the newest 50 finished jobs are kept as history (a `running` or `needs-interactive`
+  job always), a job's log keeps its last 64 KiB, and the install run and the script phase each
+  time out after 10 min (`setup timed out`, `script timed out`).
 - `aiAuthSeed.js` — opt-in copy of the host's Claude (`TMUXIFIER_CLAUDE_OAUTH_TOKEN`) / Codex
   (`~/.codex/auth.json`, never stored) credentials. Secrets travel stdin-only — never in script
   text, argv, logs, or responses. On the box the Claude token lives only in
@@ -28,7 +31,8 @@ a change to a module updates its entry here in the same commit.
 - `claudeStatusline.js` / `claudeAgentHooks.js` — push `src/server/assets/claude-statusline.sh`
   and `tmuxifier-agent-hook.sh`. Script text interpolates **nothing** (files arrive on stdin);
   the box decides via `command -v claude`; `settings.json` is merged in place (jq → node →
-  python3), hooks remove-then-append so reruns are idempotent and the operator's hooks survive.
+  python3; the statusline push first tries to install a missing `jq`, which the script needs at
+  render time: package manager, `sudo` when not root, best-effort), hooks remove-then-append so reruns are idempotent and the operator's hooks survive.
   The hook writes one `<session>:<state>:<epoch>:<cause>:<%pane>` marker per pane (file
   `<session><%pane>`; split panes share a session, and without `$TMUX_PANE` it falls back to a
   four-field session-wide file, which the server applies to that session's agent panes with no

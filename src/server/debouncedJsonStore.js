@@ -2,8 +2,8 @@ import path from 'node:path';
 import { readJsonSync, writeFileAtomic } from './jsonFile.js';
 
 // The debounced-write JSON persistence behind the persisted job managers
-// (fleet, setup, provision, lifecycle) — previously four byte-identical
-// copies. save() serializes eagerly and coalesces disk writes: while a write
+// (fleet, setup, provision, lifecycle, voice install, APK build) — the first
+// four were once byte-identical copies. save() serializes eagerly and coalesces disk writes: while a write
 // is in flight, later saves just replace `pending`, and flush() loops until
 // nothing is pending. whenIdle() resolves once no write is pending or in
 // flight — the graceful-shutdown seam registerShutdownFlush awaits.

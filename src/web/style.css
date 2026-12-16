@@ -859,8 +859,8 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
   .hsp-modal .modal-actions button { width: 100%; }
 }
 @media (pointer: coarse) { .hsp-modal .modal-actions button { min-height: 44px; } }
-/* 640px: seven tabs of legend type need ~570px; the strip also wraps as the
-   backstop so a narrow viewport degrades to two tab rows, never clipped tabs. */
+/* 640px: sized when the strip held seven tabs (~570px of legend type). It holds ten
+   now and wraps: a second tab row, never clipped tabs. */
 .modal.settings-modal { width: 640px; max-height: 86vh; }
 .settings-modal .pve-tabs { flex-wrap: wrap; }
 .settings-modal .settings-section { display: flex; flex-direction: column; gap: 10px; }

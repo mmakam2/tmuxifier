@@ -73,12 +73,13 @@ works against any operator's Firebase project. An operator enabling push for the
 
 1. Firebase console → create a (free) project → add an **Android app** with package name
    `com.tmuxifier.console` (no SHA-1 needed) → download `google-services.json`. Put it on the
-   **server box** (outside the repo, e.g. `/root/secrets/`) and set
-   `TMUXIFIER_FCM_APP_CONFIG=<path>` in `.env`. These are public client identifiers — the
+   **server box**, inside the Tmuxifier folder (`data/google-services.json`: `data/` is
+   gitignored, and the sandboxed unit cannot read a path elsewhere), and set
+   `TMUXIFIER_FCM_APP_CONFIG=./data/google-services.json` in `.env`. These are public client identifiers — the
    server just hands them to enrolled devices. (`app/google-services.json.example` shows the
    file's shape; the build itself never reads it.)
 2. Project settings → Service accounts → generate a private key; save it beside the first
-   file and set `TMUXIFIER_FCM_CREDENTIALS=<path>`. This one IS a secret — it can send push
+   file (`data/fcm-service-account.json`, mode `0600`) and set `TMUXIFIER_FCM_CREDENTIALS` to it. This one IS a secret — it can send push
    as the Firebase project; treat it like the cookie secret.
 3. Grant the service account the **Firebase Cloud Messaging API Admin** role in Google Cloud
    IAM (a fresh project's auto-created roles are not sufficient; sends 403 without it).

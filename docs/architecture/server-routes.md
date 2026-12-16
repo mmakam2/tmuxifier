@@ -7,12 +7,13 @@ a change to a module updates its entry here in the same commit.
 ### `server.js` — Fastify app
 
 Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live` WebSockets. Notable routes
-(gates per the load-bearing rules above):
+(gates per the load-bearing rules in `CLAUDE.md`):
 
 - **Auth.** `requireAuth` is async: the session cookie first (signed, and its value a token
   `sessionStore.js` knows: a correctly signed value the store never issued is refused), then `Authorization: Bearer
   <device token>` (sets `req.deviceId` and enforces the default-deny `DEVICE_ALLOWED_ROUTES`
-  allowlist — Android + MCP routes only, with `PATCH /api/boxes/:id` restricted to `sessionName`,
+  allowlist: the Android and MCP routes, plus four reads neither calls today (`GET /api/me`,
+  `GET /api/devices/apk`, `GET /api/devices/apk/info`, `GET /api/boxes/:id/setup`), with `PATCH /api/boxes/:id` restricted to `sessionName`,
   which for a device sets its own view of the box and never the box's default (400 for a name
   outside `SESSION_NAME_RE`, never rewritten; no PTY group is closed, only that device's sizing
   client), and `POST /api/proxmox/lifecycle-jobs` to power actions; `seedAiAuth` is refused on setup and
@@ -24,7 +25,8 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
 - **Setup.** `POST /api/boxes/:id/setup`, `GET /api/setup[/:id]`, `GET /api/boxes/:id/setup`;
   `/term?mode=provision` is the interactive fallback for sudo/password boxes, reporting via
   `setupManager.markInteractiveResult`. `GET /api/ai-auth/status` feeds the readiness rows.
-- **tmux.** `POST /api/boxes/:id/sessions` creates a detached session (via
+- **tmux.** Sessions, window, kill and `pane-kind` answer 409 `box setup is still running`
+  while that box's setup job is `running`. `POST /api/boxes/:id/sessions` creates a detached session (via
   `buildEnsureSessionRemote` with the box's `startupCommand`). `POST /api/boxes/:id/window`
   `{ session, windowId, paneId? }` runs `select-window` — no reattach needed, every attached client
   follows — and with `paneId` also focuses that pane (`buildSelectPaneRemote`; 502 when the pane is
@@ -60,9 +62,11 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   capture); such a sized capture also zooms a split pane and restores it when that client exits
   (`phoneZoom.js`), fired and never awaited, and its `windowState` is never answered. `POST /api/boxes/:id/keys` — exactly one of literal text (`sanitizeSendText`), a
   `NAMED_KEYS` key, or `wheel` (SGR wheel reports; `exit 93` → 409 unless the pane has SGR mouse
-  tracking on). `POST /api/boxes/:id/pane-kind` is the mic button's link-vs-dictate verdict.
+  tracking on). `POST /api/boxes/:id/pane-kind` is the mic button's link-vs-dictate verdict: the web client's
+  alone (browser session only, absent from `DEVICE_ALLOWED_ROUTES`), and it takes `__local__` too.
   An optional `pane=%N` (`PANE_ID_RE`, 400 otherwise; 403 for a device token; 404 when the latest
-  sample has no such agent pane) captures that pane by its exact target, its session and window
+  sample has no such agent pane; 400 when the sample's session name or window id for that pane
+  cannot be an exact target, `SESSION_NAME_RE` / `WINDOW_ID_RE`, never rewritten) captures that pane by its exact target, its session and window
   taken from the server's own sample, ignores `cols`/`rows` and answers that pane's state. The
   removed `session` parameter is refused, not ignored: 400 naming `pane` for a browser session,
   403 for a device token (neither the app nor the MCP server sends it).
@@ -70,7 +74,7 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   session only, the `local` session only, never creates it, 502 on a failed capture.
 - **Devices.** `GET /api/devices/apk[/info]` (absent = `available: false`),
   `GET /api/devices/fcm-config`, `POST/GET /api/devices/apk/build` (`apkBuild.js`: single-flight
-  Gradle build, browser-session only; overwrites `data/app/`, so on a server serving the
+  Gradle build, its jobs kept in `data/apk-build-jobs.json` by `apkBuildStore.js`, a debounced store like the other job stores so a reload mid-build finds the running job; browser-session only; overwrites `data/app/`, so on a server serving the
   Play-signed build it swaps the signature). In `user-manager` its `run` is `apkRunVia(hostRunner)`:
   Gradle runs outside the sandbox with the service user's own environment (`android/local.properties`,
   not `ANDROID_HOME` in the unit), and an unreachable manager ends the job with
@@ -114,6 +118,15 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `ATTACH_NO_SESSION_EXIT` (94) having created nothing, and the browser drops the pane's override
   and reopens on the box's own session. Any other exit, a session that ended while attached
   included, is the ordinary `1000`; the reconnect after it is what finds the session gone.
+- **Other closes the server sends.** All three sockets: `1008 'forbidden origin'`,
+  `1008 'unauthorized'` (`admitSocket`), `1008 'logged out'` (Sessions, below). `/term`:
+  `1008` with `unknown box`, `invalid tools`, `invalid session`, `setting up`,
+  `provision not supported for local shell` or `host shell unavailable`, and a bare `1011` when
+  the open or the provision throws. `/voice-link`: `1008 'unknown box'`, `1008 'setting up'`,
+  `1011 'voice link unavailable'`, and its own `4001`-`4004`
+  ([setup-and-agent-stacks.md](setup-and-agent-stacks.md)). `/live`: `1011 'live unavailable'`,
+  `1013 'too many live clients'`, and `4000 'renew'` (`liveHub.js`): the same number as
+  `TERM_RELEASE_CODE` with another meaning, on another socket and in the other direction.
 - **Sessions.** Each sign-in (`POST /api/login`, the OIDC callback, the passkey login) starts a
   session through one function, `startSession`, and sets the cookie to its token. `POST
   /api/logout` needs no session and answers 200 with or without one (a foreign Origin is still

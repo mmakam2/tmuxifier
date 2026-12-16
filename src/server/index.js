@@ -80,7 +80,6 @@ import { resolveVoicePaths } from './voicePaths.js';
 // A config that refuses to load (an unknown TMUXIFIER_HOST_RUNNER) is one line, not a stack trace.
 const config = loadStartupConfig();
 if (!config) process.exit(1);
-config.configPath = path.resolve('config.json');
 const cfgError = reportConfig(config);
 if (cfgError) {
   console.error(cfgError);
@@ -144,7 +143,7 @@ const voiceStore = createVoiceStore({ dataDir: config.dataDir });
 // voiceStore so a Settings change applies without a restart.
 const uiSettingsStore = createUiSettingsStore({ dataDir: config.dataDir });
 // Held in a named binding rather than constructed inline: it is a debounced store
-// like the four job stores, so the shutdown flush below has to be able to await
+// like the six job stores, so the shutdown flush below has to be able to await
 // its whenIdle(). Inline, it could not be — and a SIGTERM landing during a
 // finished install's final write reloaded that install as `interrupted`.
 const voiceInstallStore = createVoiceInstallStore({ dataDir: config.dataDir });
@@ -565,7 +564,7 @@ proxmoxInventory.setActiveJobGuard((boxId) => lifecycleManager.hasActiveJob(boxI
 // Health history rides on the status poll: each snapshot is projected into a
 // rolling per-box series (in-memory) and an edge-triggered events log
 // (persisted). Browser notifications are delivered client-side from that log
-// (src/web/main.ts pollHealth) — onEvent is an unused server-push seam.
+// (src/web/main.ts pollHealth) — onEvent is the server-push seam (FCM and the live nudge, below).
 const healthEventsStore = createHealthEventsStore({ dataDir: config.dataDir });
 const history = createHealthHistory({
   maxSamples: config.healthHistoryMax,
@@ -580,7 +579,7 @@ const history = createHealthHistory({
   load: () => healthEventsStore.load(),
   save: (events) => healthEventsStore.save(events),
 });
-// FCM push to enrolled Android devices: agent-input/agent-done events become
+// FCM push to enrolled Android devices: agent-blocked/agent-input/agent-done events become
 // lock-screen notifications. Unset credentials = feature off; a send failure
 // is logged inside notify() and can never disturb the poll loop.
 if (config.fcmCredentials) {
@@ -737,13 +736,13 @@ app.listen({ host: config.bindAddress, port: config.port })
     registerShutdownFlush({
       flush: [
         ...[fleetStore, setupStore, provisionStore, lifecycleStore, voiceInstallStore, apkBuildStore].map((s) => () => s.whenIdle()),
-        // Revoke Pi-hole and TrueNAS sessions rather than leak one per configured
-        // service across every restart — Pi-hole v6 caps how many can be live at
-        // once, and a TrueNAS socket left open is a session left authenticated.
         () => history.whenIdle(),
         // A sign-out the session file never got would be undone by this very
         // restart: one more try at it (sessionStore.js).
         async () => sessionStore.flush(),
+        // Revoke Pi-hole and TrueNAS sessions rather than leak one per configured
+        // service across every restart — Pi-hole v6 caps how many can be live at
+        // once, and a TrueNAS socket left open is a session left authenticated.
         () => piholeRegistry.closeAll(),
         () => truenasRegistry.closeAll(),
         // The UniFi client holds no server-side session, but retiring it here

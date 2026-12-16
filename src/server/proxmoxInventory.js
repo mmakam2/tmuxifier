@@ -3,8 +3,8 @@ import { macOfNet0, cleanGuestName, fingerprintComplete } from './proxmoxParams.
 
 const targetKey = (link) => `${link.hostId}\u0000${link.node}\u0000${Number(link.vmid)}`;
 const normalizeState = (status) => status === 'running' ? 'running' : status === 'stopped' ? 'stopped' : 'unknown';
-// Parity with proxmoxValidate.js's client-supplied node check (assertProxmoxLinkInput,
-// proxmoxValidate.js:97) — the cluster payload is untrusted input too, so a malformed/garbage
+// Parity with proxmoxValidate.js's client-supplied node check (assertProxmoxLinkInput)
+// — the cluster payload is untrusted input too, so a malformed/garbage
 // node from it must never reach the stored link or the display.
 const SAFE_NODE = /^[A-Za-z0-9_.-]+$/;
 const GUEST_TYPES = new Set(['lxc', 'qemu']);

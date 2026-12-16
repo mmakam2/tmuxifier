@@ -23,7 +23,7 @@ a change to a module updates its entry here in the same commit.
   Pane rows with no session rows are an unknown listing (no `panes`), not an empty box. Numbers
   and names from box output drop, never rewritten: a window or pane index that is not a plain
   decimal of at most 6 digits drops its row, a marker whose ts is not a positive safe integer or
-  whose session name breaks the session-row rules drops the marker. `cleanWindowName` strips C0/C1 and bidi controls; `__NO_TMUX__` matches as a whole line.
+  whose session name breaks the session-row rules drops the marker. `cleanWindowName` strips C0, DEL and bidi controls and keeps 64 chars; `__NO_TMUX__` matches as a whole line.
   Session rows must have the `STATUS_FMT` shape (≤200; a name with controls or over 256 chars
   drops, never rewritten); a failed probe's ssh error keeps its last 1024 chars, controls stripped.
   `checkAgents` runs `AGENT_REMOTE` — the probe minus the metrics block and the OSC sweep — and
@@ -41,7 +41,9 @@ a change to a module updates its entry here in the same commit.
   mail hub and the worker rules share; its patterns are kept identical to the OpenCode plugin's
   pane check and (pinned by a test) to the OSC reporter's `OSC_AGENTS`.
 - `statusPoller.js` — the single server-side poll loop (`statusPollMs`) behind `/api/status`, so
-  SSH volume is independent of open tabs; `probeOne` for on-demand refresh. The ordering rule's
+  SSH volume is independent of open tabs; `probeOne` for on-demand refresh; `refreshUntil(boxId)`, after a lifecycle
+  action brings a guest up, runs `probeOne` every 5 s, the box's failure backoff reset before
+  each, until the box is reachable or 180 s pass (one loop per box). The ordering rule's
   `settle` keeps `sessions`, `panes` and `paneMarks` together. Folds the Host Shell into history
   as `__local__` without putting it in the snapshot, narrowed (`ownOnly`) to the `local`
   session's sessions, panes and marks. `refreshAgents(boxId)` is the
@@ -78,7 +80,7 @@ a change to a module updates its entry here in the same commit.
   connections per origin for every open tab. `index.js` publishes on `history.onEvent` and
   `history.onChange`, deduped per event-loop turn.
 - `healthHistory.js` / `healthEventsStore.js` — rolling samples per box and edge-triggered events
-  (down/up/needs-auth/threshold/agent-blocked/agent-input/agent-done) in `data/health-events.json`.
+  (down/up/needs-auth/key-changed/threshold/threshold-clear/agent-blocked/agent-input/agent-done) in `data/health-events.json`.
   `recordAgents(box, status)` is the between-sweeps update: it rewrites the box's latest sample
   in place (no new point, metrics and time kept) and runs only `agentEdges`, never the metric
   thresholds (cpu needs two consecutive *sweep* samples). Its edge baseline is bridged across a

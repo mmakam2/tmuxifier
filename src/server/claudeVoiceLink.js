@@ -12,12 +12,12 @@
 //     without owning `default`.
 //  2. ~/.tmuxifier-voice/mic, the capture device — a SYMLINK, not the FIFO.
 //     Absolute path, resolved on the box from $HOME, because alsa-lib does
-//     not expand ~ in `infile`. Idle it points at /dev/zero; the writer
+//     not expand ~ in `infile`. Idle it points at an absent path, mic.absent; the writer
 //     (voiceWriter.js) swaps it onto the real FIFO, ~/.tmuxifier-voice/
 //     mic.fifo, only while it is alive. A FIFO with no writer BLOCKS the
 //     reader's open() forever, which hung every Claude Code Space press on a
-//     prepared box with nothing linked; /dev/zero answers with silence at
-//     once and Claude's own silence detection ends the recording.
+//     prepared box with nothing linked; an absent path fails the open at
+//     once (never /dev/zero: see step 3 of the script below).
 //  3. Claude's settings.json: a SessionStart hook running ensure.sh (so the
 //     resident silence feeder — see voiceWriter.js — is restarted after a
 //     reboot), merged remove-then-append like the agent hooks; and

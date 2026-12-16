@@ -414,7 +414,7 @@ actions.
 **Linking is explicit.** A provisioned guest, container or VM, is linked automatically (see
 [Proxmox provisioning](#proxmox-provisioning) above); any other box — container or VM — is linked
 by hand in **Edit box → Box → Proxmox association** (pick host → node → guest, listed
-with a CT/VM label and sorted by VMID; already-linked targets are disabled). Unlinking there never
+with a CT/VM label and sorted by VMID; already-linked targets and templates are disabled). Unlinking there never
 stops or destroys the guest — it only drops Tmuxifier's record. **Importing boxes never restores
 lifecycle authority:** an imported box starts unlinked and must be re-linked deliberately before any
 power or deprovision action is offered.
@@ -466,10 +466,11 @@ it differs (a plain rename of the same guest is just picked up).
 
 **Actions** live in the Proxmox hub's **Guests** tab (each row carries a **CT** or **VM** badge, and
 the search box filters on it too — type `vm` or `ct` to narrow the list), gated by state: a stopped
-guest offers **Start** and **Deprovision**; a running one offers **Shutdown**, **Stop** (a forceful
+guest offers **Start** and **Deprovision**; a running one offers **Shutdown**, **Stop now** (a forceful
 immediate stop), **Reboot**, and **Deprovision**; a guest PVE can't find offers **Deprovision** as a
 local-only link cleanup, refused while the guest might have moved to another cluster (see above).
-Each action runs as a pollable job.
+Each action runs as a pollable job. A linked guest that has become a template shows a
+**TEMPLATE** badge and offers only **Edit link**: every action on a template is refused.
 
 **Shutdown on a VM needs a way to receive it.** Proxmox sends a shutdown request as an ACPI
 power-button event; any guest OS running `acpid` or a systemd equivalent handles that with no extra

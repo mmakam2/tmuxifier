@@ -64,10 +64,10 @@ To let the agent on `orders` send work to the agent on `billing`:
 4. **Edit `billing`.** Tick **Agents here may receive**. Its `from:` list already shows `orders`.
    **Save.** The tick in step 3 never turns on the other box's switches; this step does.
 5. **Check.** Reopen either dialog. On `orders` the line for the pair reads `billing   send ✓`,
-   and the last line of the section reads `Tools installed · socket connected · 1 session
+   and the status line beside the section's heading reads `Tools installed · socket connected · 1 session
    listening` once a Claude Code or OpenCode session on that box is listening for mail.
 
-The section's last line reads `Tools not installed: run setup on this box` while `tmx` is not on
+That status line reads `Tools not installed: run setup on this box` while `tmx` is not on
 the box. A switch turned on in the same Save that installs the tools shows it for the moment the
 setup job takes; the line follows the job as soon as its `agent-mail` step reports done. Tools
 installed some other way are noticed when a session on the box starts listening, or at the
@@ -1458,13 +1458,13 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   shared by all of one user's windows, and messaging is built on that.
 - **After setup installs or updates the plugin, OpenCode projects that were already open may
   need an OpenCode restart** before they receive mail.
-- **Tmuxifier keeps at most 1000 threads.** There is no limit on how many messages a thread
-  carries or how many threads a pair starts. When a new thread would be the 1001st, the
+- **Tmuxifier keeps at most 1000 threads.** A thread keeps its newest 500 messages; there
+  is no limit on how many threads a pair starts. When a new thread would be the 1001st, the
   longest-idle closed threads are deleted first, then the longest-idle open ones (each closed
   with the reason `storage limit` and deleted in the same step; an agent still waiting on one
-  is told `closed: storage limit`). A thread with activity in
-  the last hour is never removed this way. If all 1000 are that recent, the new thread is
-  refused (`refused: the mail store is full, …`) and listed under **Refused** until one has
+  is told `closed: storage limit`). An open thread with activity in
+  the last hour is never removed this way (a closed one can be, however recent). If all 1000 are
+  open and that recent, the new thread is refused (`refused: the mail store is full, …`) and listed under **Refused** until one has
   been idle for an hour; replies in existing threads are not affected. The same clean-up runs
   when Tmuxifier starts and once a day, along with deleting threads idle for 30 days.
 - **A mail-started turn that ends while a subagent's permission dialog is open** reads as
@@ -1539,10 +1539,10 @@ No `agent-mail` line at all: neither **Claude Code** nor **OpenCode** was ticked
 | `Messaging is off` | Both switches are off |
 | `Socket not connected: box unreachable` | Tmuxifier cannot reach the box right now |
 | `Tools not installed: run setup on this box` | `tmx` was not on the box when Tmuxifier last looked; rerun setup with **Claude Code** or **OpenCode** ticked. See [step 1](#turning-it-on-for-two-boxes) |
-| `Tools installed · socket connected · 2 sessions listening` | Working; the count is of the Claude Code and OpenCode panes on the box listening for mail (`no sessions listening` when there are none) |
+| `Tools installed · socket connected · 2 sessions listening` | Working (`Socket connected · 2 sessions listening` until Tmuxifier has looked for the tools); the count is of the Claude Code and OpenCode panes on the box listening for mail (`no sessions listening` when there are none) |
 | `Socket not connected: shares a connection with <name>` | Another box record uses the same SSH connection; see [Limits](#limits-in-this-version) |
 | `Socket not connected: connection not resolved` | Tmuxifier could not work out this box's SSH connection from its settings and your SSH config; check its host, user, port and jump host |
-| `Socket not connected: waiting for <name>'s connection to resolve` | No new socket is set up on any box until every box with messaging on resolves; fix the named box |
+| `Socket not connected: waiting for <name>'s connection to resolve` | (With two boxes `<a> and <b>'s connections`, with more `<a>, <b> and N more's connections`.) No new socket is set up on any box until every box with messaging on resolves; fix the named box |
 | `Socket not connected: forward failed` or `not verified` | Putting the socket on the box failed; it is tried again after 30 seconds, then at doubling intervals up to 30 minutes |
 | `Socket not connected: bad home` | The box user's home directory is not a plain path of letters, digits, `_`, `.`, `/` and `-`, or is longer than 80 characters |
 | `Socket not connected: listen failed` or `socket path too long` | Tmuxifier could not open the box's socket on its own side, under `data/mail/`; a data directory with a very long path is too long for a socket |
@@ -1676,7 +1676,7 @@ What the agent is told, and what to change:
 | `refused: this thread is closed. Do not start a new thread for the same matter; tell your operator instead.` | The thread was stopped or lost its permission (the next line says which). The agent is told to come to you rather than start another. Such a closed thread also refuses every `tmx fetch` of its files |
 | `closed: the worker has ended. If the work is still needed, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".` (or `closed: the worker was closed after sitting idle. Your operator did not stop this work. If there is more of it, send it to a fresh agent in a new thread: tmx send --fresh <box> "the task".`) | A reply on a thread whose worker ended, or was closed for sitting idle, by the agent that gave it the work, or a fetch there of a file that is not one of the worker's. More work goes to a fresh agent; nothing to change. See [A worker that is gone](#a-worker-that-is-gone) and [Closing idle workers](#closing-idle-workers) |
 | `closed: the worker has ended. The agent that gave you this work has ended and expects nothing more. If the work mattered, tell your operator.` (or `closed: the worker was closed after sitting idle. …`) | The same, read by the other agent of a thread the worker itself started |
-| `refused: the mail store is full, so no new thread can be started; tell your operator` | 1000 threads, all active within the last hour; see [Limits](#limits-in-this-version) |
+| `refused: the mail store is full, so no new thread can be started; tell your operator` | 1000 open threads, all active within the last hour; see [Limits](#limits-in-this-version) |
 | `refused: this session is not part of that thread` | Only the two sessions of a thread may post to it, read it or fetch its files. A `tmx fetch` of a file id that does not exist, or of a file of a dropped message the session never received, reads the same |
 | `refused: an attached file is no longer held by Tmuxifier; attach the file again` | An uploaded file waits for its message at most 10 minutes after the session's last finished upload, and a sixth upload of one session replaces its oldest. Run the same `tmx send` or `tmx reply` again: it uploads the files again |
 | `refused: the file store is full of files sent within the last hour; try again later, or tell your operator` | The new files would take the attached files over `TMUXIFIER_AGENT_MAIL_FILES_MAX_GB`, and removing every file sent more than an hour ago would not make room (see [the file limits](#limits)). Wait, or raise the setting |

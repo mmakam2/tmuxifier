@@ -47,4 +47,5 @@ naming rule, counting the sample's `panes` as the browser does, `agentEntryOf`/`
 `loadConfig()` → default bind; token: `TMUXIFIER_MCP_TOKEN` → token file; trusts the repo's own TLS
 cert additively whenever the resolved URL is this repo's endpoint), `index.js` (redirects
 `console.log` to stderr first — stdout is the protocol). Tool descriptions mark box output as
-untrusted data. Full-stack test: `test/helpers/mcpStdio.js`'s `spawnMcp`.
+untrusted data. `scripts/mcp-enroll.js` (`npm run mcp-enroll`) posts `/api/devices/enroll` and
+writes `data/mcp-token.json` (`0600`, `{ id, name, token, url }`; `config.js` reads the `url` back). Full-stack test: `test/helpers/mcpStdio.js`'s `spawnMcp`.

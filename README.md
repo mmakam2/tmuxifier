@@ -154,8 +154,8 @@ With an optional root-side install a passkey can also approve `sudo` in the Host
 
 ## Architecture
 
-One Node process serves everything: a Fastify server hosts the REST API, the `/term` and
-`/live` WebSockets, and the static web bundle. The browser side is a single-page TypeScript
+One Node process serves everything: a Fastify server hosts the REST API, the `/term`,
+`/voice-link` and `/live` WebSockets, and the static web bundle. The browser side is a single-page TypeScript
 app; each terminal is an xterm.js pane fed by its own per-viewer PTY on the server, which
 shells out to **your** OpenSSH client — Tmuxifier stores no SSH secrets — and attaches a
 tmux session that lives on the box. The Android app and the MCP server are further clients
@@ -175,7 +175,7 @@ flowchart LR
       TERM["Per-viewer terminal PTYs"]
       AGENT["Agent state<br/>watch streams · seen watermark ·<br/>live push · FCM"]
       MAIL["Agent mail hub<br/>policy-gated threads"]
-      JOBS["Persisted job managers<br/>box setup · Fleet Command ·<br/>provision · lifecycle · voice install"]
+      JOBS["Persisted job managers<br/>box setup · Fleet Command ·<br/>provision · lifecycle · voice install ·<br/>Android app build"]
       POLL["Status poller · health events ·<br/>service checks (HTTP/TCP, Pi-hole,<br/>TrueNAS, UniFi, Immich)"]
       PROX["Proxmox + NetBox API clients<br/>(TLS pinned, tokens sealed)"]
       VOICE["Voice dictation<br/>local whisper.cpp — audio<br/>never leaves the host"]
@@ -191,7 +191,7 @@ flowchart LR
     LAN["LAN services"]
   end
 
-  SPA -->|"REST /api/* · WebSocket /term, /live"| AUTH
+  SPA -->|"REST /api/* · WebSocket /term, /voice-link, /live"| AUTH
   APP & MCPC -->|"REST /api/* · device token"| AUTH
   AUTH --> TERM & AGENT & MAIL & JOBS & POLL & PROX & VOICE
   TERM & AGENT & JOBS & POLL -->|"ssh"| SSHC
@@ -203,7 +203,7 @@ flowchart LR
 ```
 
 Long-running work — box setup, Fleet Command runs, Proxmox provisioning and lifecycle,
-the voice install — runs as persisted server-side jobs, so it survives the tab (and the
+the voice install, the Android app build — runs as persisted server-side jobs, so it survives the tab (and the
 network) that started it. Status probes and service checks likewise run on a server-side
 interval and serve a cached snapshot, so SSH and API traffic stays flat no matter how many
 dashboard tabs are open; agent state changes arrive between sweeps through one resident watch
@@ -220,6 +220,7 @@ in [docs/architecture/](docs/architecture/README.md).
 | [Agent messaging](docs/agent-messaging.md) | turning it on for two boxes, what agents type, sending files, the Messages drawer, stopping a thread, limits |
 | [MCP server](docs/mcp.md) | enrolling, registering with Claude Code, the tool reference, what it cannot do |
 | [Android app](docs/android-app.md) | getting the app, pairing, push notifications |
+| [Privacy policy](docs/privacy.md) | what the Android app stores and sends |
 | [Terminal features](docs/terminal.md) | splits, agent switcher, uploads & clipboard, voice dictation, voice link, host shell, reconnect |
 | [Status, health & Fleet Command](docs/fleet-and-health.md) | rate-limit-safe probing, health and agent events, fleet jobs, themes |
 | [Proxmox](docs/proxmox.md) | Container and VM provisioning, VM templates, guest lifecycle, re-address, deprovision |
@@ -433,7 +434,7 @@ Each installs via its upstream bootstrap script and is skipped if already presen
 
 ## Development
 ```bash
-npm run dev    # vite + node --watch, proxying /api and /term to the backend
+npm run dev    # vite + node --watch, proxying /api, /term and /live to the backend
 npm test       # unit + integration (Vitest)
 npm run test:e2e
 ```

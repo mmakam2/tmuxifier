@@ -13,7 +13,7 @@ import { resolveScreenTheme, onThemeChange } from './theme';
 import type { PaneConn } from './paneHeader';
 import { TERM_RELEASE_CODE, TERM_NO_SESSION_CODE } from './termClose';
 
-// Phone mode raises the terminal font two steps for touch legibility. Checked
+// Phone mode raises the terminal font one step for touch legibility. Checked
 // once per openTerminal call: a mid-session flip across the breakpoint keeps
 // the open terminal's size (accepted in the phone-mode spec).
 function phoneCoarse(): boolean {
