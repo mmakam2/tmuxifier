@@ -106,9 +106,6 @@ test('logout closes every live stream, and the revoked cookie cannot reconnect',
   const ws = new WebSocket(`ws://127.0.0.1:${port}/live`, { headers: { cookie } });
   await opened(ws);
   const closed = closeOf(ws);
-  // Session values carry whole-second issue times; step past the login second
-  // so the watermark is strictly after it.
-  await new Promise((r) => setTimeout(r, 1100));
   const res = await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie } });
   expect(res.statusCode).toBe(200);
   expect(await closed).toEqual({ code: 1008, reason: 'logged out' });

@@ -31,34 +31,11 @@ export async function verifyPassword(password, stored) {
   }
 }
 
-// Session lifetime, shared by the cookie's browser-side maxAge and the
-// server-side issued-at check below. The signed value used to be the constant
-// 'ok' — identical for every login, forever — so a cookie captured once (HAR
-// file, backup, shoulder-surfed devtools) authenticated until the cookie
-// secret was manually rotated. Embedding the issue time makes a captured
-// cookie expire server-side even if the client ignores maxAge.
+// Session lifetime, shared by the cookie's browser-side maxAge and the expiry
+// sessionStore.js gives each session, so a cookie the browser keeps past its
+// maxAge is still refused. What the cookie carries is that store's token: this
+// module no longer makes or judges a session value.
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
-
-// Allow a small backwards clock step (e.g. an NTP correction right after a
-// login) without bouncing a just-minted session back to the login screen.
-const CLOCK_SKEW_SECONDS = 300;
-
-export function sessionValue(now = Date.now()) {
-  return `ok.${Math.floor(now / 1000)}`;
-}
-
-export function sessionValueValid(value, now = Date.now(), { notBeforeMs = 0 } = {}) {
-  const m = /^ok\.(\d{1,12})$/.exec(String(value ?? ''));
-  if (!m) return false; // includes the legacy constant 'ok' — re-login once
-  const issuedSeconds = Number(m[1]);
-  // Server-side revocation watermark: logout advances it, so a cookie captured
-  // before the logout stops validating even though it is stateless. Compared
-  // at second granularity (the value's resolution), so a re-login in the same
-  // second as the logout still works.
-  if (notBeforeMs && issuedSeconds < Math.floor(notBeforeMs / 1000)) return false;
-  const ageSeconds = Math.floor(now / 1000) - issuedSeconds;
-  return ageSeconds >= -CLOCK_SKEW_SECONDS && ageSeconds <= SESSION_TTL_SECONDS;
-}
 
 export function cookieOptions(secure) {
   return { httpOnly: true, sameSite: 'lax', secure: !!secure, path: '/', signed: true, maxAge: SESSION_TTL_SECONDS };

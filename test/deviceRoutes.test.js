@@ -6,8 +6,9 @@ import { buildServer } from '../src/server/server.js';
 import { createStore } from '../src/server/store.js';
 import { createDeviceStore } from '../src/server/deviceStore.js';
 import { createPasskeyStore } from '../src/server/passkeyStore.js';
-import { hashPassword, sessionValue } from '../src/server/auth.js';
-import { Signer } from '@fastify/cookie';
+import { hashPassword } from '../src/server/auth.js';
+import { createSessionStore } from '../src/server/sessionStore.js';
+import { sessionCookie } from './helpers/sessionCookie.js';
 
 let app, dir, deviceStore;
 beforeEach(async () => {
@@ -233,8 +234,10 @@ test('fcm-config serves the operator client config, auth-gated, absent-fails-sof
 });
 
 test('OAuth mode: password enroll still 501s but a pairing code enrolls', async () => {
-  // OIDC-mode app has no /api/login; forge the session cookie the way the
-  // server would sign it (same secret) — the only test in the file needing it.
+  // OIDC-mode app has no /api/login to sign in through, so the session is made
+  // in the store the server is built with (test/helpers/sessionCookie.js) —
+  // the only test in the file needing it.
+  const sessionStore2 = createSessionStore({ dataDir: dir });
   const config2 = {
     bindAddress: '127.0.0.1', port: 0, hostKeyPolicy: 'accept-new', graceSeconds: 45,
     cookieSecret: 'test-secret', dataDir: dir, localShell: 'none',
@@ -247,10 +250,9 @@ test('OAuth mode: password enroll still 501s but a pairing code enrolls', async 
   const app2 = buildServer({
     config: config2, store: createStore({ dataDir: dir }), sessions: sessions2,
     statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
-    passkeyStore: createPasskeyStore({ dataDir: dir }), deviceStore,
+    passkeyStore: createPasskeyStore({ dataDir: dir }), deviceStore, sessionStore: sessionStore2,
   });
-  const signed = new Signer(['test-secret']).sign(sessionValue());
-  const h = { cookie: `tmuxifier_session=${encodeURIComponent(signed)}` };
+  const h = { cookie: sessionCookie(sessionStore2, 'test-secret', 'oidc') };
   expect((await app2.inject({ method: 'POST', url: '/api/devices/enroll', payload: { password: 'pw', name: 'x' } })).statusCode).toBe(501);
   const { code } = (await app2.inject({ method: 'POST', url: '/api/devices/pair', headers: h })).json();
   const ok = await app2.inject({ method: 'POST', url: '/api/devices/enroll', payload: { code, name: 'Fold' } });

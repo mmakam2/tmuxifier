@@ -47,6 +47,7 @@ import { createProxmoxStore } from './proxmoxStore.js';
 import { createNetboxStore } from './netboxStore.js';
 import { createPasskeyStore } from './passkeyStore.js';
 import { createDeviceStore } from './deviceStore.js';
+import { createSessionStore } from './sessionStore.js';
 import { createFcmPush } from './fcmPush.js';
 import { createProvisionStore } from './provisionStore.js';
 import { createProvisionManager } from './proxmoxProvision.js';
@@ -490,6 +491,7 @@ const proxmoxStore = createProxmoxStore({ dataDir: config.dataDir, secretBox });
 const netboxStore = createNetboxStore({ dataDir: config.dataDir, secretBox });
 const passkeyStore = createPasskeyStore({ dataDir: config.dataDir });
 const deviceStore = createDeviceStore({ dataDir: config.dataDir });
+const sessionStore = createSessionStore({ dataDir: config.dataDir });
 const provisionStore = createProvisionStore({ dataDir: config.dataDir });
 const makeProxmoxClient = (host) => createProxmoxClient({ host, timeoutMs: config.pveTimeoutMs });
 // Cache the first successful read: deriving the key shells out to ssh-keygen
@@ -711,7 +713,7 @@ const iconStore = createIconStore({
   cacheDir: path.join(config.dataDir, 'icons'),
 });
 
-const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers, hostSudo });
+const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers, sessionStore, hostSudo });
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
 app.register(fastifyStatic, { root: dist, wildcard: false });

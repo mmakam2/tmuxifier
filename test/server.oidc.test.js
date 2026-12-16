@@ -7,6 +7,7 @@ import { createStore } from '../src/server/store.js';
 import { createPasskeyStore } from '../src/server/passkeyStore.js';
 import { createDeviceStore } from '../src/server/deviceStore.js';
 import { hashPassword } from '../src/server/auth.js';
+import { createSessionStore } from '../src/server/sessionStore.js';
 import { loadConfig } from '../src/server/config.js';
 import { createOidcClient } from '../src/server/oidcAuth.js';
 import { startOidcStub } from './helpers/oidcStub.js';
@@ -57,6 +58,17 @@ test('authentik round trip sets session and redirects /', async () => {
   expect(cb.statusCode).toBe(302);
   expect(cb.headers.location).toBe('/');
   expect(session(cb)).toBeTruthy();
+});
+
+test('an OIDC sign-in is a session the store holds, made via oidc', async () => {
+  const sessionStore = createSessionStore({ dataDir: dir });
+  const app = await makeApp({ sessionStore });
+  await app.ready();
+  const { cb } = await flow(app, '/api/auth/oidc/authentik/login', '/api/auth/oidc/authentik/callback');
+  const c = session(cb);
+  expect(sessionStore.find(app.unsignCookie(c.value).value)?.via).toBe('oidc');
+  expect((await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: `${c.name}=${c.value}` } })).statusCode).toBe(200);
+  expect(sessionStore.size()).toBe(1);
 });
 
 test('legacy google provider uses /api/auth/google callback on both URLs', async () => {

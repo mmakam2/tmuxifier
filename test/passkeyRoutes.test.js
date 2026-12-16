@@ -8,6 +8,7 @@ import { createPasskeyStore } from '../src/server/passkeyStore.js';
 import { createPasskeyChallenges } from '../src/server/passkeyChallenges.js';
 import { createDeviceStore } from '../src/server/deviceStore.js';
 import { hashPassword } from '../src/server/auth.js';
+import { createSessionStore } from '../src/server/sessionStore.js';
 import { makeAuthenticator, makeRegistration, makeAssertion, b64u } from './helpers/webauthnFixtures.js';
 import { MODULUS, rsaCose, keylessRs256Signature } from './helpers/rsaKeyVectors.js';
 
@@ -230,6 +231,9 @@ test('login/begin sends no allowCredentials, so credential ids stay private', as
 });
 
 test('a full passkey login mints a session cookie that authenticates', async () => {
+  const sessionStore = createSessionStore({ dataDir: dir });
+  app = await build({}, { sessionStore });
+  await app.ready();
   const auth = await enroll();
   const begin = await app.inject({ method: 'POST', url: '/api/auth/passkey/login/begin' });
   const assertion = makeAssertion({
@@ -244,6 +248,7 @@ test('a full passkey login mints a session cookie that authenticates', async () 
   const session = fin.cookies.find((c) => c.name === 'tmuxifier_session');
   const me = await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: `${session.name}=${session.value}` } });
   expect(me.statusCode).toBe(200);
+  expect(sessionStore.find(app.unsignCookie(session.value).value)?.via).toBe('passkey');
   expect((await passkeyStore.listRaw())[0].signCount).toBe(5);
 });
 

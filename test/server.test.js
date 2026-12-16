@@ -1439,18 +1439,10 @@ test('target coordinates, browse failures, and malformed links map to safe error
   expect((await app.inject({ method: 'PUT', url: `/api/boxes/${box.id}/proxmox`, headers, payload: { hostId: 'H1', node: '../pve', vmid: 99 } })).statusCode).toBe(400);
 });
 
-// --- Session expiry (the cookie is no longer a forever-valid constant) -------
-
-test('an expired session cookie is rejected with 401', async () => {
-  await app.ready();
-  const staleEpoch = Math.floor(Date.now() / 1000) - (60 * 60 * 24 * 7) - 3600; // TTL + 1h ago
-  const signed = app.signCookie(`ok.${staleEpoch}`);
-  const res = await app.inject({
-    method: 'GET', url: '/api/boxes',
-    headers: { cookie: `tmuxifier_session=${encodeURIComponent(signed)}` },
-  });
-  expect(res.statusCode).toBe(401);
-});
+// --- Old cookie formats ------------------------------------------------------
+// The value was once the constant 'ok', then `ok.<issued-at>`; both were made
+// by signing alone. Neither is a session now (test/sessionRoutes.test.js holds
+// the rest: a signed value the store never issued opens nothing).
 
 test('a legacy constant "ok" session cookie (no issue time) is rejected with 401', async () => {
   await app.ready();
@@ -1462,14 +1454,14 @@ test('a legacy constant "ok" session cookie (no issue time) is rejected with 401
   expect(res.statusCode).toBe(401);
 });
 
-test('a freshly signed ok.<now> cookie is accepted (sanity check for the two rejections above)', async () => {
+test('a freshly signed ok.<now> cookie is rejected with 401', async () => {
   await app.ready();
   const signed = app.signCookie(`ok.${Math.floor(Date.now() / 1000)}`);
   const res = await app.inject({
     method: 'GET', url: '/api/boxes',
     headers: { cookie: `tmuxifier_session=${encodeURIComponent(signed)}` },
   });
-  expect(res.statusCode).toBe(200);
+  expect(res.statusCode).toBe(401);
 });
 
 // --- Login rate limiting ------------------------------------------------------

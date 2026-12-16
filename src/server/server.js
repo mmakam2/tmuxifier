@@ -5,7 +5,8 @@ import path from 'node:path';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import websocket from '@fastify/websocket';
-import { verifyPassword, COOKIE_NAME, cookieOptions, sessionValue, sessionValueValid } from './auth.js';
+import { verifyPassword, COOKIE_NAME, cookieOptions } from './auth.js';
+import { createSessionStore } from './sessionStore.js';
 import { createLoginRateLimiter } from './rateLimit.js';
 import { createOidcClient, OidcError, pkcePair, randomState } from './oidcAuth.js';
 import { buildEnsureTmuxRemote, buildEnsureSessionRemote, buildSelectWindowRemote, buildSelectPaneRemote, buildKillSessionRemote, buildKillWindowRemote, resolveTools } from './boxActions.js';
@@ -14,7 +15,6 @@ import { HOST_RUNNER_DOWN } from './hostRunner.js';
 import { assertBoxSafe, SESSION_NAME_RE, WINDOW_ID_RE, PANE_ID_RE, ATTACH_NO_SESSION_EXIT, terminalOwnsSession } from './sshCommand.js';
 import { createDeviceHostGuard } from './deviceHostGuard.js';
 import { provisionKey, terminalKey, localKey, LOCAL_GROUP, TERM_RELEASE_CODE, TERM_NO_SESSION_CODE } from './sessions.js';
-import { readJsonSync, writeJsonSync } from './jsonFile.js';
 import { parseEndpoint, assertProxmoxLinkInput } from './proxmoxValidate.js';
 import { parseNet0, describeNet0, describeQemuNet, QEMU_NO_CLOUDINIT, cleanGuestName, qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled } from './proxmoxParams.js';
 import { assertSettingsInput as assertNetboxSettings } from './netboxValidate.js';
@@ -183,7 +183,7 @@ function vmTemplatesOf(rows) {
   return out.sort((a, b) => a.vmid - b.vmid);
 }
 
-export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, log = (msg) => console.error(msg) }) {
+export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }) }) {
   const httpsOpts =
     config.tlsCert && config.tlsKey
       ? { https: { key: fs.readFileSync(config.tlsKey), cert: fs.readFileSync(config.tlsCert) } }
@@ -251,9 +251,9 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   const loginLimiter = createLoginRateLimiter(); // per-ip lockout for POST /api/login
 
   // --- passkeys (WebAuthn) ---
-  // A third login path alongside password/OIDC. It mints exactly the same
-  // session cookie, so the session TTL, revocation watermark and WebSocket auth
-  // all apply unchanged.
+  // A third login path alongside password/OIDC. It starts the same kind of
+  // session (startSession), so its lifetime, logout and WebSocket auth all
+  // apply unchanged.
   const PK_COOKIE = 'tmuxifier_pk';
   const PK_TTL_SECONDS = 120;
   const LABEL_RE = /^[A-Za-z0-9 ._-]{1,32}$/;
@@ -571,7 +571,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     }
     loginLimiter.succeed(ip);
     await passkeyStore.touch(credential.id, { signCount: result.signCount });
-    reply.setCookie(COOKIE_NAME, sessionValue(), cookieOptions(config.secureCookie));
+    startSession(reply, 'passkey');
     return { ok: true };
   });
 
@@ -685,48 +685,57 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return payload;
   });
 
-  // Server-side session revocation: logout advances this watermark, and any
-  // cookie issued before it is rejected — so a captured cookie actually dies
-  // on logout instead of staying valid for the rest of its 7-day TTL.
-  // Persisted under data/ so it survives restarts.
-  const authStateFile = path.join(config.dataDir || '.', 'auth-state.json');
-  let sessionsInvalidBeforeMs = 0;
-  try {
-    const st = readJsonSync(authStateFile, { fallback: null, validate: (v) => !!v && typeof v === 'object' });
-    sessionsInvalidBeforeMs = Number(st?.sessionsInvalidBeforeMs) || 0;
-  } catch { sessionsInvalidBeforeMs = 0; }
-
-  function isAuthed(req) {
-    // Primary: use req.cookies if populated (normal case)
+  // A browser session is a random token the browser holds and sessionStore.js
+  // knows by its digest. The cookie is still signed, which drops junk before a
+  // lookup and lets a changed secret sign everyone out, but the signature is not
+  // what makes a session: a correctly signed value the store never issued opens
+  // nothing, so reading TMUXIFIER_COOKIE_SECRET out of .env is not a login.
+  //
+  // The raw cookie value, signed, or null. Primary: req.cookies when the cookie
+  // plugin decorated the request (the normal case). Fallback: parse the header
+  // by hand. Under @fastify/websocket v10 this WAS the WebSocket-upgrade path
+  // (req.cookies stayed empty there); v11 populates req.cookies for upgrades
+  // too, so it is now a defensive backstop for any request the plugin missed.
+  // When the header carries the cookie twice the first one decides.
+  function rawSessionCookie(req) {
     const raw = req.cookies?.[COOKIE_NAME];
-    if (raw) {
-      const r = app.unsignCookie(raw);
-      return r.valid && sessionValueValid(r.value, Date.now(), { notBeforeMs: sessionsInvalidBeforeMs });
-    }
-    // Fallback: parse the cookie header manually. Under @fastify/websocket v10
-    // this WAS the WebSocket-upgrade path (req.cookies stayed empty there);
-    // v11 populates req.cookies for upgrades too, so this is now a defensive
-    // backstop for any request the cookie plugin didn't decorate.
+    if (raw) return raw;
     const cookieHeader = req.headers?.cookie;
-    if (!cookieHeader) return false;
-    const parts = cookieHeader.split(';');
-    for (const part of parts) {
+    if (!cookieHeader) return null;
+    for (const part of cookieHeader.split(';')) {
       const trimmed = part.trim();
       const eqIdx = trimmed.indexOf('=');
       if (eqIdx === -1) continue;
-      const name = trimmed.slice(0, eqIdx).trim();
-      if (name === COOKIE_NAME) {
-        // Malformed percent-encoding (e.g. %zz) makes decodeURIComponent throw
-        // URIError — this pre-auth path must fail closed with a clean
-        // unauthorized, not crash the upgrade into a connection reset.
-        let value;
-        try { value = decodeURIComponent(trimmed.slice(eqIdx + 1).trim()); } catch { return false; }
-        const r = app.unsignCookie(value);
-        return r.valid && sessionValueValid(r.value, Date.now(), { notBeforeMs: sessionsInvalidBeforeMs });
-      }
+      if (trimmed.slice(0, eqIdx).trim() !== COOKIE_NAME) continue;
+      // Malformed percent-encoding (e.g. %zz) makes decodeURIComponent throw
+      // URIError — this pre-auth path must fail closed with a clean
+      // unauthorized, not crash the upgrade into a connection reset.
+      try { return decodeURIComponent(trimmed.slice(eqIdx + 1).trim()); } catch { return null; }
     }
-    return false;
+    return null;
   }
+  // The token a request presents, once its signature checks out; null otherwise.
+  function sessionToken(req) {
+    const raw = rawSessionCookie(req);
+    if (!raw) return null;
+    const r = app.unsignCookie(raw);
+    return r.valid ? r.value : null;
+  }
+  // The digest of the live session a request belongs to, or null. Synchronous:
+  // the store answers from memory, and the WebSocket upgrades rely on that.
+  function sessionOf(req) {
+    const token = sessionToken(req);
+    return token === null ? null : (sessionStore.find(token)?.digest ?? null);
+  }
+  function isAuthed(req) { return sessionOf(req) !== null; }
+  // Every sign-in ends here, whichever of the three ways made it.
+  function startSession(reply, via) {
+    reply.setCookie(COOKIE_NAME, sessionStore.create({ via }), cookieOptions(config.secureCookie));
+    onSessionsEnded(sessionStore.takeEvicted());
+  }
+  // Called with the digests of sessions that just ended (a logout, or the
+  // oldest going when a 65th signs in).
+  function onSessionsEnded(digests) { void digests; }
   async function deviceAuthed(req) {
     if (!deviceStore) return false;
     const h = String(req.headers?.authorization || '');
@@ -849,7 +858,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       const ok = await verifyPassword(req.body?.password || '', config.passwordHash);
       if (!ok) return reply.code(401).send({ error: 'invalid' });
       loginLimiter.succeed(ip);
-      reply.setCookie(COOKIE_NAME, sessionValue(), cookieOptions(config.secureCookie));
+      startSession(reply, 'password');
       return { ok: true };
     });
   }
@@ -900,7 +909,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
         return reply.redirect(e instanceof OidcError && e.code === 'forbidden' ? '/?error=forbidden' : '/?error=provider');
       }
       if (!client.isAllowed(result.email)) return reply.redirect('/?error=forbidden');
-      reply.setCookie(COOKIE_NAME, sessionValue(), cookieOptions(config.secureCookie));
+      startSession(reply, 'oidc');
       return reply.redirect('/');
     }
 
@@ -916,20 +925,16 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     // browser holding an expired or malformed cookie should still be able to tidy
     // up. So this route stays reachable without auth, and always answers 200.
     reply.clearCookie(COOKIE_NAME, { path: '/' });
-    // Advancing the watermark is different: it revokes every session issued
-    // before now, fleet-wide. Only a caller that actually holds a valid session
-    // may do that. Unauthenticated, it was a lockout lever — the route has no
-    // Origin requirement it can enforce against curl, so anyone could loop it and
-    // kill the operator's cookie within a second of each login, one atomic
-    // auth-state.json write per request.
-    if (!isAuthed(req)) return { ok: true };
-    // Best-effort persist — a write failure still leaves the in-memory watermark
-    // active, so the revocation holds for this process either way.
-    sessionsInvalidBeforeMs = Date.now();
-    try { writeJsonSync(authStateFile, { sessionsInvalidBeforeMs }); } catch { /* keep in-memory watermark */ }
-    // A /live stream is authenticated once, at its upgrade, so the sessions
-    // just revoked would otherwise keep receiving nudges until their renewal.
-    try { liveHub?.closeAll(1008, 'logged out'); } catch { /* best-effort */ }
+    // And it ends exactly one session: the one whose token the caller presents.
+    // It can end nobody else's, so it is no lockout lever for an anonymous
+    // client (the old logout advanced a watermark that revoked every session,
+    // and had to be gated for that reason). Ending them all is /api/logout/all.
+    const token = sessionToken(req);
+    const ended = token === null ? [] : sessionStore.revoke(token);
+    onSessionsEnded(ended);
+    // A /live stream is authenticated once, at its upgrade, so the session just
+    // ended would otherwise keep receiving nudges until its renewal.
+    if (ended.length) { try { liveHub?.closeAll(1008, 'logged out'); } catch { /* best-effort */ } }
     return { ok: true };
   });
 
