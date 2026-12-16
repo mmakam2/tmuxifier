@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import {
-  partitionJobs, jobLamp, jobReadout, jobClock, runningCount, sameJobShape,
+  partitionJobs, jobLamp, jobReadout, jobClock, runningCount,
 } from '../src/web/fleetJobs.ts';
 
 const T0 = Date.parse('2026-07-31T12:00:00Z');
@@ -137,28 +137,4 @@ test('jobClock tolerates a missing or unparseable timestamp instead of rendering
 test('jobClock clamps a clock skew that puts the start in the future', () => {
   const j = job({ status: 'running', finishedAt: null, startedAt: new Date(T0 + 5_000).toISOString() });
   expect(jobClock(j, T0)).toBe('0:00');
-});
-
-// --- sameJobShape ----------------------------------------------------------
-// The list updates in place so keyboard focus and hover survive a poll. A row
-// is only rebuilt when something it actually renders changed.
-
-test('sameJobShape ignores fields the row does not render', () => {
-  const a = job();
-  expect(sameJobShape(a, { ...a, command: a.command, concurrency: 99 })).toBe(true);
-});
-
-test('sameJobShape reports a changed count, status, or name', () => {
-  const a = job({ status: 'running', okCount: 4 });
-  expect(sameJobShape(a, { ...a, okCount: 5 })).toBe(false);
-  expect(sameJobShape(a, { ...a, status: 'done' })).toBe(false);
-  expect(sameJobShape(a, { ...a, errorCount: 1 })).toBe(false);
-  expect(sameJobShape(a, { ...a, scriptName: 'Nightly patch' })).toBe(false);
-});
-
-test('sameJobShape treats a running job as always changed, because its clock ticks', () => {
-  const a = job({ status: 'running' });
-  expect(sameJobShape(a, { ...a })).toBe(false);
-  const done = job({ status: 'done' });
-  expect(sameJobShape(done, { ...done })).toBe(true);
 });

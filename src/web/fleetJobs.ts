@@ -110,23 +110,3 @@ export function jobClock(j: FleetJobSummary, now: number): string {
   const ended = stamp(j.finishedAt) ?? stamp(j.createdAt);
   return ended == null ? '' : relTime(ended, now);
 }
-
-/**
- * Whether a row can be left alone on this poll. The list updates in place so a
- * keyboard user's focus and the hovered row survive a refresh — rebuilding the
- * `<ul>` dropped focus to `<body>` every time a job settled.
- *
- * A running job always reports changed, because its clock ticks even when no
- * count has moved.
- */
-export function sameJobShape(a: FleetJobSummary, b: FleetJobSummary): boolean {
-  if (a.status === 'running' || b.status === 'running') return false;
-  return a.id === b.id
-    && a.status === b.status
-    && a.okCount === b.okCount
-    && a.errorCount === b.errorCount
-    && a.targetCount === b.targetCount
-    && (a.scriptName || '') === (b.scriptName || '')
-    && a.command === b.command
-    && a.finishedAt === b.finishedAt;
-}

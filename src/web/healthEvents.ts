@@ -95,10 +95,6 @@ export function relTime(t: number, now: number): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
-export function unseenCount(events: HealthEvent[], lastSeenSeq: number): number {
-  return events.reduce((c, e) => (e.seq > lastSeenSeq ? c + 1 : c), 0);
-}
-
 export function unseenCountFiltered(events: HealthEvent[], lastSeenSeq: number, enabled: Set<HealthEventKind>): number {
   return events.reduce((c, e) => (e.seq > lastSeenSeq && enabled.has(e.kind) ? c + 1 : c), 0);
 }

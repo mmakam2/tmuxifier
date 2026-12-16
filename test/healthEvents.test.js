@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { formatEvent, notificationTag, relTime, unseenCount, unseenCountFiltered } from '../src/web/healthEvents.ts';
+import { formatEvent, notificationTag, relTime, unseenCountFiltered } from '../src/web/healthEvents.ts';
 
 const base = { seq: 1, boxId: 'b1', label: 'web-01', host: 'h1', t: 0 };
 
@@ -18,12 +18,6 @@ test('relTime renders coarse buckets from an injected now', () => {
   expect(relTime(10_000, 12_000)).toBe('2s ago');
   expect(relTime(0, 120_000)).toBe('2m ago');
   expect(relTime(0, 3 * 3600_000)).toBe('3h ago');
-});
-
-test('unseenCount counts events past the last-seen seq', () => {
-  const evs = [{ ...base, seq: 3 }, { ...base, seq: 2 }, { ...base, seq: 1 }];
-  expect(unseenCount(evs, 1)).toBe(2);
-  expect(unseenCount(evs, 3)).toBe(0);
 });
 
 test('formatEvent renders the agent kinds', () => {

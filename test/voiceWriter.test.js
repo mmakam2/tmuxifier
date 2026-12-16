@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildVoiceWriterRemote, WRITER_PROGRAM, WRITER_EXIT_NOT_SET_UP, VOICE_FIFO_REL, VOICE_DEV_REL } from '../src/server/voiceWriter.js';
+import { buildVoiceWriterRemote, WRITER_PROGRAM, WRITER_EXIT_NOT_SET_UP } from '../src/server/voiceWriter.js';
 
 const hasPython = (() => { try { execFileSync('python3', ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
@@ -171,8 +171,6 @@ test('the Python program contains no single quote and the remote interpolates no
   // interpolation cannot slip in quietly.
   expect(remote.match(/\$\{?[A-Za-z_]\w*\}?/g)).toBeNull();
   expect(WRITER_EXIT_NOT_SET_UP).toBe(3);
-  expect(VOICE_FIFO_REL).toBe('.tmuxifier-voice/mic.fifo');
-  expect(VOICE_DEV_REL).toBe('.tmuxifier-voice/mic');
 });
 
 test('the remote has no cat fallback: without python3 it exits 3 and touches nothing', async () => {

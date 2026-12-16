@@ -84,8 +84,6 @@
 // never contain a single quote (pinned by test/voiceWriter.test.js), and it
 // interpolates nothing: the paths are derived on the box from $HOME.
 
-export const VOICE_DEV_REL = '.tmuxifier-voice/mic';        // the symlink ALSA opens
-export const VOICE_FIFO_REL = '.tmuxifier-voice/mic.fifo';  // the real FIFO
 export const WRITER_EXIT_NOT_SET_UP = 3;
 
 export const WRITER_PROGRAM = [

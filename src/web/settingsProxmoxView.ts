@@ -7,7 +7,6 @@
 // is untrusted: it is shaped here and rendered with textContent only.
 import type { InspectResult } from './proxmox';
 
-export type VerifyMode = 'pin' | 'ca' | 'insecure';
 export type Tone = 'plain' | 'warn';
 
 // --- TLS mode legend --------------------------------------------------------

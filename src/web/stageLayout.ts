@@ -140,15 +140,6 @@ export function replacePane(root: PaneNode | null, oldId: string, newId: string)
 }
 
 // Splits are addressed by path: child indexes from the root ([] = root split).
-export function splitAt(root: PaneNode | null, path: number[]): SplitNode | null {
-  let node: PaneNode | null = root;
-  for (const i of path) {
-    if (node == null || !isSplit(node)) return null;
-    node = node.children[i] ?? null;
-  }
-  return node != null && isSplit(node) ? node : null;
-}
-
 export function setRatio(root: PaneNode | null, path: number[], divider: number, firstShare: number): PaneNode | null {
   if (root == null) return root;
   const apply = (node: PaneNode, depth: number): PaneNode => {

@@ -1,7 +1,7 @@
 import { test, expect } from 'vitest';
 import {
   panesOf, dockAtStageEdge, dockAtPaneEdge, movePane, undockPane, replacePane,
-  setRatio, toggleOrientation, splitAt, serialize, restore, MIN_RATIO, phonePaneOf,
+  setRatio, toggleOrientation, serialize, restore, MIN_RATIO, phonePaneOf,
   instanceId, boxOfInstance, ordinalOfInstance, nextOrdinal,
 } from '../src/web/stageLayout.ts';
 
@@ -79,7 +79,7 @@ test('replacePane substitutes an undocked id and swaps a docked one', () => {
 test('setRatio addresses a split by path and clamps at MIN_RATIO', () => {
   const t = col([row(['a', 'b']), 'c']);
   const inner = setRatio(t, [0], 0, 0.7);
-  expect(splitAt(inner, [0]).ratios).toEqual([0.7, 0.3]);
+  expect(inner.children[0].ratios).toEqual([0.7, 0.3]);
   const outer = setRatio(t, [], 0, 0.05);
   expect(outer.ratios[0]).toBeCloseTo(MIN_RATIO);
   expect(setRatio(t, [5], 0, 0.5)).toEqual(t); // bad path: unchanged
