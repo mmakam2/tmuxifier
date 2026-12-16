@@ -558,7 +558,10 @@ What must hold:
   `insecure` opt-in); a changed pin is a hard failure, never re-pinned.
 - The sandbox's limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up: a
   fully compromised server still has the fleet SSH key and the key that opens every sealed
-  secret. A config value that names a file must name one the sandbox can see: inside the repo
+  secret, and a read or write that can name any path leaves the sandbox through
+  `/proc/<pid>/root` of any ordinary process of the service user outside it (measured;
+  `ProtectHome=tmpfs` hides a path, it does not put a file out of reach). A config value that
+  names a file must name one the sandbox can see: inside the repo
   folder, or under the service user's `~/.ssh`.
 
 ## Docs

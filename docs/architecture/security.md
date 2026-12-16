@@ -118,8 +118,14 @@ is already root or still holds a sudo ticket (the install guide asks the operato
 for single commands, `sudo -k` after, and to `exit` any root shell); and root running anything
 from the checkout, which the service user owns (`npm`, `git`, a unit file installed from
 `deploy/`, the sudo helper copied from it). Passkey approval adds a fourth, the borrowed tap
-(below). Without the block it has no way of its own outside the sandbox, on one condition:
-the fleet key opens no account on the host. With the block it can still write `~/.ssh` through
+(below). Without the block it has no way of its own outside the sandbox, on two conditions:
+the fleet key opens no account on the host, and no process of the service user runs outside the
+sandbox. The second is the `/proc` route, measured on 2026-12-16
+(`docs/superpowers/specs/2026-12-16-sandbox-proc-route-facts.md`): the server shares `/proc`
+with that user's other processes, and `/proc/<pid>/root` of one outside the sandbox is the real
+file system, readable and writable as the service user. `ProtectHome=tmpfs` and the read-only
+file system therefore hold for a bug that stays on the paths it was given and not for a read or
+write that can name any path, with or without the block; the unit does not close this yet. With the block it can still write `~/.ssh` through
 the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
 stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can
 rewrite its own `data/known_hosts`. It can write `vendor/whisper`, a
