@@ -358,7 +358,7 @@ test('config params refuse what they cannot place: no address for a static VM, a
 test('agentIpv4ForMac takes the first usable IPv4 of the matching NIC', () => {
   const data = { result: [
     { name: 'lo', 'hardware-address': '00:00:00:00:00:00', 'ip-addresses': [{ 'ip-address': '127.0.0.1', 'ip-address-type': 'ipv4' }] },
-    { name: 'ens19', 'hardware-address': 'bc:24:11:00:00:01', 'ip-addresses': [{ 'ip-address': '192.168.9.9', 'ip-address-type': 'ipv4' }] },
+    { name: 'ens19', 'hardware-address': 'bc:24:11:00:00:01', 'ip-addresses': [{ 'ip-address': '192.168.1.9', 'ip-address-type': 'ipv4' }] },
     { name: 'ens18', 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [
       { 'ip-address': 'fe80::1', 'ip-address-type': 'ipv6' }, { 'ip-address': '169.254.3.4', 'ip-address-type': 'ipv4' },
       { 'ip-address': '192.168.1.77', 'ip-address-type': 'ipv4' }] }] };
@@ -392,7 +392,7 @@ test('agentIpv4sForMac lists every usable IPv4 of the matching NIC, filtered as 
     nic('00:00:00:00:00:00', ['127.0.0.1', 'ipv4']),
     nic('bc:24:11:aa:bb:cc', ['192.168.1.10', 'ipv4'], ['fe80::1', 'ipv6'], ['169.254.3.4', 'ipv4'], ['192.168.30.7', 'ipv4'], ['1.2.3.4; rm', 'ipv4'], ['0.0.0.0', 'ipv4']),
     nic('BC:24:11:AA:BB:CC', ['10.0.0.8', 'ipv4']), // a second NIC with the same MAC is searched too, as agentIpv4ForMac searches it
-    nic('bc:24:11:00:00:01', ['192.168.9.9', 'ipv4']),
+    nic('bc:24:11:00:00:01', ['192.168.1.9', 'ipv4']),
   ] };
   expect(agentIpv4sForMac(data, 'BC:24:11:AA:BB:CC')).toEqual(['192.168.1.10', '192.168.30.7', '10.0.0.8']);
   expect(agentIpv4sForMac(data, 'bc:24:11:aa:bb:cc')[0]).toBe(agentIpv4ForMac(data, 'BC:24:11:AA:BB:CC'));

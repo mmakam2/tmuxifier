@@ -663,7 +663,7 @@ const CLONE_CONFIG = {
 // What the guest agent answers (the Task 4 fixture): the clone's NIC is ens18.
 const agentAnswer = (address) => ({ result: [
   { name: 'lo', 'hardware-address': '00:00:00:00:00:00', 'ip-addresses': [{ 'ip-address': '127.0.0.1', 'ip-address-type': 'ipv4' }] },
-  { name: 'ens19', 'hardware-address': 'bc:24:11:00:00:01', 'ip-addresses': [{ 'ip-address': '192.168.9.9', 'ip-address-type': 'ipv4' }] },
+  { name: 'ens19', 'hardware-address': 'bc:24:11:00:00:01', 'ip-addresses': [{ 'ip-address': '192.168.1.9', 'ip-address-type': 'ipv4' }] },
   { name: 'ens18', 'hardware-address': 'bc:24:11:aa:bb:cc', 'ip-addresses': [
     { 'ip-address': 'fe80::1', 'ip-address-type': 'ipv6' }, { 'ip-address': '169.254.3.4', 'ip-address-type': 'ipv4' },
     { 'ip-address': address, 'ip-address-type': 'ipv4' }] }] });
