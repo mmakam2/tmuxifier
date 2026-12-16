@@ -24,7 +24,9 @@ export function closeReason(code: number, reason: string): LinkCloseWhy {
   // again over a link the server would refuse just as flatly next time.
   if (code === 1008) {
     if (reason === 'setting up') return 'setting-up';
-    if (reason === 'unauthorized') return 'unauthorized';
+    // 'logged out' is the same thing arriving later: the session ended while the
+    // link was open (sessionSockets.js on the server).
+    if (reason === 'unauthorized' || reason === 'logged out') return 'unauthorized';
     return 'refused';
   }
   return 'closed';

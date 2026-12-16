@@ -101,3 +101,38 @@ test('a socket whose close throws does not stop the others', () => {
   expect(good.closed).toEqual([1008, 'logged out']);
   expect(reg.size()).toBe(0);
 });
+
+// Closing is a handshake the peer may never finish (ws waits 30 s for it), so
+// the registry ends the connection itself after a short wait.
+test('a closed socket is terminated after terminateMs, whether or not the peer answered', () => {
+  const waits = [];
+  const reg = createSessionSockets({
+    alive: (d) => d === 'a', terminateMs: 1500,
+    setTimeoutFn: (fn, ms) => { const t = { fn, ms, unref: 0 }; waits.push(t); return { unref: () => { t.unref += 1; } }; },
+  });
+  const s = { closed: null, terminated: 0, close: (c, r) => { s.closed = [c, r]; }, terminate: () => { s.terminated += 1; } };
+  reg.add('a', s);
+  reg.end(['a']);
+  expect(s.closed).toEqual([1008, 'logged out']);
+  expect(s.terminated).toBe(0);
+  expect(waits).toHaveLength(1);
+  expect(waits[0].ms).toBe(1500);
+  expect(waits[0].unref).toBe(1);
+  waits[0].fn();
+  expect(s.terminated).toBe(1);
+  // A socket refused at add() is cut off the same way.
+  const late = { close: () => {}, terminated: 0, terminate: () => { late.terminated += 1; } };
+  expect(reg.add('gone', late)).toBeNull();
+  waits[1].fn();
+  expect(late.terminated).toBe(1);
+});
+
+test('a terminate that throws, or a socket without one, is survived', () => {
+  const waits = [];
+  const reg = createSessionSockets({ alive: () => true, setTimeoutFn: (fn) => { waits.push(fn); return {}; } });
+  reg.add('a', { close: () => {}, terminate: () => { throw new Error('gone'); } });
+  reg.add('a', { close: () => {} });
+  reg.end(['a']);
+  expect(waits).toHaveLength(2);
+  for (const fn of waits) expect(fn).not.toThrow();
+});

@@ -27,18 +27,27 @@ drops junk before a lookup and lets a changed secret sign everybody out, but the
 no session. Log-out ends the session of the browser it is pressed in; "Sign out everywhere"
 (Settings → Passkeys, `POST /api/logout/all`) ends all of them; a session ends by itself 7 days
 after sign-in; at most 64 exist, and a 65th sign-in ends the oldest. A terminal, a voice link or
-the live stream opened under a session closes when that session ends. What this does and does
-not protect:
+the live stream opened under a session is closed when that session ends: at once on a log-out,
+on Sign out everywhere and when a 65th sign-in ends it, and within a minute of its expiry. From
+the moment of the close the server drops what the socket sends, and it cuts the connection after
+2 seconds whether or not the client answered. What this does and does not protect:
 
-- **Stopped:** making a browser session from the cookie secret, or from anything else a read of
-  the repo folder gives. The session file holds digests.
+- **Stopped:** making a browser session from the cookie secret. The session file holds
+  digests, so a read of it gives no session either.
 - **Not stopped:** code running in the server. It can add a session to the list. Nor a write
   into `data/`: a digest written into `sessions.json` is a session after the next restart, as
-  one written into `devices.json` is a device token.
-- **Unchanged:** `data/mcp-token.json` is still a device token for whoever reads it (Fleet
-  commands, keys typed into panes, setup, provisioning, power actions). The fleet SSH key, the
-  key that opens sealed secrets and the Claude OAuth token are still readable by the server. A
-  cookie stolen from a browser still works until that session is signed out or expires.
+  one written into `devices.json` is a device token. Nor a guess: the password hash in `.env`
+  can be attacked offline by whoever reads it, and in password mode without "Require a passkey"
+  a guessed password is a sign-in.
+- **Unchanged:** `data/mcp-token.json` is still a device token for whoever reads it (Fleet commands on every box, reading panes and typing into them, setup, provisioning, power actions). The
+  fleet SSH key, the key that opens sealed secrets and the Claude OAuth token are still readable
+  by the server. A cookie stolen from a browser still works until that session is signed out or
+  expires.
+- **Two things a sign-out does not survive.** Restoring a backup of `data/` brings back the
+  sessions that were in it: press Sign out everywhere after a restore. And a sign-out the server
+  could not write to `sessions.json` (a full disk) holds only while the server runs: it is
+  logged, tried again every few seconds and once more at shutdown, and if the file is still
+  behind at the next start, the sessions it ended work again until they expire.
 
 - Passwords are scrypt-hashed; login is rate-limited per IP. Set `TMUXIFIER_TRUST_PROXY` only
   behind a reverse proxy (otherwise clients can spoof their IP). The session cookie is signed,
@@ -150,7 +159,7 @@ file system, readable and writable as the service user. `ProtectHome=tmpfs` and 
 file system therefore hold for a bug that stays on the paths it was given and not for a read or
 write that can name any path, with or without the block; the unit does not close this yet. What such a read gives
 from the repo folder: `.env` (the password hash, the key that opens every sealed secret, the
-Claude OAuth token) and `data/` (the sealed secrets, the Firebase service account when push is
+Claude OAuth token, an OIDC provider's client secret) and `data/` (the sealed secrets, the Firebase service account when push is
 set up, and `mcp-token.json`, when the MCP server is enrolled, a device token in plaintext). It no longer gives a browser session (Sessions, above). With the block it can still write `~/.ssh` through
 the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
 stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can

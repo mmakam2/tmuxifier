@@ -2874,6 +2874,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
         };
         if (socketClosed || socket.readyState !== 1) { markClosed(); return; }
         socket.on('message', (raw) => {
+          if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
           let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
           // Drop malformed frames: pty.write throws on non-strings, and that
           // throw would escape to the process-level handler (L9). Same for
@@ -2957,6 +2958,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
         };
         if (socketClosed || socket.readyState !== 1) { markClosed(); return; }
         socket.on('message', (raw) => {
+          if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
           let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
           if (msg.t === 'i' && typeof msg.d === 'string') sessions.write(entry, msg.d);
         });
@@ -3042,6 +3044,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       };
       if (socketClosed || socket.readyState !== 1) { markClosed(); return; }
       socket.on('message', (raw) => {
+        if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
         let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
         if (msg.t === 'i' && typeof msg.d === 'string') sessions.write(entry, msg.d);
         else if (msg.t === 'r' && Number.isFinite(msg.c) && Number.isFinite(msg.r)) sessions.resize(entry, { cols: msg.c, rows: msg.r });
@@ -3082,7 +3085,10 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       });
       onSocketClose = () => link.close(1000, 'closed');
       if (socketClosed || socket.readyState !== 1) { markClosed(); return; }
-      socket.on('message', (raw, isBinary) => { if (isBinary) link.write(raw); });
+      socket.on('message', (raw, isBinary) => {
+        if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
+        if (isBinary) link.write(raw);
+      });
     });
 
     // Real-time nudges (liveHub.js): "box X changed", nothing more. The tab

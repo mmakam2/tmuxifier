@@ -272,14 +272,20 @@ server made it.
   you land on the sign-in page. Use it after signing in on a computer that is not yours, or
   when you think a session cookie was copied.
 - **A terminal closes with its session.** A terminal, a voice link or the live updates left open
-  in another browser stop when that browser's session ends, by log-out there, by Sign out
-  everywhere, or at the 7 days. The tmux session on the box keeps running, as it does when you
-  close a tab.
+  in another browser stop when that browser's session ends: at once on a log-out there or on
+  Sign out everywhere, and within a minute of the 7 days running out. The tmux session on the
+  box keeps running, as it does when you close a tab.
 - **The phone app and the MCP server are not sessions.** Neither log-out nor Sign out everywhere
   ends them: revoke them in **Settings → Devices**.
 - **At most 64 sessions exist.** A 65th sign-in ends the oldest.
 - **A restart keeps you signed in.** Changing `TMUXIFIER_COOKIE_SECRET` signs everybody out, and
   so does deleting `data/sessions.json` and restarting.
+- **After restoring a backup of `data/`, press Sign out everywhere.** The backup brings back the
+  sessions that were in it, signed out since or not.
+- **A sign-out is only as lasting as the file.** If the server cannot write
+  `data/sessions.json` when you sign out (a full disk), the sign-out holds while the server
+  runs, the log says `a sign-out could not be saved`, and the server keeps trying. Free the disk
+  before you restart.
 
 ## Device tokens (Android app)
 

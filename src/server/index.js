@@ -741,6 +741,9 @@ app.listen({ host: config.bindAddress, port: config.port })
         // service across every restart — Pi-hole v6 caps how many can be live at
         // once, and a TrueNAS socket left open is a session left authenticated.
         () => history.whenIdle(),
+        // A sign-out the session file never got would be undone by this very
+        // restart: one more try at it (sessionStore.js).
+        async () => sessionStore.flush(),
         () => piholeRegistry.closeAll(),
         () => truenasRegistry.closeAll(),
         // The UniFi client holds no server-side session, but retiring it here

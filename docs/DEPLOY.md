@@ -28,7 +28,7 @@ the unit, start, and the check that the fleet key does not open this host).
 | `.env` | no (gitignored) | All `TMUXIFIER_*` config, incl. password hash + cookie secret (mode `0600`) |
 | `config.json` | no (gitignored) | Optional camelCase alternative to `.env`. The server never writes it |
 | `tls/` | no (gitignored) | `cert.pem` / `key.pem` for HTTPS (private key stays out of git) |
-| `data/` | no (gitignored) | `boxes.json`, `known_hosts` (under the sandboxed unit, the server's own SSH known hosts, with ssh-keygen's backup `known_hosts.old`), `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (LXC power/deprovision job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `auth-state.json` (the logout session-revocation watermark), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`) |
+| `data/` | no (gitignored) | `boxes.json`, `known_hosts` (under the sandboxed unit, the server's own SSH known hosts, with ssh-keygen's backup `known_hosts.old`), `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (LXC power/deprovision job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `sessions.json` (browser sessions, as SHA-256 digests; delete it and restart to sign every browser out), `auth-state.json` (the logout record of earlier releases; no longer used, left for a rollback), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`) |
 | `deploy/tmuxifier.service` | yes | Sample systemd unit: a non-root, sandboxed service (no secrets) |
 | `deploy/tmuxifier.tmpfiles.conf` | yes | Companion to the unit: creates the Host Shell's tmux socket directory |
 | `.env.example` | yes | Template for `.env` |
@@ -710,14 +710,17 @@ server has to read `~/.ssh`, so a read that reaches that folder reaches the priv
 Nor is a read of the repo folder stopped, so it is worth knowing what one gives:
 
 - **`.env`:** the password hash, the cookie secret, which is the key that opens every sealed
-  secret in `data/`, and the Claude OAuth token when it is set. It does not give a browser
-  session. A session is a random value the server issued and keeps only as a digest
-  (`data/sessions.json`), so the secret can sign a cookie but cannot make one the server knows.
+  secret in `data/`, and, when they are set, the Claude OAuth token and an OIDC provider's
+  client secret. The cookie secret does not give a browser session. A session is a random value
+  the server issued and keeps only as a digest (`data/sessions.json`), so the secret can sign a
+  cookie but cannot make one the server knows. The password hash is another matter: it can be
+  attacked offline, and in password mode without "Require a passkey" a guessed password is a
+  sign-in.
 - **`data/`:** the sealed secrets that key opens, the Firebase service account when push is set
   up, and `mcp-token.json` when the MCP server is enrolled: a device token in plaintext.
-  Whoever reads it can do what a device can (Fleet commands on every box, keys typed into
-  panes, setup, provisioning, power actions) from anywhere the app answers, until you revoke it
-  in **Settings → Devices**.
+  Whoever reads it can do what a device can (Fleet commands on every box, reading panes and
+  typing into them, setup, provisioning, power actions) from anywhere the app answers, until you
+  revoke it in **Settings → Devices**.
 
 #### The way around through `/proc`
 
@@ -822,10 +825,11 @@ box list) is a way back to the host that no unit file can close.
   ssh uses, unless you point by-hand ssh at the server's list as well (the optional line under
   [The server's known_hosts](#the-servers-known_hosts), which says what that costs).
 - **A session list does not hold against code running in the server, or a write into `data/`.**
-  Sessions the server keeps stop a browser session being made from a read of `.env`, and nothing
-  more: code running in the server can add a session to its list, and a digest written into
-  `data/sessions.json` is a session after the next restart. `data/mcp-token.json` is still a
-  device token for whoever reads it.
+  Sessions the server keeps stop a browser session being made from the cookie secret in `.env`,
+  and nothing more: code running in the server can add a session to its list, and a digest
+  written into `data/sessions.json` is a session after the next restart. `data/mcp-token.json`
+  is still a device token for whoever reads it. Restoring a backup of `data/` brings back the
+  sessions that were in it: press **Sign out everywhere** (Settings → Passkeys) after a restore.
 - **The server can write `vendor/whisper`** when the directory existed at start. If you later run
   `npm run setup-voice` by hand, you run a tree the server could have altered.
 - **The sandbox does not filter network traffic.** The server has to reach arbitrary boxes and

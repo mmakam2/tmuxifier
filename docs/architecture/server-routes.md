@@ -116,16 +116,21 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   included, is the ordinary `1000`; the reconnect after it is what finds the session gone.
 - **Sessions.** Each sign-in (`POST /api/login`, the OIDC callback, the passkey login) starts a
   session through one function, `startSession`, and sets the cookie to its token. `POST
-  /api/logout` needs no auth and always answers 200: it clears the caller's cookie and ends the
+  /api/logout` needs no session and answers 200 with or without one (a foreign Origin is still
+  403, as for every POST): it clears the caller's cookie and ends the
   one session that cookie names, nobody else's (an anonymous or forged call ends nothing).
   `POST /api/logout/all` ends every browser session and clears the caller's cookie: browser
   session only (401 without one, 403 `browser session required` for a device token, never in
   `DEVICE_ALLOWED_ROUTES`), behind the Origin hook like every other POST; device tokens are not
   sessions and are untouched. `/term`, `/voice-link` and `/live` authenticate and register with
   their session in one step (`admitSocket`, before the handler's first await) and close
-  `1008 'logged out'` when that session logs out, is pushed out by a 65th sign-in or expires
-  (`sessionSockets.js`); closing a `/term` socket this way is what a closed tab does, and the
-  tmux session on the box is untouched. Tests: `test/sessionRoutes.test.js`,
+  `1008 'logged out'` when that session logs out or is pushed out by a 65th sign-in, at once, and
+  within a minute of its expiry (`sessionSockets.js`). Every `socket.on('message')` handler
+  drops frames once its socket is not open, and the registry terminates the connection 2 s after
+  the close, so a client that never answers the close frame cannot type through `ws`'s 30 s wait
+  (`test/helpers/rawWsPeer.js` is that client; a test reads the source for the guard). Closing a
+  `/term` socket this way is what a closed tab does, and the tmux session on the box is
+  untouched (a `mode=provision` terminal ends with its socket, as it does for a closed tab). Tests: `test/sessionRoutes.test.js`,
   `test/sessionSocketRoutes.test.js`, `test/logout.test.js`, `test/e2e/signOutEverywhere.spec.ts`.
 - **Live.** `/live` (WebSocket, browser session + trusted Origin only, one-way) registers the tab
   with `liveHub.js`; a stream closes with the session that opened it (Sessions, above). `GET /api/status?box=` and

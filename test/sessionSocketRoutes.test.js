@@ -10,6 +10,7 @@ import { createHealthHistory } from '../src/server/healthHistory.js';
 import { createSessionStore } from '../src/server/sessionStore.js';
 import { createSessionSockets } from '../src/server/sessionSockets.js';
 import { hashPassword, COOKIE_NAME } from '../src/server/auth.js';
+import { rawWsPeer } from './helpers/rawWsPeer.js';
 
 // A socket is authenticated once, at its upgrade, so a terminal used to outlive
 // the logout of the session that opened it. Each of the three sockets now ends
@@ -19,8 +20,8 @@ const WEEK = 7 * 24 * 3600 * 1000;
 let teardown;
 afterEach(async () => { if (teardown) await teardown(); teardown = null; });
 
-function fakeLinks() {
-  return { open: (boxId, box, hooks) => ({ boxId, box, hooks, write: () => true, close: () => {} }) };
+function fakeLinks(frames) {
+  return { open: (boxId, box, hooks) => ({ boxId, box, hooks, write: (b) => { frames.push(b.length); return true; }, close: () => {} }) };
 }
 
 async function fixture(extra = {}) {
@@ -32,10 +33,16 @@ async function fixture(extra = {}) {
   };
   const store = createStore({ dataDir: dir, sshConfigPath: config.sshConfigPath });
   const saved = await store.addBox({ host: '192.168.1.10', sessionName: 'web' });
-  const sessions = { open() { return {}; }, openLocal() { return {}; }, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
+  const typed = []; const frames = [];
+  const sessions = { open() { return {}; }, openLocal() { return {}; }, attach() {}, write(entry, d) { typed.push(d); }, resize() {}, detach() {}, close() {}, onExit() {} };
   const liveHub = createLiveHub();
+  // The registry is built here unless a test brings its own, so every test can
+  // ask it what it still holds.
+  const sessionStore = extra.sessionStore ?? createSessionStore({ dataDir: dir });
+  const sessionSockets = extra.sessionSockets ?? createSessionSockets({ alive: (d) => sessionStore.alive(d), terminateMs: 300 });
   const app = buildServer({
-    config, store, sessions, liveHub, voiceLinks: fakeLinks(), history: createHealthHistory({ now: () => 1 }),
+    config, store, sessions, liveHub, voiceLinks: fakeLinks(frames), history: createHealthHistory({ now: () => 1 }),
+    sessionStore, sessionSockets,
     statusPoller: { getSnapshot: () => ({ [saved.id]: { reachable: true } }) },
     statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
     ...extra,
@@ -53,8 +60,10 @@ async function fixture(extra = {}) {
     '/live': `ws://127.0.0.1:${port}/live`,
   };
   const open = (route, cookie) => new WebSocket(urls[route], { headers: { cookie } });
-  teardown = async () => { liveHub.closeAll(); await app.close(); await fs.rm(dir, { recursive: true, force: true }); };
-  return { app, port, login, open, a: await login(), b: await login() };
+  const peers = [];
+  teardown = async () => { for (const p of peers) p.destroy(); liveHub.closeAll(); await app.close(); await fs.rm(dir, { recursive: true, force: true }); };
+  const peer = async (route, cookie) => { const p = await rawWsPeer({ port, path: urls[route].slice(`ws://127.0.0.1:${port}`.length), cookie }); peers.push(p); return p; };
+  return { app, port, login, open, peer, typed, frames, sessionSockets, a: await login(), b: await login() };
 }
 
 const closeOf = (ws) => new Promise((resolve, reject) => {
@@ -136,17 +145,80 @@ test('an expired session\'s socket closes at the next sweep', async () => {
   expect(await closed).toEqual(LOGGED_OUT);
 });
 
-test('closing the server stops the sweep timer', async () => {
-  let cleared = 0;
+test('closing the server stops the registry', async () => {
+  // Counted on stop() itself: the sweep timer is also cleared when the last
+  // socket leaves, which a closing server causes anyway, so a cleared timer
+  // says nothing about the onClose hook.
+  let stopped = 0;
   const sessionStore = createSessionStore({});
-  const sessionSockets = createSessionSockets({
-    alive: (d) => sessionStore.alive(d),
-    setIntervalFn: () => ({ unref() {} }),
-    clearIntervalFn: () => { cleared += 1; },
-  });
+  const real = createSessionSockets({ alive: (d) => sessionStore.alive(d) });
+  const sessionSockets = { ...real, stop: () => { stopped += 1; real.stop(); } };
   const f = await fixture({ sessionStore, sessionSockets });
-  const ws = f.open('/live', f.a);
-  await opened(ws);
   await f.app.close();
-  expect(cleared).toBeGreaterThanOrEqual(1);
+  expect(stopped).toBe(1);
+});
+
+describe.each(['/term', '/voice-link', '/live'])('%s', (route) => {
+  test('a socket its client closed is forgotten by the registry', async () => {
+    const f = await fixture();
+    const ws = f.open(route, f.a);
+    await opened(ws);
+    expect(f.sessionSockets.size()).toBe(1);
+    ws.close();
+    await closeOf(ws);
+    const end = Date.now() + 2000;
+    while (f.sessionSockets.size() !== 0 && Date.now() < end) await settle(10);
+    expect(f.sessionSockets.size()).toBe(0);
+  });
+});
+
+// The reviewer's finding: closing a WebSocket is a handshake, and `ws` keeps
+// delivering a peer's frames until the peer answers or 30 s pass. A client
+// holding a copied cookie does not have to answer.
+const until = async (fn, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!fn()) { if (Date.now() > end) return false; await settle(10); }
+  return true;
+};
+
+test('a /term peer that ignores the close cannot type after its session ended, and is cut off', async () => {
+  const f = await fixture();
+  const peer = await f.peer('/term', f.a);
+  peer.sendText(JSON.stringify({ t: 'i', d: 'before\n' }));
+  expect(await until(() => f.typed.includes('before\n'))).toBe(true); // the peer does reach the terminal while signed in
+  const out = await f.app.inject({ method: 'POST', url: '/api/logout/all', headers: { cookie: f.a } });
+  expect(out.statusCode).toBe(200);
+  const t0 = Date.now();
+  expect(await until(() => peer.gotClose())).toBe(true);
+  peer.sendText(JSON.stringify({ t: 'i', d: 'after\n' })); // no answer to the close: it just keeps typing
+  peer.sendText(JSON.stringify({ t: 'r', c: 10, r: 10 }));
+  await settle(200);
+  expect(f.typed).toEqual(['before\n']);
+  // And the connection is ended from this side, well before ws's own 30 s.
+  const closedAt = await Promise.race([peer.closed, settle(5000).then(() => null)]);
+  expect(closedAt).not.toBeNull();
+  expect(closedAt - t0).toBeLessThan(3000);
+});
+
+test('a /voice-link peer that ignores the close cannot send audio after its session ended', async () => {
+  const f = await fixture();
+  const peer = await f.peer('/voice-link', f.a);
+  await settle(100);
+  peer.sendBinary(Buffer.alloc(320));
+  expect(await until(() => f.frames.length === 1)).toBe(true);
+  await f.app.inject({ method: 'POST', url: '/api/logout', headers: { cookie: f.a } });
+  expect(await until(() => peer.gotClose())).toBe(true);
+  peer.sendBinary(Buffer.alloc(320));
+  await settle(200);
+  expect(f.frames).toEqual([320]);
+  expect(await Promise.race([peer.closed, settle(5000).then(() => null)])).not.toBeNull();
+});
+
+test('every message handler in server.js drops frames once its socket is no longer open', async () => {
+  const src = await fs.readFile(new URL('../src/server/server.js', import.meta.url), 'utf8');
+  const handlers = [...src.matchAll(/socket\.on\('message', \(raw(?:, isBinary)?\) => \{\s*([^\n]*)/g)];
+  expect(handlers).toHaveLength(4);
+  for (const h of handlers) expect(h[1]).toMatch(/^if \(socket\.readyState !== 1\) return;/);
+  // And nothing listens for messages any other way.
+  expect(src.match(/\.on\('message'/g)).toHaveLength(4);
 });

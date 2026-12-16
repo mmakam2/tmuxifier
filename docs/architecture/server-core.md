@@ -193,14 +193,18 @@ injected as arguments — that is what makes them testable without mocks. Follow
   digests pushed out by the cap. Memory is the authority: `data/sessions.json` is read once, at
   construction (expired entries dropped, a missing, damaged or unreadable file is an empty list,
   so everybody signs in again and the server still starts), and written after every change. A
-  write that fails is one log line and the session still works until the next restart. At most
+  write that fails is one log line and the session still works until the next restart; the
+  write is tried again by a later lookup (at most every 5 s), by the next change and by
+  `flush()`, which `index.js` calls at shutdown, because a sign-out the file never got would be
+  undone by a restart (its log line says so: `a sign-out could not be saved`). At most
   `MAX_SESSIONS` (64): a 65th sign-in ends the oldest. A session lasts 7 days from sign-in and is
   never extended. Without `dataDir` it keeps everything in memory and writes nothing. Tests:
   `test/sessionStore.test.js`, `test/sessionRoutes.test.js`.
 - `sessionSockets.js` — which sockets were opened under which session.
   `createSessionSockets({ alive, sweepMs })`: `add(digest, socket)` returns the function that
   forgets the socket, or closes it and returns `null` when the session is already over;
-  `end(digests)` closes every socket of those sessions `1008 'logged out'`; `sweep()` ends the
+  `end(digests)` closes every socket of those sessions `1008 'logged out'` and terminates each
+  `terminateMs` (2 s) later, answered or not; `sweep()` ends the
   sessions `alive` no longer knows (expiry is not an event, so a timer runs it once a minute,
   only while a socket is registered, and never holds the process open); `stop()`. Test:
   `test/sessionSockets.test.js`.

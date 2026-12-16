@@ -63,11 +63,12 @@ test('an unsigned copy of a real token is refused', async () => {
   expect((await boxes(app, `tmuxifier_session=${token}`)).statusCode).toBe(401);
 });
 
-test('the cookie sent twice, junk first, never answers 500', async () => {
+test('when the cookie is sent twice the first one decides', async () => {
   const app = await build(dir);
   const good = await login(app);
-  const res = await boxes(app, `tmuxifier_session=junk; ${good}`);
-  expect([200, 401]).toContain(res.statusCode);
+  expect((await boxes(app, `tmuxifier_session=junk; ${good}`)).statusCode).toBe(401);
+  expect((await boxes(app, `${good}; tmuxifier_session=junk`)).statusCode).toBe(200);
+  expect((await boxes(app, `tmuxifier_session=%zz; ${good}`)).statusCode).toBe(401);
 });
 
 test('password login sets a session the store knows, with the unchanged cookie attributes', async () => {

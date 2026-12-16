@@ -10,6 +10,13 @@
 // Closing a /term socket is what a closed tab does, no more: the tmux session
 // on the box is untouched and the viewer's grace window applies.
 //
+// Closing a WebSocket is a handshake, and the peer does not have to finish it:
+// `ws` keeps delivering a peer's frames while it waits, for 30 s. A client
+// holding a copied cookie could keep typing through that wait. So a close here
+// is followed by `terminate()` after `terminateMs`, answered or not, and every
+// message handler in server.js drops frames of a socket that is no longer open
+// (a test reads the source for that guard).
+//
 // Three ways a session ends reach this file. A logout and the oldest session
 // making room for a 65th are told to it (`end`). Expiry is not an event, so a
 // sweep asks the store about every registered digest once a minute; the timer
@@ -18,13 +25,16 @@
 const CODE = 1008;
 const REASON = 'logged out';
 
-export function createSessionSockets({ alive, sweepMs = 60_000, setIntervalFn = setInterval, clearIntervalFn = clearInterval }) {
+export function createSessionSockets({ alive, sweepMs = 60_000, terminateMs = 2000, setIntervalFn = setInterval, clearIntervalFn = clearInterval, setTimeoutFn = setTimeout }) {
   const bySession = new Map(); // digest -> Set<socket>
   let count = 0;
   let timer = null;
 
   function close(socket) {
     try { socket.close(CODE, REASON); } catch { /* already gone */ }
+    // Terminating a socket that did close in the meantime does nothing.
+    const t = setTimeoutFn(() => { try { socket.terminate?.(); } catch { /* already gone */ } }, terminateMs);
+    t?.unref?.();
   }
   function startTimer() {
     if (timer !== null) return;

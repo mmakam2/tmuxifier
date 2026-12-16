@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, readdirSync, chmodSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -188,4 +188,75 @@ test.each(['root', '', undefined, null, 'PASSWORD'])('create refuses via %j', (v
   const s = createSessionStore({ now });
   expect(() => s.create({ via })).toThrow(TypeError);
   expect(s.size()).toBe(0);
+});
+
+// --- a sign-out that could not be saved (final review) ----------------------
+// Memory is the authority while the server runs, but the file is what a restart
+// reads: a sign-out the file never got would be undone by the next restart.
+
+const readOnly = (fn) => { chmodSync(dir, 0o500); try { return fn(); } finally { chmodSync(dir, 0o700); } };
+
+test('a sign-out that could not be saved says so, in its own words, once', () => {
+  const lines = [];
+  const s = createSessionStore({ dataDir: dir, now, log: (m) => lines.push(m) });
+  const a = s.create({ via: 'password' }); const b = s.create({ via: 'oidc' });
+  readOnly(() => {
+    expect(s.revoke(a)).toHaveLength(1);
+    expect(s.revokeAll()).toHaveLength(1);
+  });
+  expect(s.find(a)).toBeNull(); expect(s.find(b)).toBeNull(); // ended, for as long as this server runs
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatch(/sign-out/);
+  expect(lines[0]).toMatch(/restart/);
+  expect(lines[0]).not.toContain(a);
+});
+
+test('a sign-out that could not be saved is saved by a later lookup, no sooner than 5 s after the failure', () => {
+  const lines = [];
+  const s = createSessionStore({ dataDir: dir, now, log: (m) => lines.push(m) });
+  const a = s.create({ via: 'password' }); const b = s.create({ via: 'oidc' });
+  readOnly(() => { s.revoke(a); });
+  const onDisk = () => JSON.parse(readFileSync(file(), 'utf8')).sessions.length;
+  expect(onDisk()).toBe(2);
+  t += 4999; s.find(b);
+  expect(onDisk()).toBe(2); // not on every request
+  t += 1; s.find(b);
+  expect(onDisk()).toBe(1);
+  // The restart the reviewer ran: the signed-out token stays out.
+  const again = createSessionStore({ dataDir: dir, now });
+  expect(again.find(a)).toBeNull();
+  expect(again.find(b)).not.toBeNull();
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toMatch(/written again/);
+});
+
+test('a retry that fails again says nothing more, and flush tries at once', () => {
+  const lines = [];
+  const s = createSessionStore({ dataDir: dir, now, log: (m) => lines.push(m) });
+  const a = s.create({ via: 'password' });
+  readOnly(() => {
+    s.revoke(a);
+    t += 60_000; s.find(a); s.alive('x'.repeat(64)); s.flush();
+  });
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(readFileSync(file(), 'utf8')).sessions).toHaveLength(1);
+  s.flush(); // what the server calls as it shuts down
+  expect(JSON.parse(readFileSync(file(), 'utf8')).sessions).toHaveLength(0);
+  expect(createSessionStore({ dataDir: dir, now }).find(a)).toBeNull();
+});
+
+test('flush with nothing unsaved, or with no data dir, writes nothing and never throws', () => {
+  const s = createSessionStore({ dataDir: dir, now });
+  s.flush();
+  expect(readdirSync(dir)).toEqual([]);
+  expect(() => createSessionStore({ now }).flush()).not.toThrow();
+});
+
+test('a session file that cannot be read is an empty list and one line', () => {
+  mkdirSync(file()); // a directory where the file should be: EISDIR
+  const lines = [];
+  const s = createSessionStore({ dataDir: dir, now, log: (m) => lines.push(m) });
+  expect(s.size()).toBe(0);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatch(/cannot be read/);
 });

@@ -33,6 +33,7 @@ import { SESSION_TTL_SECONDS } from './auth.js';
 
 export const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 export const MAX_SESSIONS = 64;
+const RETRY_MS = 5000;
 
 const VERSION = 1;
 const DIGEST_RE = /^[0-9a-f]{64}$/;
@@ -61,6 +62,10 @@ export function createSessionStore({ dataDir, now = () => Date.now(), ttlMs = SE
     return pick;
   }
 
+  let unsaved = false;        // memory holds a change the file does not
+  let unsavedSignOut = false; // and a sign-out is part of it
+  let lastTry = 0;
+
   function load() {
     if (!file) return;
     let raw;
@@ -82,13 +87,32 @@ export function createSessionStore({ dataDir, now = () => Date.now(), ttlMs = SE
     while (sessions.size > MAX_SESSIONS) sessions.delete(oldest().digest);
   }
 
-  function save() {
+  // Memory is the authority while the server runs, but the file is what the
+  // next start reads. A sign-in the file never got costs that browser one more
+  // sign-in after a restart. A sign-out the file never got would come back to
+  // life at a restart, which is the opposite of what was asked, so a failed
+  // write is tried again: by a later lookup (at most every RETRY_MS), by the
+  // next change, and by flush() as the server shuts down. One line when a
+  // streak of failures starts, in the words of what is at risk, and one when
+  // the file is written again.
+  function save({ signOut = false } = {}) {
     if (!file) return;
+    lastTry = now();
     try {
       writeJsonSync(file, { version: VERSION, sessions: [...sessions.values()] }, { mode: 0o600 });
+      if (unsaved) log(`[tmuxifier] ${file} is written again`);
+      unsaved = false;
+      unsavedSignOut = false;
     } catch (e) {
-      log(`[tmuxifier] ${file} could not be written (${e?.code || e?.message}); sessions are kept in memory until the next restart`);
+      const why = e?.code || e?.message;
+      if (signOut && !unsavedSignOut) log(`[tmuxifier] a sign-out could not be saved to ${file} (${why}); if the server restarts before it can be, the sessions it ended work again until they expire`);
+      else if (!unsaved) log(`[tmuxifier] ${file} could not be written (${why}); sessions are kept in memory until the next restart`);
+      unsaved = true;
+      unsavedSignOut = unsavedSignOut || signOut;
     }
+  }
+  function retry() {
+    if (unsaved && now() - lastTry >= RETRY_MS) save({ signOut: unsavedSignOut });
   }
 
   function prune() {
@@ -123,26 +147,33 @@ export function createSessionStore({ dataDir, now = () => Date.now(), ttlMs = SE
       return token;
     },
     find(token) {
+      retry();
       if (typeof token !== 'string' || !SESSION_TOKEN_RE.test(token)) return null;
       const rec = live(digestOf(token));
       return rec ? { ...rec } : null;
     },
     alive(digest) {
+      retry();
       return typeof digest === 'string' && live(digest) !== null;
     },
     revoke(token) {
       if (typeof token !== 'string' || !SESSION_TOKEN_RE.test(token)) return [];
       const digest = digestOf(token);
       if (!sessions.delete(digest)) return [];
-      save();
+      save({ signOut: true });
       return [digest];
     },
     revokeAll() {
       const digests = [...sessions.keys()];
       if (!digests.length) return digests;
       sessions.clear();
-      save();
+      save({ signOut: true });
       return digests;
+    },
+    // One more try at what the file lacks, at once. Never throws: the server
+    // calls it as it shuts down.
+    flush() {
+      if (unsaved) save({ signOut: unsavedSignOut });
     },
     takeEvicted() {
       const out = evicted;

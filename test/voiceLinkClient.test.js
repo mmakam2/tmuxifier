@@ -32,6 +32,9 @@ test('closeReason maps the server codes', () => {
   expect(closeReason(4004, '')).toBe('stalled');
   expect(closeReason(1008, 'setting up')).toBe('setting-up');
   expect(closeReason(1008, 'unauthorized')).toBe('unauthorized');
+  // The link's session ended while it was open (a log-out, Sign out everywhere):
+  // that is "session expired" to the operator, not a refusal.
+  expect(closeReason(1008, 'logged out')).toBe('unauthorized');
   // Every other 1008 the route can send — 'unknown box', 'forbidden origin',
   // and anything added later — is a refusal, NOT an auth failure. Mapping
   // them to 'unauthorized' told the operator their session had expired and
