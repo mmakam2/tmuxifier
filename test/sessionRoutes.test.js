@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { buildServer } from '../src/server/server.js';
 import { createStore } from '../src/server/store.js';
 import { createSessionStore } from '../src/server/sessionStore.js';
+import { createDeviceStore } from '../src/server/deviceStore.js';
 import { hashPassword } from '../src/server/auth.js';
 
 // The session cookie used to be `ok.<issued-at>` signed with the cookie secret
@@ -144,4 +145,57 @@ test('a login still answers 200 when the data dir cannot be written', async () =
   const cookie = await login(app);
   expect((await boxes(app, cookie)).statusCode).toBe(200);
   expect(lines).toHaveLength(1);
+});
+
+// --- sign out everywhere ----------------------------------------------------
+
+test('logout/all ends every session and clears the caller\'s cookie', async () => {
+  const app = await build(dir);
+  const a = await login(app); const b = await login(app);
+  const out = await app.inject({ method: 'POST', url: '/api/logout/all', headers: { cookie: a } });
+  expect(out.statusCode).toBe(200);
+  expect(out.json()).toEqual({ ok: true });
+  expect(out.cookies.find((x) => x.name === 'tmuxifier_session')?.value).toBe('');
+  for (const c of [a, b]) expect((await boxes(app, c)).statusCode).toBe(401);
+  // It holds across a restart, and a new sign-in works straight away.
+  const again = await build(dir);
+  for (const c of [a, b]) expect((await boxes(again, c)).statusCode).toBe(401);
+  expect((await boxes(again, await login(again))).statusCode).toBe(200);
+});
+
+test('logout/all with no session, a junk cookie or a forged one is 401 and ends nobody', async () => {
+  const app = await build(dir);
+  const b = await login(app);
+  for (const cookie of [undefined, 'tmuxifier_session=forged', signedCookie(app, `ok.${Math.floor(Date.now() / 1000)}`)]) {
+    const res = await app.inject({ method: 'POST', url: '/api/logout/all', headers: cookie ? { cookie } : {} });
+    expect(res.statusCode).toBe(401);
+  }
+  expect((await boxes(app, b)).statusCode).toBe(200);
+});
+
+test('logout/all refuses a device token with 403 and ends nobody', async () => {
+  const app = await build(dir, { deviceStore: createDeviceStore({ dataDir: dir }) });
+  const b = await login(app);
+  const enrolled = await app.inject({ method: 'POST', url: '/api/devices/enroll', payload: { password: 'pw', name: 'Fold' } });
+  expect(enrolled.statusCode).toBe(200);
+  const res = await app.inject({ method: 'POST', url: '/api/logout/all', headers: { authorization: `Bearer ${enrolled.json().token}` } });
+  expect(res.statusCode).toBe(403);
+  expect(res.json()).toEqual({ error: 'browser session required' });
+  expect((await boxes(app, b)).statusCode).toBe(200);
+});
+
+test('logout/all refuses a foreign Origin and ends nobody', async () => {
+  const app = await build(dir);
+  const a = await login(app);
+  const res = await app.inject({ method: 'POST', url: '/api/logout/all', headers: { cookie: a, origin: 'https://evil.example.com' } });
+  expect(res.statusCode).toBe(403);
+  expect((await boxes(app, a)).statusCode).toBe(200);
+});
+
+test('a device token still works after logout/all', async () => {
+  const app = await build(dir, { deviceStore: createDeviceStore({ dataDir: dir }) });
+  const a = await login(app);
+  const { token } = (await app.inject({ method: 'POST', url: '/api/devices/enroll', payload: { password: 'pw', name: 'Fold' } })).json();
+  await app.inject({ method: 'POST', url: '/api/logout/all', headers: { cookie: a } });
+  expect((await app.inject({ method: 'GET', url: '/api/boxes', headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(200);
 });

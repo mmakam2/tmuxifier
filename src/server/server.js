@@ -7,6 +7,7 @@ import cookie from '@fastify/cookie';
 import websocket from '@fastify/websocket';
 import { verifyPassword, COOKIE_NAME, cookieOptions } from './auth.js';
 import { createSessionStore } from './sessionStore.js';
+import { createSessionSockets } from './sessionSockets.js';
 import { createLoginRateLimiter } from './rateLimit.js';
 import { createOidcClient, OidcError, pkcePair, randomState } from './oidcAuth.js';
 import { buildEnsureTmuxRemote, buildEnsureSessionRemote, buildSelectWindowRemote, buildSelectPaneRemote, buildKillSessionRemote, buildKillWindowRemote, resolveTools } from './boxActions.js';
@@ -183,7 +184,7 @@ function vmTemplatesOf(rows) {
   return out.sort((a, b) => a.vmid - b.vmid);
 }
 
-export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }) }) {
+export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
   const httpsOpts =
     config.tlsCert && config.tlsKey
       ? { https: { key: fs.readFileSync(config.tlsKey), cert: fs.readFileSync(config.tlsCert) } }
@@ -734,8 +735,25 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     onSessionsEnded(sessionStore.takeEvicted());
   }
   // Called with the digests of sessions that just ended (a logout, or the
-  // oldest going when a 65th signs in).
-  function onSessionsEnded(digests) { void digests; }
+  // oldest going when a 65th signs in): the sockets opened under them go too
+  // (sessionSockets.js). A session that simply expires is caught by that
+  // registry's own sweep.
+  function onSessionsEnded(digests) {
+    if (digests.length) sessionSockets.end(digests);
+  }
+  // A socket's whole auth step: the session it belongs to, registered so the
+  // socket ends with it. False means the socket was closed here. It runs before
+  // the handler's first await, so no logout can slip between the check and the
+  // registration; `add` still refuses a session that ended in between.
+  function admitSocket(socket, req) {
+    const digest = sessionOf(req);
+    if (!digest) { socket.close(1008, 'unauthorized'); return false; }
+    const forget = sessionSockets.add(digest, socket);
+    if (!forget) return false;
+    socket.once('close', forget);
+    return true;
+  }
+  app.addHook('onClose', async () => { sessionSockets.stop(); });
   async function deviceAuthed(req) {
     if (!deviceStore) return false;
     const h = String(req.headers?.authorization || '');
@@ -930,11 +948,20 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     // client (the old logout advanced a watermark that revoked every session,
     // and had to be gated for that reason). Ending them all is /api/logout/all.
     const token = sessionToken(req);
-    const ended = token === null ? [] : sessionStore.revoke(token);
-    onSessionsEnded(ended);
-    // A /live stream is authenticated once, at its upgrade, so the session just
-    // ended would otherwise keep receiving nudges until its renewal.
-    if (ended.length) { try { liveHub?.closeAll(1008, 'logged out'); } catch { /* best-effort */ } }
+    // Its sockets end with it (a terminal, a voice link, the /live stream).
+    if (token !== null) onSessionsEnded(sessionStore.revoke(token));
+    return { ok: true };
+  });
+
+  // "Sign out everywhere": every browser session, the caller's included.
+  // Device tokens are not sessions and are untouched (Settings → Devices
+  // revokes those). Browser sessions only, so it is not in
+  // DEVICE_ALLOWED_ROUTES, and it passes the global Origin hook like every
+  // other POST.
+  app.post('/api/logout/all', { preHandler: requireAuth }, async (req, reply) => {
+    if (req.deviceId) return reply.code(403).send({ error: 'browser session required' });
+    reply.clearCookie(COOKIE_NAME, { path: '/' });
+    onSessionsEnded(sessionStore.revokeAll());
     return { ok: true };
   });
 
@@ -2775,7 +2802,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   app.register(async (scope) => {
     scope.get('/term', { websocket: true }, async (socket, req) => {
       if (!hasTrustedOrigin(req)) { socket.close(1008, 'forbidden origin'); return; }
-      if (!isAuthed(req)) { socket.close(1008, 'unauthorized'); return; }
+      if (!admitSocket(socket, req)) return;
       // Track close/error synchronously before the first await: a client that
       // disconnects while localTmuxScope.ensure or store.getBox is in flight
       // fires 'close' before we reach open/attach, which would otherwise leak
@@ -3027,7 +3054,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     // Binary frames only — a text frame from the client is ignored.
     scope.get('/voice-link', { websocket: true }, async (socket, req) => {
       if (!hasTrustedOrigin(req)) { socket.close(1008, 'forbidden origin'); return; }
-      if (!isAuthed(req)) { socket.close(1008, 'unauthorized'); return; }
+      if (!admitSocket(socket, req)) return;
       if (!voiceLinks) { socket.close(1011, 'voice link unavailable'); return; }
       let socketClosed = socket.readyState !== 1;
       let onSocketClose = null;
@@ -3060,12 +3087,12 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
 
     // Real-time nudges (liveHub.js): "box X changed", nothing more. The tab
     // answers by fetching that box through the ordinary routes. Browser
-    // sessions only — isAuthed is the cookie check, so a device token cannot
+    // sessions only — admitSocket is the cookie check, so a device token cannot
     // open it — with the same Origin gate as /term. One-way: no message
     // listener is attached, so whatever a tab sends is dropped unread.
     scope.get('/live', { websocket: true }, (socket, req) => {
       if (!hasTrustedOrigin(req)) { socket.close(1008, 'forbidden origin'); return; }
-      if (!isAuthed(req)) { socket.close(1008, 'unauthorized'); return; }
+      if (!admitSocket(socket, req)) return;
       if (!liveHub) { socket.close(1011, 'live unavailable'); return; }
       const client = {
         send: (text) => { if (socket.readyState === 1) socket.send(text); },

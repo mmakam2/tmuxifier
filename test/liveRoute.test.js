@@ -101,7 +101,9 @@ test('a tab past the hub cap is told to try later', async () => {
   first.close();
 });
 
-test('logout closes every live stream, and the revoked cookie cannot reconnect', async () => {
+// The stream is closed by the session it was opened under (sessionSockets.js);
+// that another session's stream stays open is test/sessionSocketRoutes.test.js.
+test('logout closes the caller\'s live stream, and the revoked cookie cannot reconnect', async () => {
   const { app, port, cookie, liveHub } = await fixture();
   const ws = new WebSocket(`ws://127.0.0.1:${port}/live`, { headers: { cookie } });
   await opened(ws);
@@ -109,7 +111,8 @@ test('logout closes every live stream, and the revoked cookie cannot reconnect',
   const res = await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie } });
   expect(res.statusCode).toBe(200);
   expect(await closed).toEqual({ code: 1008, reason: 'logged out' });
-  expect(liveHub.size()).toBe(0);
+  // The hub forgets the client when the server's end of the socket closes.
+  expect(await until(() => liveHub.size() === 0)).toBe(true);
   const again = new WebSocket(`ws://127.0.0.1:${port}/live`, { headers: { cookie } });
   expect(await closeOf(again)).toEqual({ code: 1008, reason: 'unauthorized' });
 });
