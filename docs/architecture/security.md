@@ -15,17 +15,39 @@ mode and no break-glass (hand-rolled OIDC: a per-flow state cookie `tmuxifier_oa
 server-to-server token exchange that refuses redirects,
 per-provider exact-email allowlist; the id_token is trusted because it comes straight from the provider's token
 endpoint). Only a fresh page load may auto-redirect to a single provider: session expiry (401) and
-logout render the login page. Logout is local-only and sets a `tmuxifier.signedOut` flag in
+logout render the login page. Logout is local-only (it does not end the session at the provider) and sets a `tmuxifier.signedOut` flag in
 `localStorage` (cleared on any successful sign-in) so every tab shows the signed-out page.
 Passkeys mount in both modes.
+
+**Sessions.** Every sign-in, by any of the three paths, starts a session the server holds
+(`sessionStore.js`): a 32-byte random token in the browser's cookie, and its SHA-256 digest in
+memory and in `data/sessions.json`. A request is signed in only when its cookie's token is one
+the store issued and has not ended. The cookie is still signed with the cookie secret, which
+drops junk before a lookup and lets a changed secret sign everybody out, but the signature makes
+no session. Log-out ends the session of the browser it is pressed in; "Sign out everywhere"
+(Settings → Passkeys, `POST /api/logout/all`) ends all of them; a session ends by itself 7 days
+after sign-in; at most 64 exist, and a 65th sign-in ends the oldest. A terminal, a voice link or
+the live stream opened under a session closes when that session ends. What this does and does
+not protect:
+
+- **Stopped:** making a browser session from the cookie secret, or from anything else a read of
+  the repo folder gives. The session file holds digests.
+- **Not stopped:** code running in the server. It can add a session to the list. Nor a write
+  into `data/`: a digest written into `sessions.json` is a session after the next restart, as
+  one written into `devices.json` is a device token.
+- **Unchanged:** `data/mcp-token.json` is still a device token for whoever reads it (Fleet
+  commands, keys typed into panes, setup, provisioning, power actions). The fleet SSH key, the
+  key that opens sealed secrets and the Claude OAuth token are still readable by the server. A
+  cookie stolen from a browser still works until that session is signed out or expires.
 
 - Passwords are scrypt-hashed; login is rate-limited per IP. Set `TMUXIFIER_TRUST_PROXY` only
   behind a reverse proxy (otherwise clients can spoof their IP). The session cookie is signed,
   httpOnly, `SameSite=lax`, expires server-side after 7 days, and is `Secure` with local TLS or an
   `https://` `TMUXIFIER_BASE_EXTERNAL_URL`.
-- `.env` holds the password hash, cookie secret, `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and
+- `.env` holds the password hash, the cookie secret (it signs the session cookie and derives the
+  key for sealed secrets; it does not make a session by itself), `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and
   `TMUXIFIER_FCM_CREDENTIALS`; `upsertEnvFile` writes it `0o600` — keep that.
-- WebSocket auth rides the normal cookie path (`@fastify/websocket` v11); `isAuthed` keeps a manual
+- WebSocket auth rides the normal cookie path (`@fastify/websocket` v11); the session lookup keeps a manual
   cookie-header parse as a backstop.
 - **Passkeys** share the login rate-limit bucket and return one generic 401 (no credential-id
   enumeration). In OIDC mode a passkey never consults any OIDC allowlist, so removing an
@@ -48,7 +70,8 @@ Passkeys mount in both modes.
   in OAuth mode) or a single-use 2-minute pairing code (works in every mode; minting needs a
   browser session, so it inherits that session's gate), over the login bucket. Only digests are
   stored; the plaintext is shown once. Revocation applies on the device's next request. A device
-  token never expires and ignores the logout watermark — arming passkey-only does not revoke it.
+  token never expires and is not a browser session: neither log-out nor "Sign out everywhere"
+  ends it, and arming passkey-only does not revoke it.
 
 **Stored credentials.** The Proxmox API token, SSH management keys and root password, the NetBox
 token, and service-tile credentials are AES-256-GCM sealed at rest (key from `cookieSecret`),
@@ -125,7 +148,10 @@ sandbox. The second is the `/proc` route, measured on 2026-12-16
 with that user's other processes, and `/proc/<pid>/root` of one outside the sandbox is the real
 file system, readable and writable as the service user. `ProtectHome=tmpfs` and the read-only
 file system therefore hold for a bug that stays on the paths it was given and not for a read or
-write that can name any path, with or without the block; the unit does not close this yet. With the block it can still write `~/.ssh` through
+write that can name any path, with or without the block; the unit does not close this yet. What such a read gives
+from the repo folder: `.env` (the password hash, the key that opens every sealed secret, the
+Claude OAuth token) and `data/` (the sealed secrets, the Firebase service account when push is
+set up, and `mcp-token.json`, when the MCP server is enrolled, a device token in plaintext). It no longer gives a browser session (Sessions, above). With the block it can still write `~/.ssh` through
 the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
 stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can
 rewrite its own `data/known_hosts`. It can write `vendor/whisper`, a

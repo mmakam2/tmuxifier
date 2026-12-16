@@ -286,15 +286,17 @@ every module listed under it.
   job stores; each must be wired into `shutdown.js`'s `registerShutdownFlush`),
   `agentSeenStore.js`, `secretBox.js` (AES-256-GCM seal), `tlsPin.js`, `concurrency.js`,
   `singleFlight.js`, `jobOrder.js`, `pveTask.js`.
-- Auth: `auth.js` (scrypt, signed cookies), `rateLimit.js`, `oidcAuth.js`, `webauthn.js`,
-  `passkeyChallenges.js`, `passkeyStore.js`, `deviceStore.js` (device tokens and each device's
+- Auth: `auth.js` (scrypt, the session cookie's options), `sessionStore.js` (browser sessions,
+  held as digests), `sessionSockets.js` (a session's sockets close with it), `rateLimit.js`,
+  `oidcAuth.js`, `webauthn.js`, `passkeyChallenges.js`, `passkeyStore.js`, `deviceStore.js` (device tokens and each device's
   per-box views), `deviceHostGuard.js`, `pairingCodes.js`, `fcmPush.js` / `fcmAppConfig.js`.
 
 ### `server.js`, the Fastify app — `server-routes.md`
 
 - Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live` WebSockets.
-- `requireAuth`: signed session cookie first, then a device bearer token held to the
-  default-deny `DEVICE_ALLOWED_ROUTES`. A new route is browser-session only until listed there.
+- `requireAuth`: the session cookie first (signed, and a token `sessionStore.js` issued), then
+  a device bearer token held to the default-deny `DEVICE_ALLOWED_ROUTES`. A new route is
+  browser-session only until listed there.
 - Route groups, each with its gates and status codes in the area file: auth, setup, tmux
   (sessions, window, kill, probe), app/MCP reads (pane, keys, pane-kind), devices and the APK
   build (`apkBuild.js`), Proxmox, Host Shell, term close codes (`4000` release, `4005` no
@@ -427,8 +429,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `proxmoxPresets.ts`, `proxmoxPresetView.ts`, `proxmoxGuests.ts`, `proxmoxReaddress.ts`,
   `proxmoxActivity.ts`, `proxmoxAssociation.ts`, `lifecyclePoll.ts`, `freshBox.ts`.
 - **Settings** — `settingsUi.ts`, one `settings*.ts` per tab, `settingsForm.ts`,
-  `settingsProxmox.ts` over `settingsProxmoxView.ts`, and the fetch layers `netbox.ts`,
-  `devices.ts`, `passkeys.ts`.
+  `settingsProxmox.ts` over `settingsProxmoxView.ts`, `signOutEverywhere.ts` (the words of the
+  Passkeys tab's "Sign out everywhere"), and the fetch layers `netbox.ts`, `devices.ts`,
+  `passkeys.ts`.
 - **Host sudo approval** — `hostSudo.ts` (pure: who may claim, the prompt's state and words,
   `mayActivate`, the routes) and `hostSudoPrompt.ts` (the prompt: never focuses a button, counts
   no activation for its first 700 ms, command and terminal as `textContent` only).
@@ -543,7 +546,8 @@ What must hold:
 
 - The login gate is the crown jewel — Tmuxifier can SSH into your whole fleet. It binds to
   `127.0.0.1` by default; expose it only behind TLS.
-- `.env` holds the password hash, cookie secret, `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and
+- `.env` holds the password hash, the cookie secret (which signs the session cookie and derives
+  the key for sealed secrets; it does not make a session by itself), `TMUXIFIER_CLAUDE_OAUTH_TOKEN` and
   `TMUXIFIER_FCM_CREDENTIALS`; `upsertEnvFile` writes it `0o600` — keep that.
 - Stored credentials (the Proxmox API token, SSH management keys and root password, the NetBox
   token, service-tile credentials) are AES-256-GCM sealed at rest, files `0o600`, never returned
@@ -553,7 +557,8 @@ What must hold:
 - A changed host key is a possible MITM: `known_hosts` entries are never cleared because a
   connection failed.
 - Passkeys and device enrollment share the login rate-limit bucket. A device token never expires
-  and ignores the logout watermark; it is revoked in Settings → Devices.
+  and is not a browser session (neither log-out nor "Sign out everywhere" ends it); it is revoked
+  in Settings → Devices.
 - An integration that sends a credential verifies TLS by default (CA or pinned fingerprint,
   `insecure` opt-in); a changed pin is a hard failure, never re-pinned.
 - The sandbox's limits are stated plainly in `docs/DEPLOY.md` and are not to be rounded up: a

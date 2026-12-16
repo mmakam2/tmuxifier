@@ -334,7 +334,11 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Settings** — `settingsUi.ts` (tab order = `SECTIONS` key order: Boxes, Services, NetBox,
   Proxmox, Passkeys, Devices, Voice, Notifications, Appearance, Hotkeys), one `settings*.ts` per tab,
   `settingsForm.ts`, and fetch layers `netbox.ts`, `devices.ts`, `passkeys.ts` (also
-  `evaluateOrigin`, shared by login and Settings). The Proxmox tab is split like the rest:
+  `evaluateOrigin`, shared by login and Settings). The Passkeys tab ends with a Sessions row,
+  "Sign out everywhere" (`signOutEverywhere.ts` holds its words, `renderSignOutEverywhere` in
+  `settingsPasskeys.ts` the armed button: two presses, as revoking a device, then `api.logoutAll()`,
+  the signed-out flag and a reload; drawn even when the passkey list fails to load; e2e
+  `test/e2e/signOutEverywhere.spec.ts`). The Proxmox tab is split like the rest:
   `settingsProxmox.ts` (DOM) over `settingsProxmoxView.ts` (pure, unit-tested: TLS-mode legend, host
   state, key display, every form's validation). Its rules: a form is a real `<form>` behind a key and
   at most one is open (`EditorSlot`); an endpoint edit drops the Inspect result (a fingerprint belongs

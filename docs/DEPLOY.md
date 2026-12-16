@@ -707,6 +707,18 @@ or dependency script that writes where it stands. A write of that kind is stoppe
 (the other writable paths above included). A read is not stopped short of the fleet key: the
 server has to read `~/.ssh`, so a read that reaches that folder reaches the private key there.
 
+Nor is a read of the repo folder stopped, so it is worth knowing what one gives:
+
+- **`.env`:** the password hash, the cookie secret, which is the key that opens every sealed
+  secret in `data/`, and the Claude OAuth token when it is set. It does not give a browser
+  session. A session is a random value the server issued and keeps only as a digest
+  (`data/sessions.json`), so the secret can sign a cookie but cannot make one the server knows.
+- **`data/`:** the sealed secrets that key opens, the Firebase service account when push is set
+  up, and `mcp-token.json` when the MCP server is enrolled: a device token in plaintext.
+  Whoever reads it can do what a device can (Fleet commands on every box, keys typed into
+  panes, setup, provisioning, power actions) from anywhere the app answers, until you revoke it
+  in **Settings → Devices**.
+
 #### The way around through `/proc`
 
 **A bug that can name any path is not contained.** The server shares `/proc` with every other
@@ -809,6 +821,11 @@ box list) is a way back to the host that no unit file can close.
   server can add or remove host keys in its own list. It cannot change the list your by-hand
   ssh uses, unless you point by-hand ssh at the server's list as well (the optional line under
   [The server's known_hosts](#the-servers-known_hosts), which says what that costs).
+- **A session list does not hold against code running in the server, or a write into `data/`.**
+  Sessions the server keeps stop a browser session being made from a read of `.env`, and nothing
+  more: code running in the server can add a session to its list, and a digest written into
+  `data/sessions.json` is a session after the next restart. `data/mcp-token.json` is still a
+  device token for whoever reads it.
 - **The server can write `vendor/whisper`** when the directory existed at start. If you later run
   `npm run setup-voice` by hand, you run a tree the server could have altered.
 - **The sandbox does not filter network traffic.** The server has to reach arbitrary boxes and

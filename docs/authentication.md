@@ -91,7 +91,7 @@ Tmuxifier treats a scheme-less public URL as HTTPS.
 - **A failed sign-in** returns to `/?error=<code>`. A page with an `?error=` query shows the login
   page with the error instead of auto-redirecting, so failures do not loop.
 - **Sign out** shows a "Signed out" page instead of bouncing you back in. Logout is local only:
-  it ends the Tmuxifier session but not your session at the provider (the authentik session
+  it ends the Tmuxifier session of this browser ([Sessions](#sessions)) but not your session at the provider (the authentik session
   survives). A "signed out" flag in the browser's `localStorage` makes every tab, including a
   newly opened one, show the signed-out page (with the provider buttons) until you sign in again.
   The signed-out page has no `/?login` link.
@@ -257,6 +257,30 @@ of your passkeys may approve. That section is the full description; in short:
   sign-in included. And the prompt's text is not evidence: anything running as the service user
   can make a request show any command. Approve only a prompt you caused just now.
 
+## Sessions
+
+Signing in, by password, single sign-on or a passkey, starts a session for that browser. The
+server keeps the list (`data/sessions.json`, digests only), so a session exists only if the
+server made it.
+
+- **A session lasts 7 days from sign-in.** It is not extended by use: after 7 days that browser
+  signs in again.
+- **Log out ends this browser's session only.** Other browsers and other computers stay signed
+  in.
+- **Sign out everywhere** is in **Settings → Passkeys**, under Sessions. Press it twice (the
+  first press arms it for a few seconds): every browser session ends, this one included, and
+  you land on the sign-in page. Use it after signing in on a computer that is not yours, or
+  when you think a session cookie was copied.
+- **A terminal closes with its session.** A terminal, a voice link or the live updates left open
+  in another browser stop when that browser's session ends, by log-out there, by Sign out
+  everywhere, or at the 7 days. The tmux session on the box keeps running, as it does when you
+  close a tab.
+- **The phone app and the MCP server are not sessions.** Neither log-out nor Sign out everywhere
+  ends them: revoke them in **Settings → Devices**.
+- **At most 64 sessions exist.** A 65th sign-in ends the oldest.
+- **A restart keeps you signed in.** Changing `TMUXIFIER_COOKIE_SECRET` signs everybody out, and
+  so does deleting `data/sessions.json` and restarting.
+
 ## Device tokens (Android app)
 
 The Tmuxifier Android app doesn't carry a browser cookie — it authenticates every request with a
@@ -285,14 +309,14 @@ A few things worth knowing:
   passkey. That is why enrollment-by-code is allowed even while "require a passkey" is armed
   (the password branch still 403s there, exactly like the login form), and why it works on
   OIDC-mode servers where the password branch returns 501 ("device enrollment by password is off in OIDC mode; use a pairing code"). Arming passkey-only does **not**
-  revoke devices already enrolled — a device token never expires and ignores the logout
-  watermark, so an existing token keeps working until it is explicitly revoked from
+  revoke devices already enrolled — a device token never expires and is not a browser session
+  (neither log-out nor "Sign out everywhere" ends it), so an existing token keeps working until it is explicitly revoked from
   Settings → Devices.
 - **Revoking a device** is done from the dashboard, at **Settings → Devices**: it lists every
   enrolled device with its last-seen time and a Revoke button (arm-then-fire, like the other
   destructive controls in Settings). Revocation takes effect on the device's very next request —
-  just as immediate as logout's watermark revoking a browser session cookie. The real asymmetry is
-  that a session cookie also expires on its own after 7 days, while a device token never does — it
+  just as immediate as log-out ending a browser session. The real asymmetry is
+  that a browser session also expires on its own after 7 days, while a device token never does — it
   is a standing credential until someone revokes it from Settings → Devices.
 - **Device tokens are scoped to a default-deny route allowlist.** The server permits only the
   Android Console and MCP routes on a Bearer device token (with `PATCH /api/boxes/:id` limited to

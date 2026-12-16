@@ -24,8 +24,8 @@ npm run mcp-enroll
 The token is written to `data/mcp-token.json` (owner-only, gitignored with the rest of
 `data/`). The server shows a token once and never again: losing the file means enrolling
 again. Revoke it any time in **Settings → Devices** — the next request fails with a message
-telling you to re-enroll. Like every device token it never expires and ignores the logout
-watermark, so revoke it when an orchestrator retires.
+telling you to re-enroll. Like every device token it never expires, and neither log-out nor
+"Sign out everywhere" ends it, so revoke it when an orchestrator retires.
 
 Options: `--name "MCP orchestrator"` (the device name in Settings → Devices), `--url
 https://host:port` (default: `TMUXIFIER_MCP_URL`, else derived from this repo's `.env`),

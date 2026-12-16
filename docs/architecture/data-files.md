@@ -16,7 +16,8 @@ row here in the same commit.
   | `passkeys.json` | WebAuthn credentials, pinned RP id, passkey-only flag | public keys only, nothing sealed |
   | `devices.json` | Android device tokens, FCM tokens, notify toggles, each device's per-box session view | SHA-256 digests only |
   | `mcp-token.json` | the MCP server's device token (`npm run mcp-enroll`) | **plaintext** — revoke in Settings → Devices |
-  | `auth-state.json` | logout session-revocation watermark | — |
+  | `sessions.json` | browser sessions: for each, when it was made, when it expires and which sign-in made it (`password`, `oidc`, `passkey`) | SHA-256 digests only; the token is in the browser's cookie and nowhere on the host |
+  | `auth-state.json` | the old logout record (one timestamp) | — ; no longer read or written, left in place so the previous release still finds it after a rollback |
   | `fleet-scripts.json` | Fleet Command saved scripts | plaintext by design |
   | `fleet-jobs.json`, `setup-jobs.json`, `provision-jobs.json`, `proxmox-lifecycle-jobs.json`, `voice-jobs.json`, `apk-build-jobs.json` | job histories | — |
   | `health-events.json` | health event log | — |

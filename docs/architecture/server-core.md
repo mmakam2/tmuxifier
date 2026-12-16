@@ -181,8 +181,29 @@ injected as arguments — that is what makes them testable without mocks. Follow
 
 ### Auth
 
-- `auth.js` — scrypt hashing, signed-cookie options, session values embedding issue time
-  (rejected after `SESSION_TTL_SECONDS`).
+- `auth.js` — scrypt hashing, the session cookie's options and `SESSION_TTL_SECONDS` (7 days,
+  shared by the cookie's `maxAge` and the store's expiry). It makes and judges no session value:
+  that is `sessionStore.js`.
+- `sessionStore.js` — the browser sessions. `createSessionStore({ dataDir, now, ttlMs, log })`:
+  `create({ via })` returns a 32-byte random token (base64url, 43 characters) and keeps only its
+  SHA-256 digest with `created`, `expires` and `via` (`password`, `oidc` or `passkey`; anything
+  else throws); `find(token)` is synchronous (the WebSocket upgrades need that), checks the
+  token's shape before hashing and answers `null` for an unknown or expired one; `alive(digest)`;
+  `revoke(token)` and `revokeAll()` return the digests they ended; `takeEvicted()` hands over the
+  digests pushed out by the cap. Memory is the authority: `data/sessions.json` is read once, at
+  construction (expired entries dropped, a missing, damaged or unreadable file is an empty list,
+  so everybody signs in again and the server still starts), and written after every change. A
+  write that fails is one log line and the session still works until the next restart. At most
+  `MAX_SESSIONS` (64): a 65th sign-in ends the oldest. A session lasts 7 days from sign-in and is
+  never extended. Without `dataDir` it keeps everything in memory and writes nothing. Tests:
+  `test/sessionStore.test.js`, `test/sessionRoutes.test.js`.
+- `sessionSockets.js` — which sockets were opened under which session.
+  `createSessionSockets({ alive, sweepMs })`: `add(digest, socket)` returns the function that
+  forgets the socket, or closes it and returns `null` when the session is already over;
+  `end(digests)` closes every socket of those sessions `1008 'logged out'`; `sweep()` ends the
+  sessions `alive` no longer knows (expiry is not an event, so a timer runs it once a minute,
+  only while a socket is registered, and never holds the process open); `stop()`. Test:
+  `test/sessionSockets.test.js`.
 - `rateLimit.js` — per-IP login lockout, bounded map (overflow evicts oldest). Shared by
   password, passkey, and device enrollment.
 - `oidcAuth.js` — dependency-free multi-provider OIDC: discovery (cached), code flow, PKCE, per-provider exact-email allowlist.

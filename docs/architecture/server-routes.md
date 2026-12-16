@@ -9,7 +9,8 @@ a change to a module updates its entry here in the same commit.
 Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live` WebSockets. Notable routes
 (gates per the load-bearing rules above):
 
-- **Auth.** `requireAuth` is async: signed session cookie first, then `Authorization: Bearer
+- **Auth.** `requireAuth` is async: the session cookie first (signed, and its value a token
+  `sessionStore.js` knows: a correctly signed value the store never issued is refused), then `Authorization: Bearer
   <device token>` (sets `req.deviceId` and enforces the default-deny `DEVICE_ALLOWED_ROUTES`
   allowlist — Android + MCP routes only, with `PATCH /api/boxes/:id` restricted to `sessionName`,
   which for a device sets its own view of the box and never the box's default (400 for a name
@@ -113,8 +114,21 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `ATTACH_NO_SESSION_EXIT` (94) having created nothing, and the browser drops the pane's override
   and reopens on the box's own session. Any other exit, a session that ended while attached
   included, is the ordinary `1000`; the reconnect after it is what finds the session gone.
+- **Sessions.** Each sign-in (`POST /api/login`, the OIDC callback, the passkey login) starts a
+  session through one function, `startSession`, and sets the cookie to its token. `POST
+  /api/logout` needs no auth and always answers 200: it clears the caller's cookie and ends the
+  one session that cookie names, nobody else's (an anonymous or forged call ends nothing).
+  `POST /api/logout/all` ends every browser session and clears the caller's cookie: browser
+  session only (401 without one, 403 `browser session required` for a device token, never in
+  `DEVICE_ALLOWED_ROUTES`), behind the Origin hook like every other POST; device tokens are not
+  sessions and are untouched. `/term`, `/voice-link` and `/live` authenticate and register with
+  their session in one step (`admitSocket`, before the handler's first await) and close
+  `1008 'logged out'` when that session logs out, is pushed out by a 65th sign-in or expires
+  (`sessionSockets.js`); closing a `/term` socket this way is what a closed tab does, and the
+  tmux session on the box is untouched. Tests: `test/sessionRoutes.test.js`,
+  `test/sessionSocketRoutes.test.js`, `test/logout.test.js`, `test/e2e/signOutEverywhere.spec.ts`.
 - **Live.** `/live` (WebSocket, browser session + trusted Origin only, one-way) registers the tab
-  with `liveHub.js`; logout closes every stream. `GET /api/status?box=` and
+  with `liveHub.js`; a stream closes with the session that opened it (Sessions, above). `GET /api/status?box=` and
   `GET /api/health/series?box=` return one box in `{ [id]: … }` shape, which is what a nudged tab
   fetches. `POST /api/boxes/:id/agent-seen` `{ pane, ts }` (`PANE_ID_RE`; allowed for device
   tokens; 400 when there is nothing to acknowledge) publishes its box so other tabs drop `done` at once.
