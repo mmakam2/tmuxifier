@@ -295,6 +295,9 @@ export const api = {
   },
   async login(password: string) { return j<{ ok: boolean }>(await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) })); },
   async logout() { await fetch('/api/logout', { method: 'POST' }); },
+  // Every browser session, this one included (Settings → Passkeys). Unlike logout it can fail
+  // (a session that already ended answers 401), so it goes through the shared seam.
+  async logoutAll() { await j(await fetch('/api/logout/all', { method: 'POST' })); },
   async boxes() { return j<Box[]>(await fetch('/api/boxes')); },
   async addBox(spec: AddBoxSpec) { return j<Box>(await fetch('/api/boxes', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(spec) })); },
   async removeBox(id: string) { return j(await fetch(`/api/boxes/${id}`, { method: 'DELETE' })); },

@@ -3,6 +3,10 @@
 import { el, input, field, err, openModal } from './dom';
 import { registerModal } from './modalRegistry';
 import { pk, evaluateOrigin, createPasskey, serializeRegistration, getPasskey, serializeAssertion, hasWebAuthn, type PasskeyState } from './passkeys';
+import { api } from './api';
+import { armReduce, IDLE, ARM_MS, type ArmState } from './arming';
+import { SIGNED_OUT_KEY } from './loginRoute';
+import { SIGN_OUT_ALL_NOTE, signOutAllLabel } from './signOutEverywhere';
 
 const when = (t: number | null) => (t ? new Date(t).toLocaleString() : 'never');
 
@@ -21,7 +25,8 @@ export async function renderPasskeysSection(content: HTMLElement, notice?: strin
     const retry = el('button', {
       type: 'button', class: 'pve-btn', onclick: () => { void renderPasskeysSection(content); },
     }, ['Retry']);
-    content.replaceChildren(err(e instanceof Error ? e.message : 'Could not load passkeys.'), retry);
+    // Signing out everywhere does not depend on the passkey list having loaded.
+    content.replaceChildren(err(e instanceof Error ? e.message : 'Could not load passkeys.'), retry, renderSignOutEverywhere());
     return;
   }
   const verdict = evaluateOrigin({
@@ -111,7 +116,52 @@ export async function renderPasskeysSection(content: HTMLElement, notice?: strin
     ...(onlyReason ? [el('div', { class: 'pve-sub' }, [onlyReason])] : []),
     el('p', { class: 'pve-sub' }, ['If you lose your authenticator, set TMUXIFIER_PASSKEY_ONLY=off in .env and restart Tmuxifier to sign in the old way.']),
     errLine,
+    renderSignOutEverywhere(),
   );
+}
+
+// "Sign out everywhere": every browser session, this one included. The same
+// two-step press as revoking a device (arming.ts): the first press arms the
+// button for ARM_MS, a second one within it fires. On success this browser is
+// signed out too, so the page reloads into the sign-in screen; SIGNED_OUT_KEY
+// keeps an OIDC install from signing straight back in, as the header's log-out
+// button does.
+function renderSignOutEverywhere(): HTMLElement {
+  let arm: ArmState = IDLE;
+  let timer: number | undefined;
+  const errLine = el('div', { class: 'pve-err' });
+  const button = el('button', { type: 'button', id: 'sign-out-everywhere', class: 'pve-btn danger' }, [signOutAllLabel(false)]) as HTMLButtonElement;
+  const paint = () => {
+    const armed = arm.armed !== null;
+    button.textContent = signOutAllLabel(armed);
+    button.classList.toggle('armed', armed);
+  };
+  button.onclick = () => {
+    const out = armReduce(arm, { type: 'click', id: 'all', armable: true });
+    arm = out.state;
+    window.clearTimeout(timer);
+    if (out.fire) {
+      button.disabled = true;
+      errLine.textContent = '';
+      void api.logoutAll().then(() => {
+        try { localStorage.setItem(SIGNED_OUT_KEY, '1'); } catch { /* private mode */ }
+        window.location.reload();
+      }).catch((e: unknown) => {
+        button.disabled = false;
+        errLine.textContent = e instanceof Error ? e.message : 'Could not sign out.';
+        paint();
+      });
+    } else {
+      timer = window.setTimeout(() => { arm = IDLE; paint(); }, ARM_MS);
+    }
+    paint();
+  };
+  return el('div', { class: 'sign-out-all' }, [
+    el('div', { class: 'pve-eyebrow' }, ['Sessions']),
+    el('p', { class: 'pve-sub' }, [SIGN_OUT_ALL_NOTE]),
+    button,
+    errLine,
+  ]);
 }
 
 // Errors from this flow surface inside its own modal, not on the tab behind it.
