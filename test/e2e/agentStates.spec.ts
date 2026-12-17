@@ -65,7 +65,7 @@ async function stripReads(page: Page, state: string, boxPanes: number): Promise<
     const seg = document.querySelector(`#agent-strip .agent-strip-seg[data-state="${st}"]`);
     const local = document.querySelectorAll(`li.box-agents[data-agents-for="__local__"] .box-agent[data-state="${st}"]`).length;
     const n = (n0 as number) + local;
-    const want = n === 0 ? null : st === 'blocked' ? `${n} need${n === 1 ? 's' : ''} you` : `${n} ${st}`;
+    const want = st === 'blocked' ? `${n} need${n === 1 ? 's' : ''} you` : `${n} ${st}`;
     const got = seg ? seg.textContent : null;
     return got === want ? 'ok' : `strip ${st}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`;
   }, [state, boxPanes] as const);
@@ -971,7 +971,8 @@ test('an engaged strip filter reads inverted, and the search ✕ clears it too',
 
     await login(page);
     const seg = page.locator('#agent-strip .agent-strip-seg[data-state="blocked"]');
-    await reloadUntil(page, async () => { await expect(seg).toBeVisible({ timeout: 5000 }); });
+    // A segment stays on the strip at zero, so wait on its count, not on it.
+    await reloadUntil(page, async () => { await expect(seg).toHaveText('3 need you', { timeout: 5000 }); });
     const clear = page.locator('#search-clear');
     const pressed = page.locator('#agent-strip .agent-strip-seg[aria-pressed="true"]');
     const rows = page.locator('#boxes .box');
@@ -1014,6 +1015,62 @@ test('an engaged strip filter reads inverted, and the search ✕ clears it too',
     await expect(clear).toBeVisible();
     await seg.click();
     await expect(clear).toBeHidden();
+  } finally {
+    try { fs.rmSync(path.join(markerDir, session), { force: true }); } catch { /* gone */ }
+    try { onBox(`tmux respawn-pane -k -t '=${session}:' "$(tmux show-options -gv default-shell)" -l`); } catch { /* no session */ }
+  }
+});
+
+// An agent that flips between states must not take the filter with it: every
+// segment stays at zero, an engaged one stays engaged, and the list fills
+// again by itself when an agent comes back to that state.
+test('an engaged strip filter survives its count reaching zero', async ({ page }) => {
+  test.setTimeout(240000);
+  try {
+    onBox(`tmux has-session -t '=${session}' 2>/dev/null || tmux new-session -d -s '${session}'`);
+    onBox(`tmux respawn-pane -k -t '=${session}:' bash -c 'exec -a claude sleep 600'`);
+    const t0 = now();
+    writeMarker(session, 'blocked', t0, 'permission');
+
+    await login(page);
+    const seg = (st: string) => page.locator(`#agent-strip .agent-strip-seg[data-state="${st}"]`);
+    const rows = page.locator('#boxes .box');
+    await reloadUntil(page, async () => { await expect(seg('blocked')).toHaveText('3 need you', { timeout: 5000 }); });
+    const allRows = await rows.count();
+
+    // ── Every state has its segment, the empty ones unlit.
+    await expect(page.locator('#agent-strip .agent-strip-seg')).toHaveText(['3 need you', '0 done', '0 working', '0 idle']);
+    await expect(seg('blocked')).not.toHaveClass(/zero/);
+    await expect(seg('working')).toHaveClass(/zero/);
+    const bg = (st: string) => seg(st).evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(await bg('working')).toBe('rgba(0, 0, 0, 0)');
+    expect(await bg('blocked')).not.toBe('rgba(0, 0, 0, 0)');
+
+    // ── The agent leaves the filtered state (live, no reload): the segment
+    // reads zero, still engaged, and the list says why it is empty.
+    await seg('blocked').click();
+    await expect(rows).toHaveCount(allRows);
+    writeMarker(session, 'working', t0 + 1, 'prompt');
+    await expect(seg('blocked')).toHaveText('0 need you', { timeout: 45000 });
+    await expect(seg('blocked')).toHaveAttribute('aria-pressed', 'true');
+    await expect(seg('working')).toHaveText('3 working');
+    await expect(rows).toHaveCount(0);
+    await expect(page.locator('#boxes .boxes-empty')).toHaveText('No boxes are waiting on you');
+
+    // ── ... and comes back: the same filter shows the boxes again.
+    writeMarker(session, 'blocked', t0 + 2, 'permission');
+    await expect(seg('blocked')).toHaveText('3 need you', { timeout: 45000 });
+    await expect(seg('blocked')).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows).toHaveCount(allRows);
+
+    // ── A zero segment is a working toggle, both ways.
+    await seg('blocked').click();
+    await seg('idle').click();
+    await expect(seg('idle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(rows).toHaveCount(0);
+    await seg('idle').click();
+    await expect(seg('idle')).toHaveAttribute('aria-pressed', 'false');
+    await expect(rows).toHaveCount(allRows);
   } finally {
     try { fs.rmSync(path.join(markerDir, session), { force: true }); } catch { /* gone */ }
     try { onBox(`tmux respawn-pane -k -t '=${session}:' "$(tmux show-options -gv default-shell)" -l`); } catch { /* no session */ }

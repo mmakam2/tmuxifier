@@ -159,7 +159,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   names, an agent pane with its state when it has one, any other with its `cmd`; `paneRowTag` is
   what a stateless row shows in the chip's place), `worstOf` (display summaries only), `sessionAgents`,
   `visibleDone`, `eventPlace`, `agentChipText`, `agentCounts` (panes), `agentCards`, `fmtAge`, and the strip filter's
-  `toggleAgentFilter`, `pruneAgentFilter`, `agentFilterMatches`, `agentFilterEmptyText`;
+  `toggleAgentFilter`, `agentStripStates` (every state keeps its segment at zero, and a poll never changes
+  the filter; no strip only when no agent has a state and no filter is engaged), `agentFilterMatches`, `agentFilterEmptyText`;
   every agent surface folds through it). `agentJump.ts` (pure half of a jump to a pane:
   `panePlaces` is every pane of a box by id, agent or not; `jumpTargetOf` takes
   `{ session, windowId, focused }` from the pane's own entry, never from a

@@ -1,6 +1,6 @@
 import { decideLogin, SIGNED_OUT_KEY, type LoginReason } from './loginRoute';
 import { api, onUnauthorized, type AddBoxSpec, type AuthInfo, type AgentState, type Box, type Status, type Sample, type HealthEvent, type PushResult, type SetupJob, type SetupSummary } from './api';
-import { AGENT_LABEL, AGENT_PRECEDENCE, agentChipText, agentCounts, agentFilterEmptyText, agentFilterMatches, latestAgents, latestPanes, paneRows, paneRowTag, pruneAgentFilter, toggleAgentFilter, visibleDone, type PaneRow } from './agentState';
+import { AGENT_LABEL, agentChipText, agentCounts, agentFilterEmptyText, agentFilterMatches, agentStripStates, latestAgents, latestPanes, paneRows, paneRowTag, toggleAgentFilter, visibleDone, type PaneRow } from './agentState';
 import { createSeenHold, jumpTargetOf, needsSelect, panePlaces, sidebarAgents, sidebarSeries, type JumpTarget } from './agentJump';
 import { openTerminal, openProvisionTerminal, setTerminalFont, setTerminalUploads } from './terminal';
 import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal } from './setupStatus';
@@ -328,13 +328,14 @@ function repaintAgentRows() {
   applyLocalAgentRows();
 }
 
-// The attention strip above the box list: one segment per non-zero state, in
-// precedence order, counting agent PANES across every series (Host Shell too).
+// The attention strip above the box list: one segment per state, in precedence
+// order, counting agent PANES across every series (Host Shell too).
 // Segments are independent toggles: each engaged one adds its state to the
 // filter, and the list shows boxes with a pane in ANY engaged state; clicking
-// an engaged segment takes its state out again. The strip hides, and the
-// filter resets, the moment nothing has a state — a filter on an empty
-// category would otherwise leave an empty list with no visible control to undo it.
+// an engaged segment takes its state out again. A segment stays at zero, unlit,
+// and a poll never changes the filter: an agent that flips between states used
+// to drop its segment and the filter with it. The strip hides only when no
+// agent has a state and no filter is engaged (agentStripStates).
 function agentStripText(state: AgentState, n: number): string {
   return state === 'blocked' ? `${n} need${n === 1 ? 's' : ''} you` : `${n} ${state}`;
 }
@@ -354,17 +355,15 @@ function repaintAgentStrip(refilter = false) {
   if (!strip) return;
   // Counted as the rows show them (sidebarSeries): never an agent no row lists.
   const counts = agentCounts(sidebarSeries(latestSeries));
-  const states = AGENT_PRECEDENCE.filter((st) => counts[st] > 0);
+  const states = agentStripStates(counts, agentFilter);
   const active = document.activeElement as HTMLElement | null;
   const refocus = active && strip.contains(active) ? active.dataset.state : undefined;
-  // A selected state whose category emptied drops out too, not only on an
-  // all-zero strip: its segment is gone, so nothing on screen could clear it.
-  agentFilter = pruneAgentFilter(agentFilter, states);
   strip.hidden = states.length === 0;
   strip.replaceChildren(...states.map((st) => {
     const seg = document.createElement('button');
     seg.type = 'button';
     seg.className = 'agent-strip-seg';
+    if (!counts[st]) seg.classList.add('zero');
     seg.dataset.state = st;
     seg.textContent = agentStripText(st, counts[st]);
     const on = agentFilter.includes(st);
@@ -380,9 +379,8 @@ function repaintAgentStrip(refilter = false) {
   // keyboard toggle (or a poll landing mid-tab) never strands focus on <body>.
   if (refocus) (strip.querySelector(`.agent-strip-seg[data-state="${refocus}"]`) as HTMLElement | null)?.focus();
   // A live filter re-applies on fresh data (a box may have changed state
-  // under it) and a reset repaints the now-unfiltered list — but only when the
-  // shown set moved: paint() rebuilds every row, and a poll that changed
-  // nothing must not strip hover and focus from the list.
+  // under it), but only when the shown set moved: paint() rebuilds every row,
+  // and a poll that changed nothing must not strip hover and focus from the list.
   if (refilter || agentFilterKey() !== lastAgentFilterKey) filterAndPaint();
 }
 

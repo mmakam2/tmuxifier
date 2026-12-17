@@ -63,9 +63,12 @@ export function toggleAgentFilter(filter: readonly AgentState[], state: AgentSta
   return AGENT_PRECEDENCE.filter((st) => (st === state ? on : filter.includes(st)));
 }
 
-// A selected state whose segment is gone has no control left to clear it.
-export function pruneAgentFilter(filter: readonly AgentState[], present: readonly AgentState[]): AgentState[] {
-  return filter.filter((st) => present.includes(st));
+// The strip's segments: every state, zeros included, so an agent that flips
+// between states never takes a segment, and the filter engaged on it, away.
+// With no agent state anywhere there is no strip, unless a filter is engaged:
+// its control must stay on screen.
+export function agentStripStates(counts: Record<AgentState, number>, filter: readonly AgentState[]): AgentState[] {
+  return filter.length || AGENT_PRECEDENCE.some((st) => counts[st] > 0) ? [...AGENT_PRECEDENCE] : [];
 }
 
 export function agentFilterMatches(filter: readonly AgentState[], agents: Record<string, AgentEntry | undefined>): boolean {

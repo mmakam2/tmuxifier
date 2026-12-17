@@ -529,8 +529,9 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .search-clear:hover { background: var(--panel-2); color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .search-clear { transition: none; } }
 .boxes { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; }
-/* Attention strip: lit chips, one per agent state with sessions in it, in
-   precedence order — the sidebar's answer to "does anything need me". Each is
+/* Attention strip: one chip per agent state, in precedence order — the
+   sidebar's answer to "does anything need me". A state with no agent in it
+   keeps its chip, unlit (`.zero`), so nothing glows for a zero. Each is
    a filter key, and an engaged key must read as engaged at a glance (#22): it
    inverts — a solid fill in its own state color under a chassis-dark legend —
    and travels down 1px with an inset lip. A brighter tint was tried first and
@@ -546,6 +547,7 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .agent-strip-seg[data-state='blocked'] { --seg: var(--crit); border-color: color-mix(in srgb, var(--seg) 50%, transparent); background: color-mix(in srgb, var(--seg) 12%, transparent); }
 .agent-strip-seg[data-state='done'] { --seg: var(--commit); border-color: color-mix(in srgb, var(--seg) 50%, transparent); background: color-mix(in srgb, var(--seg) 10%, transparent); }
 .agent-strip-seg[data-state='working'] { --seg: var(--accent); border-color: color-mix(in srgb, var(--seg) 35%, transparent); background: color-mix(in srgb, var(--seg) 7%, transparent); }
+.agent-strip-seg.zero:not(.active) { --seg: var(--dim); border-color: var(--border); background: transparent; }
 .agent-strip-seg:hover { filter: brightness(1.2); }
 .agent-strip-seg:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 2px; }
 .agent-strip-seg.active {

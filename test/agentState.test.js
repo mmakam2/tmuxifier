@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, latestPanes, agentRows, paneRows, paneRowTag, worstOf, sessionAgents, visibleDone, eventPlace, agentNameParts, toggleAgentFilter, pruneAgentFilter, agentFilterMatches, agentFilterEmptyText } from '../src/web/agentState.ts';
+import { AGENT_LABEL, agentChipText, agentCounts, agentCards, fmtAge, latestAgents, latestPanes, agentRows, paneRows, paneRowTag, worstOf, sessionAgents, visibleDone, eventPlace, agentNameParts, toggleAgentFilter, agentStripStates, agentFilterMatches, agentFilterEmptyText } from '../src/web/agentState.ts';
 
 const S = (agents) => [{ t: 1, up: true, agents }];
 const e = (over) => ({ session: 'main', windowId: '@1', windowIndex: 2, windowName: 'frontend', paneIndex: 1, agent: 'claude', state: 'working', ts: 10, visible: true, focused: false, attached: true, ...over });
@@ -152,10 +152,13 @@ test('toggleAgentFilter adds and removes one state, kept in precedence order', (
   expect(before).toEqual(['working']); // never mutates its input
 });
 
-test('pruneAgentFilter drops the states whose segment is gone', () => {
-  expect(pruneAgentFilter(['blocked', 'working'], ['working', 'done'])).toEqual(['working']);
-  expect(pruneAgentFilter(['blocked'], [])).toEqual([]);
-  expect(pruneAgentFilter(['done', 'working'], ['blocked', 'done', 'working'])).toEqual(['done', 'working']);
+test('agentStripStates keeps every segment, zeros included, while any agent has a state', () => {
+  const none = { blocked: 0, done: 0, working: 0, idle: 0 };
+  const all = ['blocked', 'done', 'working', 'idle'];
+  expect(agentStripStates({ ...none, working: 1 }, [])).toEqual(all);
+  expect(agentStripStates({ ...none, idle: 2 }, ['blocked'])).toEqual(all);
+  expect(agentStripStates(none, [])).toEqual([]);          // no agent anywhere: no strip
+  expect(agentStripStates(none, ['working'])).toEqual(all); // an engaged filter keeps its control
 });
 
 test('agentFilterMatches keeps a box with a pane in ANY selected state', () => {

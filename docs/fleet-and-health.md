@@ -142,7 +142,9 @@ has no rows. Clicking a row takes you to that pane: the box opens on its
 session (in a pane already showing it, if there is one), and its window and pane are selected,
 which moves every client attached to that session, as a window pick does. On a phone the drawer
 shows the same rows, and a tap jumps and closes the drawer. The **attention strip** above the box
-list counts agents (`2 need you · 3 working · 1 done`); each segment filters the list to boxes
+list counts agents (`2 need you · 1 done · 3 working · 0 idle`). Every state keeps its segment, unlit
+at zero, so a filter you set holds while agents move between states; the strip is hidden only when no
+agent has a state and no filter is on. Each segment filters the list to boxes
 with any agent in that state, and more than one can be on at once: the list then shows boxes with
 an agent in any of the selected states. An engaged
 segment inverts to a solid fill in its state color; click it again to take that state out, or the
