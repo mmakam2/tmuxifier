@@ -194,7 +194,8 @@ included) is that phone's own and leaves the box and the browser alone.
 
 ## Pasting images & files
 
-Pasting an image (Ctrl/Cmd+V) or dropping any file onto a terminal uploads it to
+Pasting an image (Cmd+V on macOS, Ctrl+V on Windows; in a browser on Linux, drop the file
+instead) or dropping any file onto a terminal uploads it to
 `~/.tmuxifier-uploads/` on that box over the existing SSH connection (the local
 shell terminal writes to the Tmuxifier host instead). Tmuxifier then checks what
 the pane is doing before typing anything: at a Claude Code, Codex or shell prompt it
@@ -207,6 +208,13 @@ and nothing needs to be installed on your own machine or the boxes.
 Uploaded files older than 24 hours are cleaned up automatically on the next
 upload to that machine. The size limit is 25 MB by default
 (`TMUXIFIER_UPLOAD_MAX_MB`).
+
+**Pasting text into a terminal:** Cmd+V on macOS, Ctrl+V or Ctrl+Shift+V on Windows,
+Ctrl+Shift+V on Linux, where Ctrl+V is sent to the program in the terminal as it is in any
+Linux terminal. What counts is the machine your browser runs on, not the box. On Windows the
+program therefore never sees Ctrl+V itself: in vim, use Ctrl+Q for a visual block.
+Ctrl+Shift+V needs an HTTPS dashboard and asks the browser for permission to read the
+clipboard; Cmd+V and Ctrl+V need neither.
 
 **Copying out of a terminal:** selecting text copies it to your clipboard
 automatically, which needs an HTTPS dashboard (Cmd+C on macOS, Ctrl+Shift+C elsewhere,

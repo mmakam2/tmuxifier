@@ -1,12 +1,16 @@
 // Browser-clipboard wiring for the terminal. xterm.js never copies a selection
 // to the system clipboard on its own (it only emits onSelectionChange and
 // exposes getSelection), and it handles paste only via the browser's native
-// paste event — so without this, "copy" does nothing and keyboard "paste" works
+// paste event, which never fires for a key xterm has turned into a control byte
+// and cancelled — so without this, "copy" does nothing and keyboard "paste" works
 // only on macOS (Cmd+V). These helpers are kept pure and dependency-injected so
 // they unit-test under node without a DOM; terminal.ts supplies the real
 // navigator.clipboard / xterm objects (see openTerminal).
 
-export type ClipboardAction = 'copy' | 'paste' | 'none';
+// 'native-paste' means: keep the key from xterm, but do NOT cancel it. The
+// browser then fires its own paste event, which reaches xterm (text) and
+// wireUploads (images, files) exactly as Cmd+V does on a Mac.
+export type ClipboardAction = 'copy' | 'paste' | 'native-paste' | 'none';
 
 export interface KeyEventLike {
   type: string;
@@ -14,11 +18,26 @@ export interface KeyEventLike {
   ctrlKey: boolean;
   shiftKey: boolean;
   metaKey: boolean;
+  altKey?: boolean;
 }
 
+// The operating system the BROWSER runs on, which decides the shortcut set.
+// Neither is Linux and everything else.
 export interface ClipboardEnv {
-  // Whether the dashboard is running on macOS, which decides the shortcut set.
   mac: boolean;
+  windows: boolean;
+}
+
+export interface NavigatorLike {
+  userAgentData?: { platform?: string };
+  platform?: string;
+  userAgent?: string;
+}
+
+export function clipboardEnvFor(nav: NavigatorLike | undefined): ClipboardEnv {
+  const p = nav?.userAgentData?.platform || nav?.platform || nav?.userAgent || '';
+  const mac = /mac|iphone|ipad|ipod/i.test(p);
+  return { mac, windows: !mac && /windows|win32|win64/i.test(p) };
 }
 
 export interface ClipboardDeps {
@@ -40,6 +59,10 @@ export interface ClipboardDeps {
 // Other (PC):   Ctrl+Shift+C copies, Ctrl+Shift+V pastes — the terminal
 //               convention, because bare Ctrl+C / Ctrl+V are SIGINT and a
 //               literal byte and MUST pass through to the PTY untouched.
+// Windows:      the same, except that bare Ctrl+V is the browser's own paste,
+//               as it is in Windows Terminal and VS Code. The byte ^V is given
+//               up there; vim takes Ctrl+Q for the same thing.
+//               Ctrl+Alt+V is left alone: that is how Windows reports AltGr+V.
 //
 // Only keydown counts, so a single press can't fire twice (keydown + keyup).
 export function clipboardActionForKey(ev: KeyEventLike, env: ClipboardEnv): ClipboardAction {
@@ -52,6 +75,7 @@ export function clipboardActionForKey(ev: KeyEventLike, env: ClipboardEnv): Clip
     if (key === 'c' && ev.metaKey && !ev.ctrlKey && !ev.shiftKey) return 'copy';
     return 'none';
   }
+  if (env.windows && key === 'v' && ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !ev.altKey) return 'native-paste';
   // Ctrl+Shift+C / Ctrl+Shift+V (no Meta).
   if (ev.ctrlKey && ev.shiftKey && !ev.metaKey) return key === 'c' ? 'copy' : 'paste';
   return 'none';

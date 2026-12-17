@@ -1,12 +1,14 @@
 import { test, expect, vi } from 'vitest';
 import {
   clipboardActionForKey,
+  clipboardEnvFor,
   writeClipboard,
   readClipboard,
 } from '../src/web/clipboard.ts';
 
-const MAC = { mac: true };
-const PC = { mac: false };
+const MAC = { mac: true, windows: false };
+const PC = { mac: false, windows: false };
+const WIN = { mac: false, windows: true };
 
 // --- clipboardActionForKey: classify a key event as copy/paste/none ---------
 
@@ -38,8 +40,42 @@ test('pc: bare Ctrl+C must pass through as SIGINT (not copy)', () => {
   expect(clipboardActionForKey({ type: 'keydown', key: 'c', metaKey: false, ctrlKey: true, shiftKey: false }, PC)).toBe('none');
 });
 
-test('pc: bare Ctrl+V must pass through as a literal byte (not paste)', () => {
+test('linux: bare Ctrl+V must pass through as a literal byte (not paste)', () => {
   expect(clipboardActionForKey({ type: 'keydown', key: 'v', metaKey: false, ctrlKey: true, shiftKey: false }, PC)).toBe('none');
+});
+
+test('windows: Ctrl+V is the browser\'s own paste', () => {
+  expect(clipboardActionForKey({ type: 'keydown', key: 'v', metaKey: false, ctrlKey: true, shiftKey: false }, WIN)).toBe('native-paste');
+  // Caps Lock reports the key uppercase.
+  expect(clipboardActionForKey({ type: 'keydown', key: 'V', metaKey: false, ctrlKey: true, shiftKey: false }, WIN)).toBe('native-paste');
+});
+
+test('windows: only a clean Ctrl+V is native paste: not AltGr+V (Ctrl+Alt), not Win+Ctrl+V, not the keyup', () => {
+  const v = { type: 'keydown', key: 'v', metaKey: false, ctrlKey: true, shiftKey: false };
+  expect(clipboardActionForKey({ ...v, altKey: true }, WIN)).toBe('none');
+  expect(clipboardActionForKey({ ...v, metaKey: true }, WIN)).toBe('none');
+  expect(clipboardActionForKey({ ...v, type: 'keyup' }, WIN)).toBe('none');
+});
+
+test('windows: bare Ctrl+C stays SIGINT, and the Ctrl+Shift combos still copy and paste', () => {
+  const ctrl = { type: 'keydown', metaKey: false, ctrlKey: true };
+  expect(clipboardActionForKey({ ...ctrl, key: 'c', shiftKey: false }, WIN)).toBe('none');
+  expect(clipboardActionForKey({ ...ctrl, key: 'C', shiftKey: true }, WIN)).toBe('copy');
+  expect(clipboardActionForKey({ ...ctrl, key: 'V', shiftKey: true }, WIN)).toBe('paste');
+});
+
+// --- clipboardEnvFor: which shortcut set this browser gets ------------------
+
+test('clipboardEnvFor: userAgentData wins, then navigator.platform, then the user agent', () => {
+  expect(clipboardEnvFor({ userAgentData: { platform: 'Windows' }, platform: 'Linux x86_64' })).toEqual(WIN);
+  expect(clipboardEnvFor({ userAgentData: { platform: 'macOS' } })).toEqual(MAC);
+  // Firefox and Safari have no userAgentData.
+  expect(clipboardEnvFor({ platform: 'Win32' })).toEqual(WIN);
+  expect(clipboardEnvFor({ platform: 'MacIntel' })).toEqual(MAC);
+  expect(clipboardEnvFor({ platform: 'iPhone' })).toEqual(MAC);
+  expect(clipboardEnvFor({ platform: 'Linux x86_64' })).toEqual(PC);
+  expect(clipboardEnvFor({ platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' })).toEqual(WIN);
+  expect(clipboardEnvFor(undefined)).toEqual(PC);
 });
 
 test('keyup of a copy combo is ignored so a single press fires once', () => {

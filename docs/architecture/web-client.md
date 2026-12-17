@@ -23,7 +23,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   makes a ~500ms hold the click; the PTY learns sizes through xterm's own `onResize`, which also
   covers the post-webfont refit — never add a separate `sendResize` beside `fit.fit()`),
   `touchGesture.ts`, `termFont.ts` (font stack; `TMUXIFIER_TERM_FONT` via `GET /api/ui-config`),
-  `reconnect.ts`, `clipboard.ts`, `upload.ts`.
+  `reconnect.ts`, `clipboard.ts` (which key copies or pastes, by the browser's platform:
+  `clipboardEnvFor`; a `native-paste` key, Ctrl+V on Windows, is kept from xterm but never
+  cancelled, or the browser fires no `paste` event and neither text nor `upload.ts`'s images
+  arrive; pinned with real key presses by `test/e2e/windowsPaste.spec.ts`), `upload.ts`.
 - **Stage & panes** — `stageLayout.ts` (pure split tree of instance leaves `${box}#${ordinal}`;
   v3 serialization with per-pane session overrides; v1/v2 migrate by appending `#1`;
   `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`),

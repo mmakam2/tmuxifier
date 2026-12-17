@@ -2,7 +2,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { reconnectDelay } from './reconnect';
-import { clipboardActionForKey, writeClipboard, readClipboard, parseOsc52, type ClipboardDeps } from './clipboard';
+import { clipboardActionForKey, clipboardEnvFor, writeClipboard, readClipboard, parseOsc52, type ClipboardDeps } from './clipboard';
 import { buildFontFamily, clampFontSize, DEFAULT_TERM_FONT_SIZE } from './termFont';
 import { api } from './api';
 import { filesFromDataTransfer, uploadName, sizeError, termSafe } from './upload';
@@ -75,17 +75,11 @@ function clientId(): string {
   return id;
 }
 
-function isMacPlatform(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const p = (navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData?.platform
-    || navigator.platform || navigator.userAgent || '';
-  return /mac|iphone|ipad|ipod/i.test(p);
-}
-
 // Connect an xterm Terminal to the system clipboard: copy-on-select plus
-// Cmd/Ctrl+Shift+C to copy and Ctrl+Shift+V to paste. Decisions about which
-// key combos count live in the pure ./clipboard module; this only supplies the
-// browser objects and forwards the result. See the diagnosis in clipboard.ts.
+// Cmd/Ctrl+Shift+C to copy and Ctrl+Shift+V (on Windows also Ctrl+V) to paste.
+// Decisions about which key combos count live in the pure ./clipboard module;
+// this only supplies the browser objects and forwards the result. See the
+// diagnosis in clipboard.ts.
 // Also handles the voice hotkey: xterm's
 // attachCustomKeyEventHandler keeps only ONE handler, so voice must be checked
 // in this same callback rather than attaching a second one, which would
@@ -96,7 +90,7 @@ function wireClipboard(term: Terminal, voice?: VoiceHotkeyTarget): void {
     clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
     fallbackCopy: execCommandCopy,
   };
-  const env = { mac: isMacPlatform() };
+  const env = clipboardEnvFor(typeof navigator !== 'undefined' ? navigator : undefined);
 
   // OSC 52 bridge: apps that own the mouse (Claude Code fullscreen, vim, tmux
   // copy-mode) never see a browser drag — they copy by emitting OSC 52, which
@@ -153,7 +147,9 @@ function wireClipboard(term: Terminal, voice?: VoiceHotkeyTarget): void {
       void readClipboard(deps).then((t) => { if (t) term.paste(t); });
       return false;
     }
-    return true; // everything else (incl. bare Ctrl+C/Ctrl+V) reaches the PTY
+    // No preventDefault: cancelling the key is what stops the browser's paste event.
+    if (action === 'native-paste') return false;
+    return true; // everything else (incl. bare Ctrl+C, and Ctrl+V off Windows) reaches the PTY
   });
 }
 
