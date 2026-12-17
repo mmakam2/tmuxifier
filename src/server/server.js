@@ -184,6 +184,32 @@ function vmTemplatesOf(rows) {
   return out.sort((a, b) => a.vmid - b.vmid);
 }
 
+// What a /term socket may send before its pty exists, in bytes; a frame counts as at least 16.
+const EARLY_FRAMES_MAX = 64 * 1024;
+
+// The browser sends its size once, the moment the socket opens, and ws drops a message nobody
+// listens for. So the listener goes on before a handler's first await: frames that arrive before
+// the pty exists are held, and the returned function hands them over in order and then every
+// later one as it comes. Past the limit nothing more is held, so what is kept is always a
+// prefix of what was sent, never a paste with a hole in it.
+function holdEarlyFrames(socket) {
+  let deliver = null;
+  let held = [];
+  let size = 0;
+  socket.on('message', (raw) => {
+    if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
+    if (deliver) { deliver(raw); return; }
+    size += Math.max(raw.length, 16);
+    if (size <= EARLY_FRAMES_MAX) held.push(raw);
+  });
+  return (fn) => {
+    deliver = fn;
+    const early = held;
+    held = [];
+    for (const raw of early) fn(raw);
+  };
+}
+
 export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
   const httpsOpts =
     config.tlsCert && config.tlsKey
@@ -2821,6 +2847,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       };
       socket.once('close', markClosed);
       socket.once('error', markClosed);
+      const onFrame = holdEarlyFrames(socket);
       const { box: boxId, cols, rows, mode } = req.query;
 
       // --- Local shell ---
@@ -2873,7 +2900,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
           else sessions.detach(entry);
         };
         if (socketClosed || socket.readyState !== 1) { markClosed(); return; }
-        socket.on('message', (raw) => {
+        onFrame((raw) => {
           if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
           let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
           // Drop malformed frames: pty.write throws on non-strings, and that
@@ -2957,7 +2984,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
           else sessions.close(entry);
         };
         if (socketClosed || socket.readyState !== 1) { markClosed(); return; }
-        socket.on('message', (raw) => {
+        onFrame((raw) => {
           if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
           let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
           if (msg.t === 'i' && typeof msg.d === 'string') sessions.write(entry, msg.d);
@@ -3043,7 +3070,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
         else sessions.detach(entry);
       };
       if (socketClosed || socket.readyState !== 1) { markClosed(); return; }
-      socket.on('message', (raw) => {
+      onFrame((raw) => {
         if (socket.readyState !== 1) return; // closing: its session ended (sessionSockets.js)
         let msg; try { msg = JSON.parse(raw.toString()); } catch { return; }
         if (msg.t === 'i' && typeof msg.d === 'string') sessions.write(entry, msg.d);

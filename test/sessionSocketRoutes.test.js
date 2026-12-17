@@ -216,9 +216,12 @@ test('a /voice-link peer that ignores the close cannot send audio after its sess
 
 test('every message handler in server.js drops frames once its socket is no longer open', async () => {
   const src = await fs.readFile(new URL('../src/server/server.js', import.meta.url), 'utf8');
-  const handlers = [...src.matchAll(/socket\.on\('message', \(raw(?:, isBinary)?\) => \{\s*([^\n]*)/g)];
-  expect(handlers).toHaveLength(4);
+  // Two listeners (holdEarlyFrames', which /term's three handlers sit behind, and /voice-link's)
+  // and the three handlers themselves.
+  const handlers = [...src.matchAll(/(?:socket\.on\('message', |onFrame\()\(raw(?:, isBinary)?\) => \{\s*([^\n]*)/g)];
+  expect(handlers).toHaveLength(5);
   for (const h of handlers) expect(h[1]).toMatch(/^if \(socket\.readyState !== 1\) return;/);
   // And nothing listens for messages any other way.
-  expect(src.match(/\.on\('message'/g)).toHaveLength(4);
+  expect(src.match(/\.on\('message'/g)).toHaveLength(2);
+  expect(src.match(/onFrame\(/g)).toHaveLength(3);
 });

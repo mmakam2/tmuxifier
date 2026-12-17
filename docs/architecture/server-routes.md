@@ -110,6 +110,11 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   In `user-manager` a failed install gets "The Host Shell user is not root: install the missing
   package as root (zsh, git, curl), then retry." appended, except `HOST_RUNNER_DOWN`, which names
   its own step.
+- **Early `/term` frames.** The browser sends its size once, the moment the socket opens, and a
+  new pane's URL still says 80x24. `/term` listens before its first await (the box lookup, the Host
+  Shell's scope check) and `holdEarlyFrames` hands what arrived in the meantime to the pty, in
+  order, once it exists. At most 64 KiB is held; past that the rest is dropped until the pty is
+  there. `/voice-link` needs none of this: its client sends nothing before `ready`.
 - **Term close.** A `/term` close with code `4000` (`TERM_RELEASE_CODE`, `sessions.js`) drops the viewer's
   PTY at once via `closeIfUnwatched`; every other close keeps the grace window. The server closes
   `4005` (`TERM_NO_SESSION_CODE`, reason `no session`) when a `session` the terminal does not own

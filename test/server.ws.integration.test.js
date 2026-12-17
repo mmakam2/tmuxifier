@@ -970,6 +970,134 @@ test('/term does not spawn or leak attached PTYs if the client disconnects durin
   expect(sessions.hasLiveSessionForBox(saved.id)).toBe(false);
 }, 10000);
 
+// --- What the browser sends before the pty exists ------------------------------
+// terminal.ts sends its size once, the moment the socket opens, and a new pane's URL
+// still says 80x24. The handler looks the box up (or makes sure of the Host Shell's tmux
+// scope) first, and ws drops a message nobody listens for: the pane then stayed at 80x24
+// on the box and looked garbled or blank until the window was resized.
+
+test('a size sent the moment the socket opens reaches tmux on the box, however slow the box lookup', async () => {
+  const { box, session, env, sshConfigFile, cleanup } = await setupLocalBox();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-ws-early-'));
+  const config = {
+    bindAddress: '127.0.0.1', port: 0, hostKeyPolicy: 'accept-new', graceSeconds: 5,
+    passwordHash: await hashPassword('pw'), cookieSecret: 'sek', dataDir: dir,
+    sshConfigPath: path.join(dir, 'nope'),
+  };
+  const realStore = createStore({ dataDir: dir, sshConfigPath: config.sshConfigPath });
+  const saved = await realStore.addBox({ host: box.host, sessionName: session });
+  const store = { ...realStore, async getBox(id) { await delay(100); return realStore.getBox(id); } };
+  const sessions = createSessionManager({ graceSeconds: 5, spawnEnv: env, sshConfigFile });
+  const app = buildServer({ config, store, sessions, statusChecker: { checkBox: async () => ({ reachable: true }) } });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const { port } = app.server.address();
+  teardown = async () => { await app.close(); await cleanup(); await fs.rm(dir, { recursive: true, force: true }); };
+  const login = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
+  const c = login.cookies.find((x) => x.name === COOKIE_NAME);
+
+  const ws = new WebSocket(
+    `ws://127.0.0.1:${port}/term?box=${saved.id}&cols=80&rows=24`,
+    { headers: { cookie: `${c.name}=${c.value}` } },
+  );
+  const chunks = [];
+  ws.on('message', (d) => chunks.push(d.toString()));
+  ws.on('open', () => ws.send(JSON.stringify({ t: 'r', c: 64, r: 41 })));
+  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+  await delay(1200);
+  ws.send(JSON.stringify({ t: 'i', d: "tmux display-message -p 'SIZE=#{client_width}x#{client_height}'\n" }));
+  const size = () => chunks.join('').match(/SIZE=(\d+x\d+)/)?.[1];
+  const deadline = Date.now() + 5000;
+  while (!size() && Date.now() < deadline) await delay(50);
+  expect(size()).toBe('64x41');
+  ws.close();
+}, 20000);
+
+// The session manager's own redraw on every attach: one column narrower and back.
+const ATTACH_NUDGE = ['79x24', '80x24'];
+
+// A server whose box lookup and Host Shell scope check wait for `release()`, over the real
+// session manager and a pty that records what reaches it.
+async function heldOpenFixture() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-ws-held-'));
+  const config = {
+    bindAddress: '127.0.0.1', port: 0, hostKeyPolicy: 'accept-new', graceSeconds: 5,
+    passwordHash: await hashPassword('pw'), cookieSecret: 'sek', dataDir: dir,
+    sshConfigPath: path.join(dir, 'nope'), localShell: 'none',
+  };
+  const realStore = createStore({ dataDir: dir, sshConfigPath: config.sshConfigPath });
+  const saved = await realStore.addBox({ host: '192.168.1.10', sessionName: 'web' });
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const reached = [];
+  const sessions = createSessionManager({
+    graceSeconds: 5,
+    spawn: () => ({
+      cols: 80, rows: 24, onData() {}, onExit() {}, kill() {},
+      write: (d) => reached.push(d),
+      resize: (cols, rows) => reached.push(`${cols}x${rows}`),
+    }),
+  });
+  const app = buildServer({
+    config, sessions,
+    store: { ...realStore, async getBox(id) { await gate; return realStore.getBox(id); } },
+    localTmuxScope: { ensure: async () => { await gate; return { created: false }; } },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
+  });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  teardown = async () => { await app.close(); await fs.rm(dir, { recursive: true, force: true }); };
+  const login = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
+  const c = login.cookies.find((x) => x.name === COOKIE_NAME);
+  // Opens a socket, sends the frames while the handler is still waiting, then lets it go on.
+  async function sendThenRelease(query, frames, beforeRelease = async () => {}) {
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${app.server.address().port}/term?${query}&cols=80&rows=24`,
+      { headers: { cookie: `${c.name}=${c.value}` } },
+    );
+    await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+    for (const f of frames) ws.send(typeof f === 'string' ? f : JSON.stringify(f));
+    await delay(100);
+    expect(reached).toEqual([]);
+    await beforeRelease();
+    release();
+    await delay(100);
+    return ws;
+  }
+  const logout = () => app.inject({ method: 'POST', url: '/api/logout', headers: { cookie: `${c.name}=${c.value}` } });
+  return { saved, reached, sendThenRelease, logout };
+}
+
+test.each([
+  ['a box terminal', (id) => `box=${id}&client=c1`, ['64x41', 'ls', '\r']],
+  ['the Host Shell', () => 'box=__local__&client=c1', ['64x41', 'ls', '\r']],
+  ['provision mode, which takes no size', (id) => `box=${id}&mode=provision`, ['ls', '\r']],
+])('%s gets what was sent before its pty existed, in order', async (_name, query, expected) => {
+  const { saved, reached, sendThenRelease } = await heldOpenFixture();
+  const ws = await sendThenRelease(query(saved.id), [
+    { t: 'r', c: 64, r: 41 }, { t: 'i', d: 'ls' }, 'not json', { t: 'i', d: 42 }, { t: 'i', d: '\r' },
+  ]);
+  expect(reached).toEqual([...ATTACH_NUDGE, ...expected]);
+
+  ws.send(JSON.stringify({ t: 'i', d: 'after' }));
+  await delay(50);
+  expect(reached.at(-1)).toBe('after');
+  ws.close();
+}, 10000);
+
+test('what is held for a pty that does not exist yet is bounded: past the limit it is dropped, the size before it is kept', async () => {
+  const { saved, reached, sendThenRelease } = await heldOpenFixture();
+  const ws = await sendThenRelease(`box=${saved.id}&client=c1`, [
+    { t: 'r', c: 64, r: 41 }, { t: 'i', d: 'x'.repeat(70 * 1024) }, { t: 'i', d: 'tail of the same paste' },
+  ]);
+  expect(reached).toEqual([...ATTACH_NUDGE, '64x41']);
+  ws.close();
+}, 10000);
+
+test('what was held is never typed when its session was logged out in the meantime', async () => {
+  const { saved, reached, sendThenRelease, logout } = await heldOpenFixture();
+  await sendThenRelease(`box=${saved.id}&client=c1`, [{ t: 'i', d: 'echo held\r' }], logout);
+  expect(reached).toEqual([]);
+}, 10000);
+
 // --- Release close (code 4000) -------------------------------------------------
 // A pane the operator replaces on purpose closes its socket with the release
 // code: that viewer's PTY goes at once instead of holding a tmux client (and so
