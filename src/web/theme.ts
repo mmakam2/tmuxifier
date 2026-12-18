@@ -9,12 +9,16 @@
 // import the manifest, and they must never pull CSS through vitest.
 import './themes/original.css';
 import './themes/vercel.css';
-import { DEFAULT_THEME_ID, ROOT_THEME_ID, normalizeThemeId } from './themes';
+import {
+  DEFAULT_THEME_ID, ROOT_THEME_ID, LIGHT_ANSI, LIGHT_MIN_CONTRAST,
+  normalizeThemeId, normalizeMode, modeToggleLabel, type ThemeMode,
+} from './themes';
 import logoDefault from './assets/tmuxifier-logo.png';
 import logoOriginal from './assets/tmuxifier-logo-original.png';
 import logoVercel from './assets/tmuxifier-logo-vercel.png';
 
 const KEY = 'tmuxifier.theme';
+const MODE_KEY = 'tmuxifier.mode';
 const listeners = new Set<() => void>();
 
 // The mark is a raster no token can reach, so each theme's variant is a real
@@ -75,12 +79,41 @@ export function applyTheme(raw: unknown): void {
   try { localStorage.setItem(KEY, id); } catch { /* private mode: login flash only */ }
   if (id === current) return;
   current = id;
-  // Each subscriber is isolated: one pane's failure must not stop the rest of
-  // the notify pass, or a single stale terminal handle would leave every other
-  // open pane wearing the previous theme.
+  notify();
+}
+
+// Each subscriber is isolated: one pane's failure must not stop the rest of
+// the notify pass, or a single stale terminal handle would leave every other
+// open pane wearing the previous theme.
+function notify(): void {
   for (const fn of [...listeners]) {
     try { fn(); } catch { /* one pane's failure must not stop the rest */ }
   }
+}
+
+function readModeMirror(): ThemeMode {
+  try { return normalizeMode(localStorage.getItem(MODE_KEY)); } catch { return 'dark'; }
+}
+
+let mode: ThemeMode = readModeMirror();
+
+export function currentMode(): ThemeMode { return mode; }
+
+// Light or dark, over whichever theme is on. Every toggle in the DOM is renamed
+// here, whoever changed the mode, and open terminals are told like they are of a
+// theme: after the attribute, which is what they resolve their colours from.
+export function applyMode(raw: unknown): void {
+  const was = mode;
+  mode = normalizeMode(raw);
+  if (mode === 'light') document.documentElement.dataset.mode = 'light';
+  else delete document.documentElement.dataset.mode;
+  const label = modeToggleLabel(mode);
+  for (const btn of document.querySelectorAll<HTMLElement>('.mode-toggle')) {
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+  try { localStorage.setItem(MODE_KEY, mode); } catch { /* private mode: login flash only */ }
+  if (mode !== was) notify();
 }
 
 export function onThemeChange(fn: () => void): () => void {
@@ -118,13 +151,21 @@ function resolveColor(varName: string, fallback: string): string {
   }
 }
 
-export function resolveScreenTheme(): typeof SCREEN_FALLBACK {
+// What a terminal wears now, as xterm options: the theme's screen tokens in the
+// mode in force, and in light mode the palette and contrast floor of themes.ts.
+// Both keys are always present, so assigning them switches back as well.
+export function resolveScreenOptions() {
   const background = resolveColor('--screen', SCREEN_FALLBACK.background);
+  const light = mode === 'light';
   return {
-    background,
-    foreground: resolveColor('--text', SCREEN_FALLBACK.foreground),
-    cursor: resolveColor('--accent', SCREEN_FALLBACK.cursor),
-    cursorAccent: background,
-    selectionBackground: resolveColor('--term-sel', SCREEN_FALLBACK.selectionBackground),
+    theme: {
+      background,
+      foreground: resolveColor('--text', SCREEN_FALLBACK.foreground),
+      cursor: resolveColor('--accent', SCREEN_FALLBACK.cursor),
+      cursorAccent: background,
+      selectionBackground: resolveColor('--term-sel', SCREEN_FALLBACK.selectionBackground),
+      ...(light ? LIGHT_ANSI : {}),
+    },
+    minimumContrastRatio: light ? LIGHT_MIN_CONTRAST : 1,
   };
 }

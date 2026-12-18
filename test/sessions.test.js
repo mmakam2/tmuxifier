@@ -556,6 +556,20 @@ test('a mode sequence split across PTY chunks is still tracked', () => {
   expect(got.startsWith('\x1b[?1000h\x1b[0m')).toBe(true);
 });
 
+// tmux 3.6 subscribes to light/dark changes (mode 2031) once, at attach. A
+// reloaded page that never hears of it could not tell tmux about the next one.
+test('attach replay restores the light/dark change subscription', () => {
+  const pty = fakePty();
+  const mgr = createSessionManager({ spawn: () => pty });
+  const entry = mgr.open({ key: 'bl', box: { host: 'h' }, session: 'web', size: { cols: 80, rows: 24 } });
+  pty.emit('\x1b[?2031h\x1b[?996n');
+  pty.emit('X'.repeat(200000));
+
+  let got = '';
+  mgr.attach(entry, (d) => { got += d; });
+  expect(got.startsWith('\x1b[?2031h\x1b[0m')).toBe(true);
+});
+
 // Box output is untrusted: only an allowlist of modes is restored, each
 // re-encoded by us, never the box's own bytes.
 test('only allowlisted modes are restored', () => {

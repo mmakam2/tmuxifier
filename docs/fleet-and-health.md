@@ -215,9 +215,20 @@ the events log regardless of which kinds have notifications enabled.
 
 ## Appearance
 
-**Settings → Appearance** holds the looks-only preferences: the **theme**, the
+**Light or dark** is one press: the sun or moon key beside the logo, which stays there when the
+sidebar is collapsed and sits in the drawer on a phone. Every theme has both modes. Dark is the
+default.
+
+Terminals follow it: dark text on a light screen. Many programs pick their colors for a dark
+screen, so in light mode Tmuxifier gives the terminal its own set of the 16 basic colors and
+draws white text dark and any other text too pale to read in a darker shade. What a program paints as a dark block (a tmux
+status bar with its own colors, a highlighted message) stays a dark block. A program that can
+choose a light or dark look by itself is told when you press the key if the box runs tmux 3.6 or
+newer. On an older tmux it keeps the look it started with until you restart it or change its theme.
+
+**Settings → Appearance** holds the other looks-only preferences: the **theme**, the
 working-agent animation described above, and whether box rows show the usage graph (the sparkline
-described under [Box health history](#box-health-history--events), off by default). All are saved on the Tmuxifier host
+described under [Box health history](#box-health-history--events), off by default). All of them, the mode included, are saved on the Tmuxifier host
 (`data/ui-settings.json`) rather than in the browser, so one pick follows you to every browser
 and device you sign in from — the browser you change it in switches instantly, the others follow
 on their next load. There is no Save button; if the save can't reach the server the choice still
@@ -226,22 +237,24 @@ applies in that browser for the session, and the tab says so.
 Three themes ship built in:
 
 - **Vercel** (the default) — pure black field, hairline gray seams, deployment blue, and the
-  one commit button per view as a white inverted key.
+  one commit button per view as a white inverted key. Light: white, with the commit button black.
 - **Bench Instrument** — the machined charcoal chassis with amber phosphor readouts, the look
   described in [DESIGN.md](../DESIGN.md). It is also the engine's baseline: the theme the
-  stylesheet's own tokens paint before any theme file applies.
-- **Original** — the first tmuxifier look: deep navy field, cyan glow.
+  stylesheet's own tokens paint before any theme file applies. Light: the same case in bone, with
+  charcoal legends.
+- **Original** — the first tmuxifier look: deep navy field, cyan glow. Light: pale blue daylight
+  with navy text.
 
 A theme re-skins the whole app, not just the chrome: sidebar and modals, the standby dashboard
 and its cards, the terminal glass — open terminals re-color live, no reattach — and the Fleet
 script editor. Status lamps stay green/red/amber/violet: a lamp's color is what it means, not
 decoration, so a theme inherits them unless it has a deliberate reason not to. The login screen
 paints in the chosen theme too, and that's the one piece of it kept in the browser — a copy of
-the theme id in `localStorage`, purely so the pre-login page doesn't flash another theme before
+the theme id and the mode in `localStorage`, purely so the pre-login page doesn't flash another theme before
 there's a session to ask the server about.
 
 Adding a theme is a code change rather than a setting, and it is three edits: a CSS file under
-`src/web/themes/` that overrides the token block in `src/web/style.css`, one entry in the
+`src/web/themes/` that overrides the token block in `src/web/style.css` twice, once per mode, one entry in the
 `src/web/themes.ts` manifest, and its import in `src/web/theme.ts` — the edit that actually loads
 the stylesheet. The token contract and the rules a theme has to respect are in
 [DESIGN.md](../DESIGN.md#themes).

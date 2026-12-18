@@ -2,7 +2,7 @@
 import { test, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { THEMES, DEFAULT_THEME_ID, ROOT_THEME_ID, normalizeThemeId } from '../src/web/themes.ts';
+import { THEMES, DEFAULT_THEME_ID, ROOT_THEME_ID, normalizeThemeId, normalizeMode, otherMode, modeToggleLabel } from '../src/web/themes.ts';
 
 // Two ids, deliberately distinct since Vercel became the shipped default:
 // DEFAULT_THEME_ID is what a null/unknown preference resolves to, ROOT_THEME_ID
@@ -60,4 +60,49 @@ test('theme-boot.js literals agree with the manifest', () => {
   // the script grew knowledge the manifest does not have.
   const themeIds = strings.filter((s) => THEMES.some((t) => t.id === s));
   expect(new Set(themeIds)).toEqual(new Set([DEFAULT_THEME_ID, ROOT_THEME_ID]));
+});
+
+// Light is an explicit choice. Unset, unknown and corrupt all read as dark, so
+// an upgrade never turns a running install light.
+test('normalizeMode: only "light" is light', () => {
+  expect(normalizeMode('light')).toBe('light');
+  for (const v of ['dark', null, undefined, '', 'Light', 'auto', 42, {}]) expect(normalizeMode(v)).toBe('dark');
+});
+
+test('the toggle names the mode it switches to', () => {
+  expect(otherMode('dark')).toBe('light');
+  expect(otherMode('light')).toBe('dark');
+  expect(modeToggleLabel('dark')).toBe('Switch to light mode');
+  expect(modeToggleLabel('light')).toBe('Switch to dark mode');
+});
+
+// Runs the real boot script against a stub document: the stamp has to land
+// before the stylesheet paints, or a light login screen flashes dark.
+test('theme-boot.js stamps the mirrored mode, and only "light"', () => {
+  const boot = fs.readFileSync(path.join(process.cwd(), 'src/web/public/theme-boot.js'), 'utf8');
+  const run = (store) => {
+    const attrs = {};
+    new Function('localStorage', 'document', boot)(
+      { getItem: (k) => store[k] ?? null },
+      { documentElement: { setAttribute: (k, v) => { attrs[k] = v; } } },
+    );
+    return attrs;
+  };
+  expect(run({})).toEqual({ 'data-theme': 'vercel' });
+  expect(run({ 'tmuxifier.mode': 'light' })).toEqual({ 'data-theme': 'vercel', 'data-mode': 'light' });
+  expect(run({ 'tmuxifier.mode': 'dark' })).toEqual({ 'data-theme': 'vercel' });
+  expect(run({ 'tmuxifier.mode': '"><x' })).toEqual({ 'data-theme': 'vercel' });
+  expect(run({ 'tmuxifier.mode': 'light', 'tmuxifier.theme': 'instrument' })).toEqual({ 'data-mode': 'light' });
+});
+
+// The toggle has to survive the collapsed rail, which hides the sidebar's other
+// groups by class: it is a child of the brand row itself, right after the logo.
+test('the mode toggle sits beside the logo and the collapsed rail never hides it', () => {
+  const main = fs.readFileSync(path.join(process.cwd(), 'src/web/main.ts'), 'utf8');
+  const brand = main.slice(main.indexOf('<div class="brand">'), main.indexOf('<div class="brand-actions">'));
+  expect(brand.indexOf('id="mode-toggle"'), 'in the brand row, before .brand-actions').toBeGreaterThan(brand.indexOf('id="home"'));
+  const css = fs.readFileSync(path.join(process.cwd(), 'src/web/style.css'), 'utf8');
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (/mode-toggle/.test(m[1])) expect(m[2], m[1].trim()).not.toMatch(/display:\s*none/);
+  }
 });

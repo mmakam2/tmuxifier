@@ -11,21 +11,21 @@ beforeEach(async () => {
 });
 
 test('reads nulls when nothing is stored (unset is distinguishable from a choice)', async () => {
-  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, mode: null, sidebarSpark: false });
 });
 
 test('update patches only the provided keys and persists', async () => {
   await store.update({ theme: 'original' });
-  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: null, sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: null, mode: null, sidebarSpark: false });
   await store.update({ clawdAnim: 'pace', sidebarSpark: false });
   // omitted key keeps the stored value — the PATCH-merge contract
-  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: 'pace', sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: 'pace', mode: null, sidebarSpark: false });
 });
 
 test('null clears a stored value', async () => {
   await store.update({ theme: 'original' });
   await store.update({ theme: null });
-  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, mode: null, sidebarSpark: false });
 });
 
 test('rejects non-slug values and unknown keys are ignored', async () => {
@@ -33,17 +33,17 @@ test('rejects non-slug values and unknown keys are ignored', async () => {
   await expect(store.update({ clawdAnim: 'x'.repeat(33) })).rejects.toThrow(/invalid clawdAnim/);
   await expect(store.update({ theme: 42 })).rejects.toThrow(/invalid theme/);
   await store.update({ nonsense: 'value' }); // ignored, not an error
-  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, mode: null, sidebarSpark: false });
 });
 
 test('a corrupt file fails open to nulls', async () => {
   await fs.writeFile(path.join(dir, 'ui-settings.json'), '{nope');
-  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: null, clawdAnim: null, mode: null, sidebarSpark: false });
 });
 
 test('non-slug garbage already in the file reads back as null', async () => {
   await fs.writeFile(path.join(dir, 'ui-settings.json'), JSON.stringify({ theme: '<script>', clawdAnim: 'star' }));
-  expect(await store.read()).toEqual({ theme: null, clawdAnim: 'star', sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: null, clawdAnim: 'star', mode: null, sidebarSpark: false });
 });
 
 test('sidebarSpark defaults to false and round-trips a boolean', async () => {
@@ -70,10 +70,10 @@ test('a rejected mixed patch writes nothing, not even its valid keys', async () 
   // validation loops would persist 'vercel' before sidebarSpark threw.
   await expect(store.update({ theme: 'vercel', sidebarSpark: 'yes' })).rejects.toThrow(/invalid sidebarSpark/);
   await expect(store.update({ clawdAnim: 'pace', theme: 'Bad Theme!' })).rejects.toThrow(/invalid theme/);
-  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: null, sidebarSpark: true });
+  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: null, mode: null, sidebarSpark: true });
   // The file itself, not just read()'s view of it.
   const onDisk = JSON.parse(await fs.readFile(path.join(dir, 'ui-settings.json'), 'utf8'));
-  expect(onDisk).toEqual({ theme: 'original', clawdAnim: null, sidebarSpark: true });
+  expect(onDisk).toEqual({ theme: 'original', clawdAnim: null, mode: null, sidebarSpark: true });
 });
 
 test('two overlapping updates both land (no lost key)', async () => {
@@ -81,11 +81,11 @@ test('two overlapping updates both land (no lost key)', async () => {
     store.update({ theme: 'original' }),
     store.update({ sidebarSpark: true }),
   ]);
-  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: null, sidebarSpark: true });
+  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: null, mode: null, sidebarSpark: true });
   // Each call resolves with the state it produced, in call order: the second
   // one's result already carries the first one's key.
-  expect(a).toEqual({ theme: 'original', clawdAnim: null, sidebarSpark: false });
-  expect(b).toEqual({ theme: 'original', clawdAnim: null, sidebarSpark: true });
+  expect(a).toEqual({ theme: 'original', clawdAnim: null, mode: null, sidebarSpark: false });
+  expect(b).toEqual({ theme: 'original', clawdAnim: null, mode: null, sidebarSpark: true });
 });
 
 test('overlapping updates of one key apply in call order', async () => {
@@ -100,7 +100,7 @@ test('a rejected update does not wedge or reorder the ones around it', async () 
     store.update({ clawdAnim: 'pace' }),
   ]);
   expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
-  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: 'pace', sidebarSpark: false });
+  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: 'pace', mode: null, sidebarSpark: false });
   await store.update({ sidebarSpark: true }); // the chain still accepts work afterwards
   expect((await store.read()).sidebarSpark).toBe(true);
 });
@@ -112,4 +112,14 @@ test('only a literal true in the file reads as on', async () => {
   }
   await fs.writeFile(path.join(dir, 'ui-settings.json'), JSON.stringify({ sidebarSpark: true }));
   expect((await store.read()).sidebarSpark).toBe(true);
+});
+
+test('mode round-trips beside the theme, and null clears it', async () => {
+  await store.update({ theme: 'original' });
+  await store.update({ mode: 'light' });
+  expect(await store.read()).toEqual({ theme: 'original', clawdAnim: null, mode: 'light', sidebarSpark: false });
+  await expect(store.update({ mode: 'Very Light' })).rejects.toThrow(/invalid mode/);
+  expect((await store.read()).mode).toBe('light');
+  await store.update({ mode: null });
+  expect((await store.read()).mode).toBe(null);
 });

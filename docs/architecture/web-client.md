@@ -276,7 +276,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   agents on one box keep separate browser notifications), `notifyPrefs.ts`.
 - **Themes** — `themes.ts` (pure catalog; `DEFAULT_THEME_ID` = `vercel`, `ROOT_THEME_ID` =
   `instrument` which wears no `data-theme`; `normalizeThemeId`), `theme.ts` (`applyTheme`,
-  `resolveScreenTheme`, CSS imports), `public/theme-boot.js` (pre-paint stamp from the
+  `resolveScreenOptions`, CSS imports), `public/theme-boot.js` (pre-paint stamp from the
   localStorage mirror), `clawd.ts` (working-chip indicator variants; motion is pure CSS
   `.clawd-v-*`; `off` still returns an element). Adding a theme = `themes/<id>.css` (all rules
   `[data-theme]`-scoped) + a `themes.ts` entry + its import in `theme.ts`; pinned by
@@ -288,6 +288,25 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   with a token wash and holds it to 4.5:1 on `--bg`, `--panel` and `--panel-2` in every theme,
   and a theme that sets `--crit` must set `--crit-ink`. PUA icon glyphs pin the Meslo
   stack literally (`.box-meta .nf`, `.event-icon`).
+- **Light mode** — a second axis over every theme: `<html data-mode="light">` or nothing (dark, also
+  for unset and unknown). `themes.ts` has the pure half (`normalizeMode`, `otherMode`,
+  `modeToggleLabel`), `theme.ts` `applyMode`/`currentMode` (mirror `tmuxifier.mode`, stamped by
+  `theme-boot.js`), `main.ts` the `#mode-toggle` key: a child of `.brand` itself, not of
+  `.brand-actions`, so the collapsed rail keeps it under the logo. It saves `mode` through
+  `PATCH /api/ui-settings`, one save at a time. Each theme holds two token blocks. The light one
+  (`:root[data-theme="<id>"][data-mode="light"]`; Instrument's is in the `style.css` fence)
+  must repaint every color the dark one sets, `--term-sel` aside. Open terminals follow: a mode
+  change notifies `onThemeChange` like a theme change, and `resolveScreenOptions` gives xterm the
+  screen tokens plus, in light mode, `LIGHT_ANSI` and `LIGHT_MIN_CONTRAST` (`themes.ts`; xterm's
+  `minimumContrastRatio`, 1 in dark). `fixContrastFloor` in `terminal.ts` wraps the private xterm
+  method that applies it: near-white text becomes the theme's ink rather than a gray, and runs that
+  start with a line-drawing glyph and reversed text are handled. Check it on an xterm upgrade. `terminal.ts` also reports the mode (`CSI ? 997 ; 1|2 n`) on
+  each change and on subscribing, only to a tmux that set DEC mode 2031 (3.6 and newer): an older
+  one would take it as typed text. Outside the fence a black shadow is
+  `rgba(0, 0, 0, calc(A * var(--shade)))`, a hover or card fill `rgba(var(--wash), A)`, a key's
+  lower edge `--key-foot`, and a lamp, beacon or chip tint `--lamp-*`; `--accent`, `--ok`, `--warn`,
+  `--crit`, `--auth` and `--commit` are safe as text in light mode. All of it is pinned by
+  `test/themeContrast.test.js`; the browser half is `test/e2e/lightMode.spec.ts`.
 - **Fleet** — `fleetSelection.ts`, `fleetHistory.ts`, `fleetEditor.ts` (CodeMirror), `fleetPoll.ts`
   (generation-guarded), `fleetJobs.ts` (drawer view-model), `fleetScripts.ts`/`fleetScriptRail.ts`
   (a run carries `scriptName` only while the buffer equals the saved body).

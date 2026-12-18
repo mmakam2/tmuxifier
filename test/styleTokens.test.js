@@ -5,14 +5,14 @@ import path from 'node:path';
 
 // The themes-engine contract: every color in style.css flows from the token
 // block, so a theme file overriding tokens re-skins the whole app. Allowed
-// outside the fence: pure black/white washes (highlight/shade "physics" —
-// both shipped themes are dark) and non-color text.
+// outside the fence: pure black/white highlights and shadows ("physics"), the
+// `--wash` fills that a light mode turns dark, and non-color text.
 const WEB = path.join(process.cwd(), 'src/web');
 const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
 const OPEN = '/* === THEME TOKENS (color literals allowed) === */';
 const CLOSE = '/* === END THEME TOKENS === */';
 
-const BW_WASH = /rgba?\(\s*0\s*,\s*0\s*,\s*0\s*(?:,[^)]*)?\)|rgba?\(\s*255\s*,\s*255\s*,\s*255\s*(?:,[^)]*)?\)/g;
+const BW_WASH = /rgba?\(\s*0\s*,\s*0\s*,\s*0\s*(?:,[^)]*)?\)|rgba?\(\s*255\s*,\s*255\s*,\s*255\s*(?:,[^)]*)?\)|rgba\(var\(--wash\),[^)]*\)/g;
 // #hex, rgb()/rgba(), hsl()/hsla(), and %23-encoded hex inside data: URIs.
 const COLOR = /#[0-9a-fA-F]{3,8}\b|%23[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g;
 

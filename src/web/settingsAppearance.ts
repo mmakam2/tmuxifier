@@ -49,6 +49,7 @@ export function renderAppearanceSection(content: HTMLElement): void {
     el('h3', {}, ['Appearance']),
     el('div', { class: 'pve-eyebrow' }, ['Theme']),
     ...themeRows,
+    el('p', { class: 'pve-sub' }, ['Every theme has a light and a dark mode: switch with the sun or moon key beside the logo. Terminals follow it.']),
     el('div', { class: 'pve-eyebrow' }, ['Working-agent animation']),
     ...clawdRows,
     el('div', { class: 'pve-eyebrow' }, ['Sidebar']),

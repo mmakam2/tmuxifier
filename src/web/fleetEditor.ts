@@ -75,12 +75,12 @@ const THEME = EditorView.theme({
   '&': {
     color: 'var(--text)', backgroundColor: 'var(--screen)',
     border: '1px solid var(--border)', borderRadius: '8px',
-    boxShadow: 'inset 0 2px 5px rgba(0, 0, 0, 0.5)',
+    boxShadow: 'inset 0 2px 5px rgba(0, 0, 0, calc(0.5 * var(--shade)))',
     fontSize: '12.5px',
   },
   '&.cm-focused': {
     outline: 'none', borderColor: 'color-mix(in srgb, var(--accent) 45%, transparent)',
-    boxShadow: 'inset 0 2px 5px rgba(0, 0, 0, 0.5), 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent)',
+    boxShadow: 'inset 0 2px 5px rgba(0, 0, 0, calc(0.5 * var(--shade))), 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent)',
   },
   // No minHeight: a floor on the scroller would stop it shrinking inside the
   // editor box and spill the content instead of scrolling it. The floor lives

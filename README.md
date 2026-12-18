@@ -359,7 +359,8 @@ setup walkthroughs are in the [dashboard guide](docs/dashboard.md).
 **Settings → Appearance** re-skins the whole app — chrome, standby dashboard, terminal glass and
 the Fleet script editor — switching between the built-in **Vercel** (pure black, hairline gray,
 deployment blue — the default), **Bench Instrument** (charcoal chassis, amber phosphor) and
-**Original** (deep navy, cyan glow) looks, saved on the Tmuxifier host so
+**Original** (deep navy, cyan glow) looks. Each has a light and a dark mode, switched with the sun
+or moon key beside the logo, terminals included. Both choices are saved on the Tmuxifier host so
 every browser you sign in from follows the same pick; details, and how to add a theme, are in
 [appearance & themes](docs/fleet-and-health.md#appearance).
 

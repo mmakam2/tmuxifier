@@ -60,7 +60,7 @@ a change to a module updates its entry here in the same commit.
   (`entry.group` = box id, `closeGroup(group, kind?)`). `safeClientId` falls back to `shared`.
   `maxViewersPerBox` (8) with grace-window slot reclamation. Refcounted listeners + `graceSeconds`
   keep a dropped PTY for reconnects. Reattach replays the last 64KB prefixed with the tracked
-  DEC private modes (mouse, DECCKM, focus events, alt screen, bracketed paste — in last-set order) and
+  DEC private modes (mouse, DECCKM, focus events, alt screen, bracketed paste, light/dark reports — in last-set order) and
   `REPLAY_CLEAR` (SGR reset + clear) — don't rely on the size nudge to clean the screen or
   re-announce modes: over ssh it usually collapses to no resize at all.
   `hasOutputForBox(boxId)` says whether any live PTY of a box has printed: ssh is silent while it

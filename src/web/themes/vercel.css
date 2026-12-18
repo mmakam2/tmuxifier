@@ -23,9 +23,11 @@
      Original precedent. --syn-gutter IS overridden below: it is the one chrome
      neutral of the four (line-number ink), and a warm olive gutter over the
      black screen would be the visible mismatch.
-   - color-scheme: dark on :root — all shipped themes are dark (light themes
-     are out of scope for the engine), so the declaration stays
-     theme-independent.  */
+   - color-scheme — the mode's, not the theme's: style.css declares both.
+
+   The first block is the dark mode. The second is the light mode; it repaints
+   every color the first sets but --term-sel, a wash that reads on either screen
+   (test/themeContrast.test.js).  */
 :root[data-theme="vercel"] {
   /* --- Chassis neutrals: true black under hairline gray -------------------- */
   --bg: #000000;
@@ -112,6 +114,73 @@
      and Original two (glow + gradient): the flatness IS the look. The body's
      background-repeat list simply has values spare. */
   --bench: linear-gradient(180deg, #000000, #000000);
+}
+
+/* Vercel, light: the same austerity on white. The commit button inverts to
+   black, the hairlines stay, and the deployment blue still means alive. */
+:root[data-theme="vercel"][data-mode="light"] {
+  --bg: #fafafa;
+  --panel: #ffffff;
+  --panel-2: #f2f2f2;
+  --gunmetal: #d4d4d4;
+  --border: #e4e4e4;
+  --screen: #ffffff;
+  --text: #171717;
+  --muted: #4d4d4d;
+  --dim: #666666;
+  --accent: #0059c8;      /* text on every surface; the lamp keeps #0070f3 */
+  --accent-deep: #0070f3;
+  --accent-ink: #0054bd;
+  --commit: #171717;
+  --commit-hi: #383838;
+  --commit-hi-2: #262626;
+  --commit-mid: #2b2b2b;
+  --commit-mid-2: #171717;
+  --commit-deep: #171717;
+  --commit-edge: #000000;
+  --commit-rim: #c9c9c9;
+  --commit-ink: #ffffff;
+  --ok: #1a6b32;
+  --warn: #8f4f00;
+  --crit: #c4232a;
+  --crit-ink: #b81d24;
+  --crit-soft: #8f1a20;
+  --auth: #6b35b5;
+  --lamp-accent: #0070f3;
+  --lamp-ok: #45a557;
+  --lamp-warn: #f5a623;
+  --lamp-crit: #e5484d;
+  --lamp-auth: #8e4ec6;
+  --lamp-commit: #171717;
+  --lamp-off: #d4d4d4;
+  --key-border: #dcdcdc;
+  --key-face: linear-gradient(180deg, #ffffff, #fafafa);
+  --key-foot: #cfcfcf;
+  --key-edge: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --key-edge-down: inset 0 1px 2px rgba(0, 0, 0, 0.1);
+  --recess: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  --lift: 0 8px 30px rgba(0, 0, 0, 0.14);
+  --shade: 0.12;
+  --wash: 0, 0, 0;
+  --engrave: transparent;
+  --hover-gain: 0.85;
+  --icon-edge: drop-shadow(0 0 1px rgba(0, 0, 0, 0.5));
+  --seam: #dadada;
+  --key-hi: #ffffff;
+  --key-lit: #e8f1fe;
+  --header-hi: #ffffff;
+  --divider: #eaeaea;
+  --scroll-thumb: #c4c4c4;
+  --scroll-thumb-wk: #c9c9c9;
+  --scroll-thumb-hover: #b0b0b0;
+  --bay-edge: #e4e4e4;
+  --bay-top: #dadada;
+  --scrim: rgba(0, 0, 0, 0.36);
+  --syn-string: #1a6b32;
+  --syn-const: #a13d00;
+  --syn-fn: #6b35b5;
+  --syn-gutter: #a1a1a1;
+  --bench: linear-gradient(180deg, #fafafa, #fafafa);
 }
 
 /* The logo mark is a raster (amber prompt glyphs on a charcoal keypad) that
@@ -209,3 +278,14 @@
   box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 50%, transparent);
   animation: standby-breathe 3s ease-in-out infinite;
 }
+
+/* The auras are light cast on black. On white the same shadows are a tint: the
+   login one is thinned to a blush, and the nameplate's goes, because its
+   overflow clips the blur into a visible box. The gradient orbs stay. */
+:root[data-theme='vercel'][data-mode='light'] .login h1 {
+  text-shadow:
+    -18px 0 46px rgba(0, 112, 243, 0.28),
+    0 0 30px rgba(121, 40, 202, 0.16),
+    18px 0 46px rgba(255, 0, 128, 0.22);
+}
+:root[data-theme='vercel'][data-mode='light'] .brand-name { text-shadow: none; }

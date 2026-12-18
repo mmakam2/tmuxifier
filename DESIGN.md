@@ -165,6 +165,25 @@ both halves — no color literal outside the fence, no theme rule that isn't sco
 is three edits: the CSS file, an entry in `src/web/themes.ts`, and its import in `theme.ts`;
 the Appearance picker, persistence, open terminals and the script editor all follow.
 
+Every theme has two modes. `<html data-mode="light">` selects the light block,
+`:root[data-theme="<id>"][data-mode="light"]` (Instrument's is `:root[data-mode="light"]`, in the
+fence); without it the page is dark. Five rules make a light mode:
+
+- **The terminal follows.** It is the light `--screen` with `--text` ink. Programs on a box often
+  color themselves for a dark screen, so light mode has its own 16 ANSI colors (`LIGHT_ANSI` in
+  `themes.ts`, one set for every theme), white turns into the ink, and a 4.5:1 floor redraws other
+  pale text darker. A block
+  a program paints dark stays dark, with its text kept readable.
+- **Ink and lamp part ways.** On a dark chassis amber is both a lamp and a legible legend; on a
+  light one it is only a lamp. In light mode `--accent`, `--ok`, `--warn`, `--crit`, `--auth` and
+  `--commit` are the ink (4.5:1 on every chassis surface), and `--lamp-*` is the light: LEDs,
+  beacon bars, the tint and border of a state chip. In dark they are the same value.
+- **Repaint everything.** A light block sets every color its dark block sets.
+- **Shadows thin out, washes turn dark.** Component rules write black shadows through `--shade`
+  and fills through `--wash`, never as bare literals.
+- **Keep the world.** Light Instrument is the same machined case in bone, with the same orange
+  commit key; it is not a white page with amber on it.
+
 A theme owns its world. Overriding the material recipes (`--key-face`, `--key-edge`,
 `--recess`, `--bench`) is expected, not a hack — the shipped **Original** theme trades
 machined extrusion for neon glow exactly that way. Four rules bound it:
@@ -188,7 +207,8 @@ machined extrusion for neon glow exactly that way. Four rules bound it:
   repaint them.
 - **Two role tokens do double duty**, as their fence comments say: `--key-hi` is the key-face
   top highlight *and* the off-LED lamp fill; `--scroll-thumb-hover` is the scrollbar thumb
-  hover *and* the stage-grid bezel edge. Pick each value for both jobs.
+  hover *and* the stage-grid bezel edge. Pick each value for both jobs, or split them: the lamp
+  reads `--lamp-off`, and the bezel `--bay-edge`/`--bay-top`, which the light modes set apart.
 
 Two non-color knobs are themable alongside the colors. The corner radii of the two large
 surface tiers are tokens — `--r-card` (mounted cards: sidebar, login faceplate, modals; 14px

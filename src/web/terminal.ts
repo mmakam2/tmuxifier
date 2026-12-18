@@ -9,7 +9,7 @@ import { filesFromDataTransfer, uploadName, sizeError, termSafe } from './upload
 import { wireVoice, createVoiceHotkeyHandler, type VoiceHotkeyTarget } from './voiceUi';
 import { createTouchGesture, holdKeepsFocus, HOLD_MS, type GestureAction } from './touchGesture';
 import { keyboardOpen } from './phoneMode';
-import { resolveScreenTheme, onThemeChange } from './theme';
+import { currentMode, resolveScreenOptions, onThemeChange } from './theme';
 import type { PaneConn } from './paneHeader';
 import { TERM_RELEASE_CODE, TERM_NO_SESSION_CODE } from './termClose';
 
@@ -429,9 +429,53 @@ interface ProvisionOptions {
 // The old SCREEN_THEME const lived here: the display glass hard-coded to the
 // Bench Instrument world (screen-well background, bone foreground, amber
 // cursor). Those literals now live on as theme.ts's SCREEN_FALLBACK, which
-// resolveScreenTheme() falls back to when a token can't be probed — so the
+// resolveScreenOptions() falls back to when a token can't be probed — so the
 // glass reads the active theme's tokens instead of one theme's constants,
 // and an unthemed/failed probe still lands on exactly the old colors.
+
+// What xterm 5.5's minimumContrastRatio (the light-mode floor) does not do by
+// itself, added on the one method that applies it. It is private to xterm, hence
+// the optional chain: without it the floor still works, the three points below
+// are back, and test/e2e/lightMode.spec.ts goes red. Dark mode passes through.
+// - White is the ink of a program written for a dark screen: an agent's whole
+//   reply can be sent in it. The floor stops at the first gray that reads, so near-
+//   white on the bare screen becomes the theme's ink instead. Grays stay gray.
+// - It is asked once for a run of same-colored cells, with the run's FIRST cell,
+//   and exempts box and block glyphs. So `│ cell │` in a hard-coded white kept the
+//   white, words included: invisible. Line drawing is ink, and gets the floor. A
+//   block glyph (█ ▌) gets it on the bare screen only: on a background of its own
+//   it is a pixel of a picture.
+// - Reversed text in the default colors is drawn in the screen's color, but the
+//   floor was asked about the text color, on itself, and answered gray.
+interface FloorCell { getCode(): number; isInverse(): number; isDim(): number; isBgDefault(): boolean }
+interface FloorColor { css: string; rgba: number }
+const nearWhite = (rgba: number): boolean => {
+  const c = [rgba >>> 24, (rgba >>> 16) & 255, (rgba >>> 8) & 255];
+  return Math.min(...c) >= 208 && Math.max(...c) - Math.min(...c) <= 16;
+};
+function fixContrastFloor(term: Terminal): void {
+  type Floor = (el: HTMLElement, bg: FloorColor, fg: FloorColor, cell: FloorCell, bgOver?: FloorColor, fgOver?: FloorColor) => boolean;
+  const rows = (term as unknown as { _core?: { _renderService?: { _renderer?: { value?: { _rowFactory?: {
+    _applyMinimumContrast?: Floor; _themeService?: { colors: { foreground: FloorColor; background: FloorColor } };
+  } } } } } })._core?._renderService?._renderer?.value?._rowFactory;
+  const floor = rows?._applyMinimumContrast;
+  if (!rows || !floor) return;
+  rows._applyMinimumContrast = function (el, bg, fg, cell, bgOver, fgOver) {
+    const colors = rows._themeService?.colors;
+    if (!colors || term.options.minimumContrastRatio === 1) return floor.call(rows, el, bg, fg, cell, bgOver, fgOver);
+    if (cell.isInverse() && fg === colors.foreground) fg = colors.background;
+    const code = cell.getCode();
+    const powerline = code >= 0xe0a4 && code <= 0xe0d6; // drawn to match the segment beside it
+    if (bg === colors.background && !bgOver && !fgOver && !cell.isDim() && !powerline && nearWhite(fg.rgba)) {
+      el.style.color = colors.foreground.css;
+      return true;
+    }
+    const line = code >= 0x2500 && code <= 0x257f;
+    const block = code >= 0x2580 && code <= 0x259f && cell.isBgDefault() && !cell.isInverse();
+    const asked = line || block ? Object.create(cell, { getCode: { value: () => 0x20 } }) as FloorCell : cell;
+    return floor.call(rows, el, bg, fg, asked, bgOver, fgOver);
+  };
+}
 
 export function openTerminal(
   parent: HTMLElement,
@@ -466,10 +510,11 @@ export function openTerminal(
     // one step reads comfortably, two costs too many columns.
     fontSize: phoneCoarse() ? clampFontSize(Math.min(termFontSize + 1, 32)) : termFontSize,
     fontFamily: termFontFamily(),
-    // Resolved from the active theme's tokens. ANSI colors stay at xterm
-    // defaults — terminal content belongs to the programs running in it, not to
-    // the chrome, in every theme.
-    theme: resolveScreenTheme(),
+    // Resolved from the active theme's tokens. In dark mode the ANSI colors stay
+    // at xterm defaults — terminal content belongs to the programs running in
+    // it, not to the chrome, in every theme — and light mode has one set of its
+    // own, because those defaults do not read on a light screen.
+    ...resolveScreenOptions(),
     // A box terminal is always a tmux attach, and tmux draws on the alternate
     // screen — nothing ever lands in xterm's own scrollback (scroll history is
     // tmux copy-mode). Zeroing it matters for width, not memory: FitAddon
@@ -483,6 +528,7 @@ export function openTerminal(
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(parent);
+  fixContrastFloor(term);
   fit.fit();
   refitWhenFontReady(term, fit);
   // Built here rather than reaching into wireClipboard: ClipboardDeps is
@@ -508,9 +554,25 @@ export function openTerminal(
     guard: () => term.modes.mouseTrackingMode !== 'none',
     focus: () => term.focus(),
   });
-  // Re-skin the glass in place when the operator switches themes: xterm
-  // repaints on options.theme assignment, no reopen needed.
-  const offTheme = onThemeChange(() => { term.options.theme = resolveScreenTheme(); });
+  // Re-skin the glass in place when the operator switches theme or mode: xterm
+  // repaints on an options assignment, no reopen needed. tmux hears of it after,
+  // because it answers by asking for the new colors.
+  const offTheme = onThemeChange(() => { Object.assign(term.options, resolveScreenOptions()); reportMode(); });
+
+  // Light/dark reports (DEC mode 2031), which xterm 5.5 does not have. tmux 3.6
+  // subscribes at attach, and on a report re-reads the colors and passes it on to
+  // the programs that subscribed to tmux: those with an automatic light or dark
+  // look follow the key. Only a subscriber may be sent one. Any other tmux, or the
+  // shell after a detach, would take it as typed text. Told on subscribing too, so
+  // a reloaded page (the server replays the mode) corrects a tmux that missed one.
+  let wantsMode = false;
+  const reportMode = () => { if (wantsMode) sendInput(`\x1b[?997;${currentMode() === 'light' ? 2 : 1}n`); };
+  for (const final of ['h', 'l']) {
+    term.parser.registerCsiHandler({ prefix: '?', final }, (params) => {
+      if (params.includes(2031)) { wantsMode = final === 'h'; reportMode(); }
+      return false; // the sequence may set other modes: xterm handles those
+    });
+  }
 
   // Strip control chars so a box label can't inject escape sequences into the
   // terminal feedback line.
@@ -530,6 +592,7 @@ export function openTerminal(
     // tab); without this guard it would write to a disposed Terminal and open a
     // second WebSocket — a duplicate server-side PTY listener — for the box.
     if (closedByUser) return;
+    wantsMode = false; // it was the last connection's tmux that asked
     emitConn({ kind: 'connecting' });
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const { cols, rows } = term;
@@ -630,19 +693,21 @@ export function openProvisionTerminal(
     cursorBlink: true,
     fontSize: termFontSize,
     fontFamily: termFontFamily(),
-    // Resolved from the active theme's tokens. ANSI colors stay at xterm
-    // defaults — terminal content belongs to the programs running in it, not to
-    // the chrome, in every theme.
-    theme: resolveScreenTheme(),
+    // Resolved from the active theme's tokens. In dark mode the ANSI colors stay
+    // at xterm defaults — terminal content belongs to the programs running in
+    // it, not to the chrome, in every theme — and light mode has one set of its
+    // own, because those defaults do not read on a light screen.
+    ...resolveScreenOptions(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(parent);
+  fixContrastFloor(term);
   fit.fit();
   refitWhenFontReady(term, fit);
-  // Re-skin the glass in place when the operator switches themes: xterm
-  // repaints on options.theme assignment, no reopen needed.
-  const offTheme = onThemeChange(() => { term.options.theme = resolveScreenTheme(); });
+  // Re-skin the glass in place when the operator switches theme or mode: xterm
+  // repaints on an options assignment, no reopen needed.
+  const offTheme = onThemeChange(() => { Object.assign(term.options, resolveScreenOptions()); });
 
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const qs = [

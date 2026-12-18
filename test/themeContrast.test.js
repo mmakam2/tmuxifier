@@ -2,7 +2,7 @@
 import { test, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { THEMES, ROOT_THEME_ID } from '../src/web/themes.ts';
+import { THEMES, ROOT_THEME_ID, LIGHT_ANSI, LIGHT_MIN_CONTRAST } from '../src/web/themes.ts';
 
 // WCAG 2.1 AA for the two text tokens every theme leans on for small print:
 // `--muted` (secondary legends) and `--dim` (tertiary: metrics, ages, idle
@@ -21,15 +21,34 @@ function tokensOf(block) {
 }
 const OPEN = '/* === THEME TOKENS (color literals allowed) === */';
 const CLOSE = '/* === END THEME TOKENS === */';
-const rootTokens = tokensOf(css.slice(css.indexOf(OPEN), css.indexOf(CLOSE)));
-
-function themeTokens(id) {
-  if (id === ROOT_THEME_ID) return rootTokens;
-  const text = fs.readFileSync(path.join(WEB, 'themes', `${id}.css`), 'utf8');
-  const start = text.indexOf(`:root[data-theme="${id}"] {`);
-  expect(start, `${id}.css: token block not found`).toBeGreaterThan(-1);
-  return { ...rootTokens, ...tokensOf(text.slice(start, text.indexOf('\n}', start))) };
+// The declaration block of one exact selector (list), as written in a sheet.
+function blockOf(text, selector, where) {
+  const start = text.indexOf(`\n${selector} {`);
+  expect(start, `${where}: no "${selector}" block`).toBeGreaterThan(-1);
+  return text.slice(start, text.indexOf('\n}', start));
 }
+const fence = css.slice(css.indexOf(OPEN), css.indexOf(CLOSE));
+const themeText = (id) => fs.readFileSync(path.join(WEB, 'themes', `${id}.css`), 'utf8');
+// What each block sets by itself.
+function ownTokens(id, mode) {
+  if (id === ROOT_THEME_ID) {
+    return tokensOf(blockOf(fence, mode === 'light' ? ':root[data-mode="light"]' : ':root', 'style.css'));
+  }
+  const root = `:root[data-theme="${id}"]`;
+  return tokensOf(blockOf(`\n${themeText(id)}`, mode === 'light' ? `${root}[data-mode="light"]` : root, `${id}.css`));
+}
+// The cascade: root dark, root light, the theme's dark, the theme's light.
+function themeTokens(id, mode = 'dark') {
+  const layers = [ownTokens(ROOT_THEME_ID, 'dark')];
+  if (mode === 'light') layers.push(ownTokens(ROOT_THEME_ID, 'light'));
+  if (id !== ROOT_THEME_ID) {
+    layers.push(ownTokens(id, 'dark'));
+    if (mode === 'light') layers.push(ownTokens(id, 'light'));
+  }
+  return Object.assign({}, ...layers);
+}
+// Every theme in both modes: a light mode is held to the bar the dark one is.
+const VARIANTS = THEMES.flatMap(({ id }) => ['dark', 'light'].map((mode) => ({ id, mode, name: `${id} (${mode})` })));
 
 const rgb = (hex) => {
   expect(hex, 'a plain 6-digit hex literal').toMatch(/^#[0-9a-f]{6}$/i);
@@ -47,21 +66,21 @@ test('the contrast helper agrees with the reference values', () => {
   expect(contrast('#777777', '#ffffff')).toBeCloseTo(4.48, 2); // the classic near-miss gray
 });
 
-for (const { id } of THEMES) {
-  test(`${id}: muted and dim text meet AA on the panel and on a raised row`, () => {
-    const t = themeTokens(id);
+for (const { id, mode, name } of VARIANTS) {
+  test(`${name}: muted and dim text meet AA on the panel and on a raised row`, () => {
+    const t = themeTokens(id, mode);
     for (const ink of ['--muted', '--dim']) {
       for (const surface of ['--panel', '--panel-2']) {
         const ratio = contrast(t[ink], t[surface]);
-        expect(ratio, `${id}: ${ink} ${t[ink]} on ${surface} ${t[surface]} is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(AA);
+        expect(ratio, `${name}: ${ink} ${t[ink]} on ${surface} ${t[surface]} is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(AA);
       }
     }
   });
 
-  test(`${id}: dim stays a visible step below muted`, () => {
-    const t = themeTokens(id);
+  test(`${name}: dim stays a visible step below muted`, () => {
+    const t = themeTokens(id, mode);
     const step = contrast(t['--muted'], t['--panel']) / contrast(t['--dim'], t['--panel']);
-    expect(step, `${id}: muted ${t['--muted']} over dim ${t['--dim']} is a ${step.toFixed(2)}x step`).toBeGreaterThanOrEqual(1.2);
+    expect(step, `${name}: muted ${t['--muted']} over dim ${t['--dim']} is a ${step.toFixed(2)}x step`).toBeGreaterThanOrEqual(1.2);
   });
 }
 
@@ -162,9 +181,9 @@ test('the state chips are among the rules the wash scan finds', () => {
   }
 });
 
-for (const { id } of THEMES) {
-  test(`${id}: state-coloured text meets AA on its own wash`, () => {
-    const t = themeTokens(id);
+for (const { id, mode, name } of VARIANTS) {
+  test(`${name}: state-coloured text meets AA on its own wash`, () => {
+    const t = themeTokens(id, mode);
     const short = [];
     for (const r of sheetsOf(id).flatMap(washedText)) {
       for (const surface of SURFACES) {
@@ -173,7 +192,7 @@ for (const { id } of THEMES) {
         if (ratio < AA) short.push(`${r.selector}: ${r.ink} on ${r.pct}% ${r.wash} over ${surface} is ${ratio.toFixed(2)}:1`);
       }
     }
-    expect(short, `${id}: ${short.length} under AA`).toEqual([]);
+    expect(short, `${name}: ${short.length} under AA`).toEqual([]);
   });
 }
 
@@ -181,11 +200,101 @@ for (const { id } of THEMES) {
 // fence), but `--crit-ink` is a colour of its own, picked against the red it
 // sits on. A theme that repaints the red and inherits the root's ink would
 // print one theme's red text on another's wash.
-for (const { id } of THEMES.filter((th) => th.id !== ROOT_THEME_ID)) {
-  test(`${id}: a repainted --crit carries its --crit-ink`, () => {
-    const text = fs.readFileSync(path.join(WEB, 'themes', `${id}.css`), 'utf8');
-    const start = text.indexOf(`:root[data-theme="${id}"] {`);
-    const own = tokensOf(text.slice(start, text.indexOf('\n}', start)));
+for (const { id, mode, name } of VARIANTS.filter((v) => v.id !== ROOT_THEME_ID)) {
+  test(`${name}: a repainted --crit carries its --crit-ink`, () => {
+    const own = ownTokens(id, mode);
     expect('--crit-ink' in own, `${id}.css sets --crit ${own['--crit']} and no --crit-ink`).toBe('--crit' in own);
   });
 }
+
+// --- Light modes ------------------------------------------------------------
+// About a hundred rules write `color: var(--accent|ok|warn|crit|auth|commit)`.
+// On a dark chassis a lamp colour is also readable text; on a light one it is
+// not (amber on white is under 2:1), so in light mode those tokens ARE the text
+// colour and the lamps burn at their own `--lamp-*`.
+const LEGENDS = ['--text', '--muted', '--dim', '--accent', '--accent-ink', '--ok', '--warn', '--crit', '--crit-ink', '--auth', '--commit', '--crit-soft'];
+for (const { id } of THEMES) {
+  test(`${id} (light): every token used as text meets AA on every chassis surface`, () => {
+    const t = themeTokens(id, 'light');
+    const short = [];
+    for (const ink of LEGENDS) {
+      for (const surface of [...SURFACES, '--screen', '--key-hi', '--header-hi', '--key-lit']) {
+        const ratio = contrast(hexOf(t, ink), hexOf(t, surface));
+        if (ratio < AA) short.push(`${ink} ${hexOf(t, ink)} on ${surface} ${hexOf(t, surface)} is ${ratio.toFixed(2)}:1`);
+      }
+    }
+    expect(short).toEqual([]);
+  });
+
+  test(`${id} (light): the commit key's legend and the script editor's syntax meet AA`, () => {
+    const t = themeTokens(id, 'light');
+    const short = [];
+    for (const [ink, surface] of [
+      ...['--commit-hi', '--commit-hi-2', '--commit-mid', '--commit-mid-2'].map((s) => ['--commit-ink', s]),
+      ...['--syn-string', '--syn-const', '--syn-fn'].map((s) => [s, '--screen']),
+    ]) {
+      const ratio = contrast(hexOf(t, ink), hexOf(t, surface));
+      if (ratio < AA) short.push(`${ink} on ${surface} is ${ratio.toFixed(2)}:1`);
+    }
+    expect(short).toEqual([]);
+  });
+
+  test(`${id} (light): the chassis is light and the surfaces stay apart`, () => {
+    const t = themeTokens(id, 'light');
+    for (const s of ['--bg', '--panel', '--panel-2', '--screen']) expect(lum(rgb(hexOf(t, s))), `${s} ${t[s]}`).toBeGreaterThan(0.55);
+    expect(hexOf(t, '--panel')).not.toBe(hexOf(t, '--panel-2'));
+  });
+}
+
+// A colour the dark block sets and the light one forgets would show the dark
+// value in light mode, with no error from CSS. Everything is repainted but what
+// is listed here, and each entry says why it may stay.
+const SAME_IN_BOTH_MODES = {
+  'typeface': ['--face', '--face-code'],
+  'corner radius': ['--r-card', '--r-well'],
+  'a translucent wash in the accent hue, over either screen': ['--term-sel'],
+};
+const sameInBoth = Object.values(SAME_IN_BOTH_MODES).flat();
+// Instrument only: its orange key and Google's button read on both chassis.
+const ROOT_SAME = ['--commit-hi', '--commit-hi-2', '--commit-mid', '--commit-mid-2', '--commit-deep', '--commit-edge', '--commit-rim', '--commit-ink',
+  '--gbtn-bg', '--gbtn-bg-hover', '--gbtn-ink', '--gbtn-border'];
+for (const { id } of THEMES) {
+  test(`${id}: the light block repaints every colour the dark block sets`, () => {
+    const light = ownTokens(id, 'light');
+    const skip = [...sameInBoth, ...(id === ROOT_THEME_ID ? ROOT_SAME : [])];
+    const forgotten = Object.keys(ownTokens(id, 'dark')).filter((k) => !skip.includes(k) && !(k in light));
+    expect(forgotten, `${id}: tokens light mode would inherit from the dark block`).toEqual([]);
+    for (const k of sameInBoth) expect(k in light, `${id}: ${k} is not a light-mode token`).toBe(false);
+  });
+}
+
+// The terminal follows the mode. xterm's own 16 colours are picked for a black
+// screen (its yellow is 1.2:1 on white), so light mode brings its own. The floor
+// re-inks text a program sends too pale, but the palette is legible without it, so
+// its colours stay the ones written here.
+test('the light terminal palette reads on every light screen', () => {
+  const base = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+  const names = [...base, ...base.map((n) => `bright${n[0].toUpperCase()}${n.slice(1)}`)];
+  expect(Object.keys(LIGHT_ANSI).sort()).toEqual([...names].sort());
+  const short = [];
+  for (const { id } of THEMES) {
+    const t = themeTokens(id, 'light');
+    for (const [name, ink] of Object.entries(LIGHT_ANSI)) {
+      const ratio = contrast(ink, hexOf(t, '--screen'));
+      if (ratio < AA) short.push(`${name} on ${id} is ${ratio.toFixed(2)}:1`);
+    }
+    // What xterm paints by itself: the text and the cursor, as plain literals.
+    for (const ink of ['--text', '--accent']) expect(contrast(hexOf(t, ink), hexOf(t, '--screen')), `${id} ${ink}`).toBeGreaterThanOrEqual(AA);
+  }
+  expect(short).toEqual([]);
+  expect(LIGHT_MIN_CONTRAST).toBe(AA);
+});
+
+// Outside the fence a black shadow or a white wash is written for a dark
+// chassis. `--shade` scales the first and `--wash` flips the second.
+test('shadows scale with --shade and washes flip with --wash', () => {
+  const plain = css.slice(css.indexOf(CLOSE)).replace(/\/\*[\s\S]*?\*\//g, '');
+  expect(plain.match(/rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*[0-9.]+\s*\)/g) ?? [], 'write rgba(0, 0, 0, calc(A * var(--shade)))').toEqual([]);
+  expect(plain.match(/background(?:-color)?\s*:\s*rgba\(\s*255[^)]*\)/g) ?? [], 'write rgba(var(--wash), A)').toEqual([]);
+  expect(plain.match(/border-bottom-color:\s*var\(--bg\)/g) ?? [], 'a key\'s lower edge is --key-foot').toEqual([]);
+});

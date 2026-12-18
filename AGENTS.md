@@ -423,7 +423,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Dashboard** — `dashboard.ts`, `truenasCard.ts`, `unifiCard.ts`, `immichCard.ts`,
   `serviceIcon.ts`, `sparkline.ts`, `sidebarSpark.ts`, `healthEvents.ts`, `notifyPrefs.ts`.
 - **Themes** — `themes.ts`, `theme.ts`, `public/theme-boot.js`, `clawd.ts`. Adding a theme =
-  `themes/<id>.css` + a `themes.ts` entry + its import in `theme.ts`.
+  `themes/<id>.css` (a dark and a light token block) + a `themes.ts` entry + its import in `theme.ts`.
 - **Fleet** — `fleetSelection.ts`, `fleetHistory.ts`, `fleetEditor.ts`, `fleetPoll.ts`,
   `fleetJobs.ts`, `fleetScripts.ts`, `fleetScriptRail.ts`.
 - **Box modal** — three tabs under one Save in `main.ts`, over the pure `boxModalView.ts`.

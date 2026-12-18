@@ -6,7 +6,8 @@ import { openTerminal, openProvisionTerminal, setTerminalFont, setTerminalUpload
 import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal } from './setupStatus';
 import { dotClassFor, dotTitleFor, metaSegmentsFor, metaSeparator } from './statusDot';
 import { buildClawd, setClawdVariant, hasStoredClawdPref, loadClawdVariant, clawdMigrationPatch } from './clawd';
-import { applyTheme, currentTheme, themedLogo } from './theme';
+import { applyMode, applyTheme, currentMode, currentTheme, themedLogo } from './theme';
+import { modeToggleLabel, otherMode } from './themes';
 import { sparkline } from './sparkline';
 import { sidebarSparkOn, setSidebarSpark, onSidebarSparkChange, sparkListClass, type SparkMetric } from './sidebarSpark';
 import { formatEvent, relTime, unseenCountFiltered, notificationsToFire, notificationTag } from './healthEvents';
@@ -65,6 +66,7 @@ const app = document.getElementById('app')!;
 // Reconcile whatever theme-boot.js stamped pre-paint: applyTheme normalizes
 // stale/unknown mirror ids back to the default and seeds the subscriber state.
 applyTheme(currentTheme());
+applyMode(currentMode());
 // Every pane-keyed structure below (tabs, connStates, paneHeaders,
 // paneLifecycles, settingUpPollers, stoppedShown) is keyed by INSTANCE id
 // (`${boxId}#${ordinal}`), not by box id: one box may hold several panes.
@@ -657,7 +659,8 @@ async function loadUiConfigFlags(): Promise<void> {
   try { agentMailEnabled = mailEnabledFrom(await api.uiConfig()); } catch {}
 }
 
-// Server-side UI prefs: theme, clawd animation and the sidebar sparkline flag.
+// Server-side UI prefs: theme, light or dark mode, clawd animation and the
+// sidebar sparkline flag.
 // Best-effort — on failure the mirror-painted theme and localStorage-seeded
 // clawd pref stand, and the sparkline stays off (its default).
 //
@@ -673,6 +676,7 @@ async function loadUiSettings(): Promise<void> {
   try {
     const st = await api.uiSettings();
     applyTheme(st.theme);
+    applyMode(st.mode);
     // Before renderDashboard() on every path in, so the first row paint is right.
     setSidebarSpark(st.sidebarSpark === true);
     // The decision itself is pure (clawdMigrationPatch, unit-tested); this
@@ -2019,6 +2023,21 @@ function undockBox(id: string) {
   repaintStage();
 }
 
+// Both marks are always in the key; style.css shows the one for the other mode.
+const MODE_ICONS = '<svg class="mode-icon mode-icon-sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.9"/><path d="M8 1.2v1.6M8 13.2v1.6M1.2 8h1.6M13.2 8h1.6M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M12.8 3.2l-1.1 1.1M4.3 11.7l-1.1 1.1"/></svg>'
+  + '<svg class="mode-icon mode-icon-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 9.6A6 6 0 0 1 6.4 2.4a6 6 0 1 0 7.2 7.2z"/></svg>';
+
+// One save at a time, so two quick presses reach the server in the order they
+// were made and the last one is what every other browser follows.
+let modeSave: Promise<unknown> = Promise.resolve();
+function toggleMode(): void {
+  const mode = otherMode(currentMode());
+  applyMode(mode);
+  modeSave = modeSave
+    .then(() => api.patchUiSettings({ mode }))
+    .catch(() => showToast('Could not save the mode to the server. It applies in this browser for now.', 'error'));
+}
+
 async function renderDashboard() {
   if (pollInterval) clearInterval(pollInterval);
   const sidebarCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
@@ -2027,6 +2046,7 @@ async function renderDashboard() {
         <h1 class="sr-only">tmuxifier</h1>
         <div class="brand">
           <button id="home" class="brand-home" type="button" title="Standby dashboard" aria-label="Standby dashboard"><img src="${themedLogo()}" alt="" /><span class="brand-name">tmuxifier</span></button>
+          <button id="mode-toggle" class="mode-toggle" type="button" title="${modeToggleLabel(currentMode())}" aria-label="${modeToggleLabel(currentMode())}">${MODE_ICONS}</button>
           <div class="brand-actions">
             <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${sidebarCollapsed ? 'false' : 'true'}">${sidebarCollapsed ? '›' : '‹'}</button>
             ${agentMailEnabled ? '<button id="messages" type="button" title="Agent messages between boxes" aria-label="Messages">&#x2709;&#xFE0E;</button>' : ''}
@@ -2123,6 +2143,7 @@ async function renderDashboard() {
     focusedPaneId = (ev.target as HTMLSelectElement).value;
     repaintStage();
   });
+  app.querySelector('#mode-toggle')!.addEventListener('click', toggleMode);
   app.querySelector('#settings')!.addEventListener('click', () => { openSettingsModal('boxes', () => { void syncProxmoxButton(); }); });
   app.querySelector('#add')!.addEventListener('click', () => openBoxDialog());
   // The nameplate is the home key: back to the standby dashboard. Docked

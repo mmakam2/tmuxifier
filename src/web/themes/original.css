@@ -32,8 +32,11 @@
      candidate — it is the one chrome neutral of the four (line-number ink), and
      a warm olive gutter over the navy --screen is the visible mismatch; the
      cool counterpart already sits in this file as --dim.
-   - color-scheme: dark on :root — both shipped themes are dark (light themes are
-     out of scope for the engine), so the declaration stays theme-independent.  */
+   - color-scheme — the mode's, not the theme's: style.css declares both.
+
+   The first block is the dark mode. The second is the light mode; it repaints
+   every color the first sets but --term-sel, a wash that reads on either screen
+   (test/themeContrast.test.js).  */
 :root[data-theme="original"] {
   /* --- Chassis neutrals: the deep navy field ------------------------------ */
   --bg: #070a0f;
@@ -99,6 +102,75 @@
   --bench:
     radial-gradient(circle at 50% 12%, rgba(36, 211, 232, 0.12), transparent 34%),
     linear-gradient(180deg, #0a1018 0%, #070a0f 56%, #05070b 100%);
+}
+
+/* Original, light: the navy field becomes daylight, navy turns into the ink, and
+   the cyan still glows from above. The green commit key is unchanged in hue. */
+:root[data-theme="original"][data-mode="light"] {
+  --bg: #e3ebf3;
+  --panel: #f8fbfd;
+  --panel-2: #eaf1f7;
+  --gunmetal: #b9c7d6;
+  --border: #cad6e2;
+  --screen: #ffffff;
+  --text: #0e1a29;
+  --muted: #37475a;
+  --dim: #506175;
+  --accent: #075f6f;
+  --accent-deep: #0c93a8;
+  --accent-ink: #065663;
+  --commit: #0f6333;
+  --commit-hi: #7deca6;
+  --commit-hi-2: #6ae99a;
+  --commit-mid: #58e58c;
+  --commit-mid-2: #46d97d;
+  --commit-deep: #2ca75c;
+  --commit-edge: #1d7440;
+  --commit-rim: #8fcfa8;
+  --commit-ink: #05130b;
+  --ok: #146534;
+  --warn: #7a4a00;
+  --crit: #a92a1b;
+  --crit-ink: #9c2314;
+  --crit-soft: #84251a;
+  --auth: #5b3bb5;
+  --lamp-accent: #14b8ce;
+  --lamp-ok: #2fb866;
+  --lamp-warn: #f0a30a;
+  --lamp-crit: #e8452f;
+  --lamp-auth: #8a66f0;
+  --lamp-commit: #2fb866;
+  --lamp-off: #bccad8;
+  --key-border: #c0cedc;
+  --key-face: linear-gradient(180deg, #ffffff, #eff5fa);
+  --key-foot: #a9bacb;
+  --key-edge: 0 1px 2px rgba(14, 40, 70, 0.1);
+  --key-edge-down: inset 0 1px 3px rgba(14, 40, 70, 0.18);
+  --recess: inset 0 1px 3px rgba(14, 40, 70, 0.1);
+  --lift: 0 24px 80px rgba(14, 40, 70, 0.26);
+  --shade: 0.18;
+  --wash: 14, 40, 70;
+  --engrave: transparent;
+  --hover-gain: 0.88;
+  --icon-edge: drop-shadow(0 0 1px rgba(14, 40, 70, 0.55));
+  --seam: #b7c6d5;
+  --key-hi: #ffffff;
+  --key-lit: #d8f4f8;
+  --header-hi: #fbfdfe;
+  --divider: #d3dee8;
+  --scroll-thumb: #aebfcf;
+  --scroll-thumb-wk: #b4c4d3;
+  --scroll-thumb-hover: #9db0c2;
+  --bay-edge: #bccad8;
+  --bay-top: #b7c6d5;
+  --scrim: rgba(14, 30, 50, 0.4);
+  --syn-string: #1c6338;
+  --syn-const: #93380a;
+  --syn-fn: #7a4a00;
+  --syn-gutter: #8a9bad;
+  --bench:
+    radial-gradient(circle at 50% 12%, rgba(36, 211, 232, 0.2), transparent 38%),
+    linear-gradient(180deg, #edf4f9 0%, #e3ebf3 56%, #dbe5ee 100%);
 }
 
 /* The logo mark is a raster (amber prompt glyphs on a charcoal keypad) that

@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { readJson, writeJson } from './jsonFile.js';
 
-// data/ui-settings.json — cross-device UI preferences (theme, clawd working
-// animation). Single-user app: one record, no per-user keying. Read per
+// data/ui-settings.json — cross-device UI preferences (theme, light or dark
+// mode, clawd working animation). Single-user app: one record, no per-user keying. Read per
 // request like voiceStore.js so a change applies without a restart.
 //
 // Catalog-agnostic on purpose: the theme/variant catalogs live in the web
@@ -15,7 +15,7 @@ import { readJson, writeJson } from './jsonFile.js';
 // off by default). It is never `null`: it reads `true` only when the stored
 // value is literally `true`, so unset, null, corrupt and wrong-typed all read
 // as off, and a PATCH of `null` resets it to off.
-const KEYS = ['theme', 'clawdAnim'];
+const KEYS = ['theme', 'clawdAnim', 'mode'];
 const BOOL_KEYS = ['sidebarSpark'];
 const SLUG_RE = /^[a-z0-9-]{1,32}$/;
 

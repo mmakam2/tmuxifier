@@ -82,8 +82,9 @@ export function createSessionManager({ hostKeyPolicy = 'accept-new', graceSecond
   // re-encoded by us — never the box's bytes — in the order the stream last set
   // them: in xterm any mouse-mode reset turns tracking off, so numeric order
   // (…1002h, 1003l) would replay tmux's "reset all, set some" as mouse OFF.
-  // DECCKM, mouse tracking/encodings, focus events, alt screen, bracketed paste.
-  const REPLAY_MODES = new Set(['1', '1000', '1002', '1003', '1004', '1005', '1006', '1015', '47', '1047', '1049', '2004']);
+  // DECCKM, mouse tracking/encodings, focus events, alt screen, bracketed paste,
+  // and tmux 3.6's subscription to light/dark changes (2031).
+  const REPLAY_MODES = new Set(['1', '1000', '1002', '1003', '1004', '1005', '1006', '1015', '47', '1047', '1049', '2004', '2031']);
   const MODE_RE = /\x1b\[\?([0-9;]*)([hl])/g;
   // A mode sequence cut off at a chunk boundary, carried into the next chunk.
   const MODE_PARTIAL_RE = /\x1b(?:\[(?:\?[0-9;]*)?)?$/;
