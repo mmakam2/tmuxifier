@@ -234,6 +234,7 @@ test('the saved window is put in front, and fewer panes than saved raise the spl
 });
 test('a window already in front is not selected, and as many panes or more raise nothing', () => {
   const s = status();
+  s.sessions[0].windows = 1;
   s.sessions[0].windowList = [{ id: '@4', index: 2, name: 'logs', active: true }];
   s.panes = [1, 2, 3, 4].map((n) => ({ session: 'api', windowId: '@4', pane: `%${n}`, index: n, active: n === 1, zoomed: false, cmd: 'zsh' }));
   expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: null });
@@ -349,6 +350,7 @@ test('a window is looked up by its number: the same name under another number is
   const s = status();
   s.sessions[0].windowList = [{ id: '@1', index: 0, name: 'logs', active: true }, { id: '@4', index: 3, name: 'logs', active: false }];
   expect(judgePane(SAVED, liveOfStatus(s), ctx).notice).toEqual({ kind: 'window', session: 'api', index: 2, name: 'logs' });
+  s.sessions[0].windows = 3;
   s.sessions[0].windowList.push({ id: '@9', index: 2, name: 'renamed', active: false });
   expect(judgePane({ ...SAVED, splits: null }, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@9', notice: null });
 });
@@ -538,10 +540,12 @@ test('a window list shorter than its session\'s own count was cut off: no window
     s.sessions[0].windowList = [{ id: '@1', index: 0, name: 'zsh', active: true }];
     expect(judgePane(SAVED, liveOfStatus(s), ctx).notice).toEqual({ kind: 'window', session: 'api', index: 2, name: 'logs' });
   }
-  // a window cut off in one session leaves the others judged
+  // a list cut off in one session leaves the others judged: web has its one window listed in full
   const t = status();
   t.sessions[0].windows = 3;
-  expect(judgePane({ ...SAVED, session: 'web', window: { index: 0, name: 'zsh' }, splits: null }, liveOfStatus(t), ctx)).toEqual({ pending: false, select: null, notice: null });
+  expect(judgePane({ ...SAVED, session: 'web', window: { index: 7, name: 'gone' }, splits: null }, liveOfStatus(t), ctx).notice)
+    .toEqual({ kind: 'window', session: 'web', index: 7, name: 'gone' });
+  expect(judgePane(SAVED, liveOfStatus(t), ctx)).toEqual({ pending: false, select: null, notice: null });
 });
 test('a window with no pane rows has no count and raises no splits notice; a count that is lower still does', () => {
   const s = status();
@@ -550,13 +554,6 @@ test('a window with no pane rows has no count and raises no splits notice; a cou
   expect(judgePane({ ...SAVED, splits: { panes: 1, shape: null } }, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@4', notice: null });
   expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@4', notice: null });
   expect(judgePane(SAVED, liveOfStatus(status()), ctx).notice).toEqual({ kind: 'splits', live: 1, saved: 3 });
-});
-test('a window already in front, listed in full, is not selected and raises nothing when it has all its panes', () => {
-  const s = status();
-  s.sessions[0].windows = 1;
-  s.sessions[0].windowList = [{ id: '@4', index: 2, name: 'logs', active: true }];
-  s.panes = [1, 2, 3, 4].map((n) => ({ session: 'api', windowId: '@4', pane: `%${n}`, index: n, active: n === 1, zoomed: false, cmd: 'zsh' }));
-  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: null });
 });
 test('a preview of a slot the layout has no pane for is a cell that is gone, and a card does not count it', () => {
   const layout = { id: 'ly-5', name: 'Torn', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), root: row(['p1', 'p2']), focused: 'p1', panes: { p1: SAVED } };
