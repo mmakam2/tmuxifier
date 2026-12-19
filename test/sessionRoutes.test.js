@@ -15,8 +15,22 @@ import { hashPassword } from '../src/server/auth.js';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 let dir;
+// A request made with a device token notes the device's lastSeen and does not wait for that write
+// (requireAuth in server.js). A test that ends soon after its first such request could still have
+// devices.json being written when the teardown removed the directory, and now and then that
+// removal failed with ENOTEMPTY. So every device store made here is waited out first: a store
+// runs its operations one at a time, and a touch of no device returns only after those before it.
+const deviceStores = [];
+function deviceStoreIn(dataDir) {
+  const made = createDeviceStore({ dataDir });
+  deviceStores.push(made);
+  return made;
+}
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-sessr-')); });
-afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+afterEach(async () => {
+  await Promise.all(deviceStores.splice(0).map((s) => s.touch('').catch(() => {})));
+  await fs.rm(dir, { recursive: true, force: true });
+});
 
 async function build(dataDir, extra = {}) {
   const config = {
@@ -175,7 +189,7 @@ test('logout/all with no session, a junk cookie or a forged one is 401 and ends 
 });
 
 test('logout/all refuses a device token with 403 and ends nobody', async () => {
-  const app = await build(dir, { deviceStore: createDeviceStore({ dataDir: dir }) });
+  const app = await build(dir, { deviceStore: deviceStoreIn(dir) });
   const b = await login(app);
   const enrolled = await app.inject({ method: 'POST', url: '/api/devices/enroll', payload: { password: 'pw', name: 'Fold' } });
   expect(enrolled.statusCode).toBe(200);
@@ -194,7 +208,7 @@ test('logout/all refuses a foreign Origin and ends nobody', async () => {
 });
 
 test('a device token still works after logout/all', async () => {
-  const app = await build(dir, { deviceStore: createDeviceStore({ dataDir: dir }) });
+  const app = await build(dir, { deviceStore: deviceStoreIn(dir) });
   const a = await login(app);
   const { token } = (await app.inject({ method: 'POST', url: '/api/devices/enroll', payload: { password: 'pw', name: 'Fold' } })).json();
   await app.inject({ method: 'POST', url: '/api/logout/all', headers: { cookie: a } });

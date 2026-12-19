@@ -367,7 +367,11 @@ test('a job left running by a restart reconciles to interrupted', async () => {
   });
   expect(mgr.getJob('j1').status).toBe('interrupted');
   // An interrupted job must not block a fresh install.
-  await expect(mgr.start('base.en')).resolves.toMatchObject({ status: 'running' });
+  const fresh = await mgr.start('base.en');
+  expect(fresh).toMatchObject({ status: 'running' });
+  // start() answers while the install runs on. Left running, it was still saving its job and
+  // voice.json when the teardown removed the directory, which now and then failed with ENOTEMPTY.
+  await mgr.whenSettled(fresh.id);
 });
 
 // B10 (2026-07-29 review): the reconciliation map dereferenced j.status with no
