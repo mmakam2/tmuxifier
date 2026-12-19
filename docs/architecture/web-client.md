@@ -159,9 +159,39 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   the docked panes that leave the stage with a release (as the agent switcher's occupant), closes
   the terminal of a pane that must change session, sets each pane's session as a pane-local
   override (none for the box's own session or the Host Shell), and repaints once; a layout with
-  boxes gone ends with a `droppedLine` toast. It never writes a box or calls a create route: what
-  it sends a box is what opening a pane sends. `layoutsHooks()` gives the manager the stage
-  (`draftOfStage`, `stageMatches` over `paneAgentSession`) and the Previous stage.
+  boxes gone ends with a `droppedLine` toast. It never writes a box or calls a create route: beyond
+  what opening a pane sends, it sends a box one fresh read and at most one window select per pane
+  (the check below). `layoutsHooks()` gives the manager the stage (`draftOfStage`, `stageMatches`
+  over `paneAgentSession`) and the Previous stage.
+  The check of each placed pane puts the window the layout was saved with back in front.
+  `layoutChecks` holds one `LayoutCheck` per pane id (`layoutId`, `slot`, the saved pane, its seen
+  `hold`, `until`, `busy` while its window route is out), made by `applyLayout` before its repaint,
+  after `clearLayoutChecks()` has ended an earlier select's, each with
+  `seenHold.beginPending(box)` and `until` `HOLD_MAX_MS` away: the repaint reports as seen what the
+  series in hand shows in front, which is the window each session had before the select. After the
+  repaint each box gets one fresh read, `freshProbe.refresh(box)` (the Host Shell, which has no
+  probe, `pollHealth()`), and a check is judged only once its box's read has answered
+  (`layoutUnread`), never on the status from before the select; one `setTimeout` runs a pass at
+  the cap. `runLayoutChecks()` passes run there, where a status is applied (`pollStatusOnce`, the
+  probe's callback, `liveRefresh`) and where a series is applied (`pollHealth`, `liveRefresh`), and
+  take the checks in the order they were made, skipping every check of a box that has one `busy`:
+  one window route per box at a time, in the order the holds were begun. A pass judges a pane with
+  `judgePane` against `liveOfStatus(latestStatus[box])` or, for the Host Shell,
+  `liveOfLocal(placesOf(LOCAL_BOX))` (every pane, agent or not), and every way out ends the hold
+  exactly once: the pane no longer docked or on another session, the time up, a verdict with no
+  select (its notice goes to `raiseLayoutNotice`, which shows nothing yet), a failed route or a
+  thrown error cancel it; a select gives the hold its window (`setWindow`, always before the
+  settle), sends `POST /api/boxes/:id/window` (the Host Shell's `/api/local-shell/window`) with no
+  pane id, and on success settles it and polls (`pollStatusAfter`); a 409 (setup running) and a box
+  that has not answered leave the check pending for a later pass. A check is dropped, with its
+  hold cancelled, by a pick in its pane's dropdown (`selectTarget`, `createPaneSession`), when
+  `repaintStage` finds its pane undocked or replaced, by the next select, by `applyPrevious` and by
+  `teardownWorkspace`; a route answer that arrives after its check was dropped does nothing. Pinned
+  by `test/e2e/layouts.spec.ts`: the saved window back in front, with only the probe and the window
+  select posted; a finished turn in the window left stays `done`, also when the first series after
+  the select still shows that window in front; a check waits for its box's fresh read when a stale
+  status is applied first; two panes of one box get one select at a time, in reading order; a
+  second select while the first's window select is out ends in its own window, and its hold ends.
   The Previous stage is what a select or a click on the logo (`#home`) replaced, so a select is
   never a one-way door. `keepPrevious(before, back)` writes it, from the docked panes and their overrides
   (`dockedOverrides`, what `persistStage` writes too), to `sessionStorage` under
@@ -180,7 +210,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   docked panes the kept stage does not have with a release, closes the terminal of a kept pane that
   is on another session, sets the overrides as the boot restore does (none for the Host Shell), and
   repaints once. Like `applyLayout` it never writes a box or calls a create route; it raises no
-  notice and starts no check.
+  notice and starts no check, and it ends every check of an earlier select before it changes the
+  stage (`clearLayoutChecks`), so none puts a window in front in a pane the kept stage keeps.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
   `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;
@@ -304,12 +335,13 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   way with a window cover (`beginWindow`: nothing of that session outside the window visible), and
   a refused pick cancels at once. A later jump of a box supersedes its earlier ones: once every
   select settled, the latest begun jump's cover releases them all. A saved layout brought back
-  holds the box before it knows the window in front: `beginPending`, then `setWindow` while
-  unsettled, the last call standing. It holds until settled or cancelled (the cap counts from a
-  settle, so its caller must do one of the two). Given a window it is covered as a window pick is;
-  settled without one, by the first series fetched after its settle, and then it supersedes no
-  earlier jump. Its select is sent when its window is learned, not in begin order, so no other
-  entry's cover releases it: it leaves on its own cover or its own cap, and an earlier window that
+  (the layout check, `runLayoutChecks` under Layouts above) holds the box before it knows the
+  window in front: `beginPending`, then `setWindow` while unsettled, the last call standing. It
+  holds until settled or cancelled (the cap counts from a settle, so its caller must do one of the
+  two). Given a window it is covered as a window pick is; settled without one, by the first series
+  fetched after its settle, and then it supersedes no earlier jump. Its select is sent when its
+  window is learned, not in begin order, so no other entry's cover releases it: it leaves on its
+  own cover or its own cap, and an earlier window that
   never comes back waits for the cap, at most `HOLD_MAX_MS` from its settle). In `main.ts` a box's panes are `li.box-agents` child rows
   (one `button.box-agent` per row of `paneRows`, repainted in place, `textContent` only; a
   stateful agent pane carries `data-state` and its chip, every other pane is `.box-agent-plain`
