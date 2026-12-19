@@ -121,8 +121,9 @@ click: how the stage is split, which box is in each pane, the session each pane 
 that session had in front, and how tmux had split that window on the box. The stage's own
 arrangement is one unnamed copy that your browser keeps for reloads; layouts are the ones you want
 to keep and switch between. Tmuxifier keeps them, not the browser, so every browser you sign in
-with lists the same ones. You can keep up to 50. A name is 1 to 48 characters, and two names may
-not differ only in case. A layout holds at most four panes, as many as the stage does.
+with lists the same ones. You can keep up to 50. A name is trimmed, then 1 to 48 characters with no
+control characters (nor those that reverse the direction of text), and two names may not differ
+only in case. A layout holds at most four panes, as many as the stage does.
 
 A select creates nothing on any box. It reopens what is still there and puts a window in front;
 what is no longer there is reported on the pane it concerns, with one key that creates that one
@@ -188,10 +189,17 @@ own pane. What a pane finds decides what it does:
 - **The window has as many panes as were saved, or more.** It is shown as it stands. Nothing is
   resized or moved: a window whose splits you rearranged since the save is left alone, and so is
   tmux's focus inside it.
-- **The box is unreachable, or its setup is running.** The pane opens and shows its usual state.
-  Its check waits for the box: the box is read again every few seconds, the window is put in front
-  only once the box allows it, and after 60 seconds the check ends with no window moved and no
-  notice.
+- **The box is unreachable.** The pane opens and shows its usual state, and its check waits for
+  the box's next ordinary status reading. That can take up to a minute to show that the box is
+  back: the server looks at every box about every 30 seconds, and your browser reads that about
+  every 30 seconds. If the box answers within 60 seconds, the pane is judged as above. If not, the
+  check ends with no window moved and no notice, and a box that comes back late in those 60
+  seconds may never get its window put in front.
+- **The box's setup is running.** The box answers, so the pane is judged at once, but the window is
+  put in front only once setup allows it: that is tried again every 5 seconds until the 60 seconds
+  are up, and after that the window is left alone. A notice that comes with a window to put in
+  front (missing splits) shows once that window is in front; any other shows at once. Its key is
+  refused, with a message, until setup ends.
 - **The box was deleted from Tmuxifier.** Its pane is left out and the split closes up around the
   gap, with one line naming the box (`Morning: db01 is no longer in Tmuxifier. 3 of 4 panes
   opened.`). When none of the layout's boxes is left, nothing changes.
@@ -249,8 +257,8 @@ The rules around them:
 - **Everything a key creates is empty:** an empty session (which still runs the box's startup
   command), an empty window, plain shells in the restored splits. A key makes only what the saved
   layout records and only if it is still missing: one pressed after the thing came back is
-  accepted as done. A box whose setup is running refuses it, and any other refusal comes back as a
-  message; the notice stays in both cases.
+  accepted as done. A box whose setup is running refuses it; that and any other refusal come back as
+  a message, and the notice stays.
 - **No key for a worker's session.** A session named like a worker's (`worker-<project>-<n>`)
   belongs to the [worker starter](boxes-and-setup.md#agent-workers) and a layout never makes one.
   Its notice reads `worker-api-1 has ended. This pane is on web.` and has no key.
@@ -270,9 +278,8 @@ The rules around them:
 Selecting a layout while the stage holds a different arrangement first keeps that arrangement as
 the **Previous stage**, and so does clicking the nameplate (the home key) while the stage has
 panes. It is the first card in the manager, marked by what replaced it: `2 panes · before Morning`,
-or `2 panes · before the dashboard`. Its one key, **Open previous stage**, puts it back on the
-stage and keeps what it replaces as the new Previous stage (`1 pane · before going back`), so you
-can go back and forth.
+or `2 panes · before the dashboard`. Click the card to put it back on the stage; what it replaces
+becomes the new Previous stage (`1 pane · before going back`), so you can go back and forth.
 
 - It is one per browser tab, kept in that tab's session storage: it survives a reload, ends with
   the tab and is never sent to the server. A tab has one, the stage you last left, not a history.
@@ -281,7 +288,9 @@ can go back and forth.
 - It holds the stage only: the split with its dividers, the focus, each pane's box and the session
   it showed. It holds no windows and no tmux splits, and going back moves no window and raises no
   notice. A pane whose session has ended since goes back to the box's own with the usual corner
-  message, and a box deleted since is left out.
+  message, unless it is a session the terminal starts itself, such as a duplicate pane's
+  `<name>-2`: that comes back empty with no message (see
+  [When a pane's session ends](#when-a-panes-session-ends)). A box deleted since is left out.
 - It has no edit and no delete. To keep it, open it and Save the stage under a name.
 - It is not offered when there is none, or when it is what the stage shows now, and a select that
   would leave the stage as it is does not overwrite it.
