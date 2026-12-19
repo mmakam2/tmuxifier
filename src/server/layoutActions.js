@@ -1,0 +1,184 @@
+import { buildReadLayoutRemote, buildNewWindowRemote, buildRestoreSplitsRemote, buildEnsureSessionRemote } from './boxActions.js';
+import { parseLayoutRows, sessionWindows, windowAt, frontWindow } from './layoutRead.js';
+import { isWorkerSession } from './agentWorkerRules.js';
+import { SESSION_NAME_RE } from './sshCommand.js';
+
+// What a saved layout does on the boxes, between the layout routes and the boxes. Two actions:
+//   - `capture(panes)`, when a layout is saved: reads, for each pane, which tmux window is in
+//     front of its session and how that window is split, so the store can keep them;
+//   - `create(layoutId, slot, what)`, on one explicit click: runs exactly one script that makes
+//     one missing thing (the session, the window or the window's splits) for one pane of a saved
+//     layout.
+// `create` is the only way a saved layout causes a command on a box. Its request carries ids
+// only: the session name, the window number and the arrangement string all come from the stored
+// record, and the window id a restore targets comes from a read made just before it. Nothing here
+// writes `box.sessionName`, and nothing runs while the box's setup job runs.
+//
+// One private function, `readBox`, is the only place a read is run, and the rows it returns are
+// asked about only through `layoutRead.js`'s `sessionWindows`, `windowAt` and `frontWindow`. A
+// window name can forge rows (read that file's header), so a session whose rows contradict each
+// other counts as a read that failed: a capture leaves the pane unread, a create answers 502.
+//
+// The arrangement string never goes into an answer, also not through tmux's own words: tmux
+// echoes a string it refuses (`invalid layout: <the whole string>`, measured on tmux 3.6), and a
+// 300-character cut of that still holds a long prefix of it. So a failed `splits` whose words
+// name the refusal, or hold the stored string's first 16 characters, is answered with a fixed
+// sentence. That is the one scrub, for both transports: a box's words are tested before they are
+// cut, the Host Shell's as its own action already cut them.
+//
+// A capture failure is `Object.assign(new Error(message), { status })`; a create resolves
+// `{ status, body }` for the route to send as it is. Pinned by test/layoutActions.test.js.
+
+export const LAYOUT_CREATE_KINDS = Object.freeze(['session', 'window', 'splits']);
+
+const HOST_SHELL_NAME = 'Host Shell';
+const SESSION_TIMEOUT_MS = 20000; // the session-create route's own bound
+const WRITE_TIMEOUT_MS = 15000; // the window-select route's own bound
+const MAX_WORDS = 300;
+const ECHO_PREFIX = 16;
+const REFUSED_ARRANGEMENT = 'tmux refused the saved arrangement';
+
+const refuse = (status, error) => ({ status, body: { error } });
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+// What a failed script's words become in an answer: trimmed, at most 300 characters, `failed`
+// when there are none, and for `splits` the fixed sentence whenever they could carry the saved
+// arrangement (see the header).
+function failureWords(what, words, layout) {
+  if (what === 'splits' && (/invalid layout/i.test(words) || words.includes(layout.slice(0, ECHO_PREFIX)))) {
+    return REFUSED_ARRANGEMENT;
+  }
+  return words.trim().slice(0, MAX_WORDS) || 'failed';
+}
+
+export function createLayoutActions({ boxStore, layoutStore, boxActions, localShellActions, setupManager = null, statusPoller = null, localBoxId, localSession, readTimeoutMs = 8000 }) {
+  // Reads the windows of `sessions` on `box`, or of the Host Shell's own session when `box` is
+  // null. `{ ok: true, rows }`, or `{ ok: false }` for a read that threw, exited non-zero or was
+  // cut off before its marker.
+  async function readBox(box, sessions) {
+    try {
+      const res = box === null
+        ? await localShellActions.readLayout()
+        : await boxActions.execCommand(box, buildReadLayoutRemote(sessions), { timeoutMs: readTimeoutMs });
+      if (box === null ? res?.ok !== true : res?.code !== 0) return { ok: false };
+      const { done, rows } = parseLayoutRows(res.stdout);
+      return done ? { ok: true, rows } : { ok: false };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  // The one script of a create. `{ ok: true }`, or `{ ok: false, words }` with what it printed
+  // (stderr, or stdout when stderr is empty). A builder that refuses an argument (a read row can
+  // say anything, say a window of 0 panes) fails with no words before anything runs, and a
+  // transport that throws fails with no words too.
+  async function write(box, what, session, pane, row) {
+    const splits = what === 'splits'
+      ? { add: pane.splits.panes - row.panes, panes: pane.splits.panes, layout: pane.splits.layout }
+      : null;
+    try {
+      if (box === null) {
+        const res = what === 'window'
+          ? await localShellActions.newWindow({ index: pane.window.index })
+          : await localShellActions.restoreSplits({ windowId: row.id, ...splits });
+        return res?.ok === true ? { ok: true } : { ok: false, words: String(res?.error ?? '') };
+      }
+      const script = what === 'session' ? buildEnsureSessionRemote(session, box.startupCommand)
+        : what === 'window' ? buildNewWindowRemote(session, pane.window.index)
+          : buildRestoreSplitsRemote(session, row.id, splits);
+      const res = await boxActions.execCommand(box, script, { timeoutMs: what === 'session' ? SESSION_TIMEOUT_MS : WRITE_TIMEOUT_MS });
+      if (res?.code === 0) return { ok: true };
+      return { ok: false, words: String(res?.stderr ?? '').trim() || String(res?.stdout ?? '').trim() };
+    } catch {
+      return { ok: false, words: '' };
+    }
+  }
+
+  // `panes` is `{ [slot]: { box, session } }`, as normalizeStage returns it. Every box is looked
+  // up before any is read, so an unknown box refuses the save without a read; then one read per
+  // distinct box, in parallel, naming each of its sessions once.
+  async function capture(panes) {
+    const entries = Object.entries(panes);
+    const boxes = new Map(); // box id -> box, or null for the Host Shell
+    for (const [, p] of entries) {
+      if (boxes.has(p.box)) continue;
+      if (p.box === localBoxId) { boxes.set(p.box, null); continue; }
+      const box = await boxStore.getBox(p.box);
+      if (!box) throw fail(400, 'box not found');
+      boxes.set(p.box, box);
+    }
+    const sessionOf = (p) => (p.box === localBoxId ? localSession : p.session);
+    const reads = new Map();
+    await Promise.all([...boxes].map(async ([boxId, box]) => {
+      const sessions = [...new Set(entries.filter(([, p]) => p.box === boxId).map(([, p]) => sessionOf(p)))];
+      reads.set(boxId, await readBox(box, sessions));
+    }));
+    const out = {};
+    const unread = [];
+    for (const [slot, p] of entries) {
+      const box = boxes.get(p.box);
+      const session = sessionOf(p);
+      const read = reads.get(p.box);
+      const front = read.ok ? frontWindow(read.rows, session) : null;
+      if (front === null) unread.push(slot);
+      out[slot] = {
+        box: p.box,
+        boxName: box === null ? HOST_SHELL_NAME : box.label,
+        session,
+        window: front === null ? null : front.window,
+        splits: front === null ? null : front.splits,
+      };
+    }
+    return { panes: out, unread };
+  }
+
+  // The checks run top to bottom; the first that applies answers. Read the module's entry in
+  // docs/architecture/boxes-ssh-tmux.md for the table.
+  async function create(layoutId, slot, what) {
+    if (!LAYOUT_CREATE_KINDS.includes(what)) return refuse(400, 'unknown action');
+    const layout = await layoutStore.getLayout(layoutId);
+    if (!layout) return refuse(404, 'layout not found');
+    const pane = typeof slot === 'string' && Object.hasOwn(layout.panes, slot) ? layout.panes[slot] : null;
+    if (!pane) return refuse(404, 'pane not found');
+    const local = pane.box === localBoxId;
+    const box = local ? null : await boxStore.getBox(pane.box);
+    if (!local && !box) return refuse(409, 'box is no longer in Tmuxifier');
+    if (!local && setupManager?.currentForBox(box.id)?.status === 'running') return refuse(409, 'box setup is still running');
+    if (what === 'session' && local) return refuse(400, 'the Host Shell session is not created here');
+    if (what === 'session' && isWorkerSession(pane.session)) return refuse(400, 'a worker session is started by the worker starter');
+    // Tested once more before anything is built from it: buildEnsureSessionRemote rewrites a bad
+    // name where the read and the other builders throw.
+    const session = local ? localSession : pane.session;
+    if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) return refuse(400, 'invalid layout');
+
+    const read = await readBox(box, [session]);
+    const live = read.ok ? sessionWindows(read.rows, session) : null;
+    if (live === null) return refuse(502, 'box did not answer');
+    if (what === 'session') {
+      if (live.length > 0) return refuse(409, 'nothing to create');
+    } else if (live.length === 0) {
+      return refuse(409, 'session first');
+    }
+    let row = null;
+    if (what === 'window' && (!pane.window || windowAt(read.rows, session, pane.window.index))) {
+      return refuse(409, 'nothing to create');
+    }
+    if (what === 'splits') {
+      if (!pane.window || !pane.splits) return refuse(409, 'nothing to create');
+      row = windowAt(read.rows, session, pane.window.index);
+      if (!row) return refuse(409, 'window first');
+      if (row.panes >= pane.splits.panes) return refuse(409, 'nothing to create');
+    }
+
+    const res = await write(box, what, session, pane, row);
+    if (!res.ok) return refuse(502, failureWords(what, res.words, pane.splits?.layout ?? ''));
+    // Best-effort: the box has changed whatever the poller says next.
+    try {
+      if (local) await statusPoller?.refreshAgents?.(localBoxId);
+      else await statusPoller?.probeOne?.(box.id);
+    } catch { /* the next sweep will catch up */ }
+    return { status: 200, body: { ok: true, what } };
+  }
+
+  return { capture, create };
+}

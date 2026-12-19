@@ -93,7 +93,10 @@ a change to a module updates its entry here in the same commit.
   script that fails resolves `{ ok: false, error }`: its trimmed stderr, or its stdout when
   stderr is empty, at most 300 characters, else `failed to read layout`, `failed to create
   window` or `failed to restore splits` (a restore whose pane count came out wrong ends with
-  nothing on stderr). An argument the builders refuse rejects before anything runs. Two kinds
+  nothing on stderr). tmux echoes an arrangement it refuses (`invalid layout: <string>`), so
+  `restoreSplits`'s `error` can carry part of the string, and the caller that sends it to a
+  browser (`layoutActions.js`, under Layouts) replaces it. An argument the builders refuse
+  rejects before anything runs. Two kinds
   of transport: the actions that need only the tmux socket (`paneSnapshot`, `selectWindow` and
   the three layout actions) are
   direct children of the server, while everything that writes the service user's home
@@ -268,3 +271,54 @@ a change to a module updates its entry here in the same commit.
   forged row cannot be seen: an inactive one with a fresh number and id; all it can do is name
   an id that a script then resolves as an exact, session-qualified target. Pure, no I/O. Tests:
   `test/layoutBuilders.test.js`, `test/layoutTmux.integration.test.js`.
+- `layoutActions.js` — what a saved layout does on the boxes, between the layout routes and the
+  boxes: `createLayoutActions({ boxStore, layoutStore, boxActions, localShellActions,
+  setupManager, statusPoller, localBoxId, localSession, readTimeoutMs = 8000 })` returns
+  `{ capture, create }`. One private `readBox` is the only place a read is run: the box's
+  `buildReadLayoutRemote` over `boxActions.execCommand` (`readTimeoutMs`), or the Host Shell's
+  `readLayout()`; a read that throws, exits non-zero or ends without the marker has failed. Its
+  rows are asked about only through `sessionWindows`, `windowAt` and `frontWindow`, and a session
+  whose rows contradict each other counts as a failed read.
+  - `capture(panes)`, at save (`panes` as `normalizeStage` returns them): every box is looked up
+    before any is read, and one that is neither in the store nor the Host Shell throws 400 `box
+    not found`. Then one read per distinct box, in parallel, naming each of its sessions once.
+    Each slot becomes `{ box, boxName, session, window, splits }` from `frontWindow`: `boxName` is
+    the box's `label`, `Host Shell` for the Host Shell, whose `session` is always `localSession`
+    whatever was sent. A failed read, a session with no row, ambiguous rows or no active row
+    leave `window` and `splits` `null` and list the slot in `unread`; a window whose arrangement
+    fails the rule keeps its `window` with `splits: null` and is not unread. Resolves
+    `{ panes, unread }`.
+  - `create(layoutId, slot, what)`, on one click, resolves `{ status, body }` and runs at most
+    one script. The request carries ids only: the session name, the window number and the
+    arrangement come from the stored record, and the window id a restore targets from a read made
+    just before it. The first check that applies answers, in this order: `what` not one of
+    `LAYOUT_CREATE_KINDS` (`session`, `window`, `splits`) 400 `unknown action`; no such layout 404
+    `layout not found`; no such slot (an own key of the record) 404 `pane not found`; a box no
+    longer in the store 409 `box is no longer in Tmuxifier`; that box's setup job `running` 409
+    `box setup is still running` (the Host Shell has none); `session` for the Host Shell 400 `the
+    Host Shell session is not created here`, for a worker's name (`isWorkerSession`) 400 `a
+    worker session is started by the worker starter`. Every check so far is made before the box
+    is read. Then the stored name is tested against `SESSION_NAME_RE` once more (the real store
+    never hands out a bad one; `buildEnsureSessionRemote` would rewrite it), 400 `invalid
+    layout`. Then the read: failed or ambiguous, 502 `box did not answer`; `session` whose session
+    has rows, 409 `nothing to create`; `window` or `splits` whose session has none, 409 `session
+    first`; `window` with no window recorded or a window at that number (`windowAt`), 409
+    `nothing to create`; `splits` with no splits recorded 409 `nothing to create`, no window at
+    that number 409 `window first`, a window with at least the saved pane count 409 `nothing to
+    create`. Then the one script: `buildEnsureSessionRemote(session, box.startupCommand)` (20000
+    ms), `buildNewWindowRemote(session, index)` or `buildRestoreSplitsRemote(session, id, { add:
+    saved − live, panes: saved, layout })` (15000 ms); the Host Shell runs its own `newWindow` or
+    `restoreSplits`. A failed script is 502 with its trimmed stderr, else its stdout, at most 300
+    characters, else `failed` (the Host Shell's `error` as its action words it); a builder that
+    refuses a read row (one can claim a window of 0 panes) fails the same way before anything
+    runs, and so does a transport that throws. The scrub: for `splits`, words that contain `invalid layout` in
+    any case, or the stored string's first 16 characters, answer 502 `tmux refused the saved
+    arrangement` instead, because tmux echoes a string it refuses and a 300-character cut still
+    holds a long prefix of it. It is the one scrub for both transports, made on a box's words
+    before they are cut and on the Host Shell's already cut `error`. After a 200 `{ ok: true,
+    what }`: `statusPoller.probeOne(box.id)` for a box, `statusPoller.refreshAgents(localBoxId)`
+    for the Host Shell, a failure swallowed.
+  Test: `test/layoutActions.test.js` (a real layout store and the real Host Shell actions over
+  recording transports: every refusal in the order above, each with no write, the pairs where
+  two refusals could apply, the scripts against the builders' own output, the scrub on both
+  transports with a string over 300 characters).

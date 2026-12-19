@@ -179,6 +179,9 @@ export function createLocalShellActions({ run = runLocalShellScript, runStdin = 
     // can name another or create this one. An argument the builders refuse rejects before anything
     // runs; a failed script is `{ ok: false, error }` with its own words, or the action's
     // fallback when it printed none (a restore whose pane count came out wrong ends that way).
+    // tmux echoes an arrangement it refuses (`invalid layout: <string>`), so restoreSplits'
+    // `error` can carry part of the string, and the caller that sends it to a browser
+    // (layoutActions.js) replaces it.
     async readLayout() {
       const res = await run(buildReadLayoutRemote([localSession]), { cwd, env, timeout: 8000 });
       if (!res || res.code !== 0) return { ok: false, error: scriptError(res, 'failed to read layout') };
