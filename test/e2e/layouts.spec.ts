@@ -2444,17 +2444,39 @@ async function expectFit(noticed: Locator, plain: Locator | null) {
 // Two animation frames: what a resize's observer does is laid out by then.
 const settle = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
+// A header with a state chip is measured only on the read the case made. The server serves its
+// newest sample, up to one poll old, so a page that has just loaded can be shown the box as it was
+// before the case rebuilt its session: a pane the fixture has already replaced, in the state an
+// earlier case left it in (`idle`, once that case's page saw it), and a wait for the chip's text
+// alone passes on that read, until the case's own marker arrives as `done` and changes the header
+// under the measurement. The sidebar's rows for the box are drawn from the same read as the
+// header, in the same repaint, and each names its pane. tmux never hands a pane id out twice while
+// its server runs, and the fixture keeps the server up (agentPaneBox.ts recreate). So once every
+// pane the box has in `session` now has its row, in the state the case expects (`states`, by pane
+// id; a pane it does not name has no state), the read in hand was made after the session was
+// rebuilt and its markers written, whatever an earlier case left behind.
+async function expectOwnRead(page: Page, boxId: string, session: string, states: Record<string, string> = {}) {
+  const panes = onBox(`tmux list-panes -s -t '=${session}' -F '#{pane_id}'`).trim().split('\n');
+  for (const p of Object.keys(states)) expect(panes, `${session} has ${p}`).toContain(p);
+  const want = Object.fromEntries(panes.map((p) => [p, states[p] ?? 'no state']));
+  await expect.poll(() => page.evaluate(({ boxId, panes }) => Object.fromEntries(panes.map((p) => {
+    const row = document.querySelector<HTMLElement>(`li.box-agents[data-agents-for="${boxId}"] button.box-agent[data-pane="${p}"]`);
+    return [p, row ? row.dataset.state ?? 'no state' : 'no row'];
+  })), { boxId, panes }), { timeout: 40000 }).toEqual(want);
+}
+
 // Two panes of one box side by side, both on the box's own session: the second has the notice of a
 // 22-character session that ended. Where fewer than about eight letters of the chip would fit, the
 // notice is a marker: the same button, 18px wide, a "!", its whole text its name and its title, and
 // it opens the same popover, inside the window. Its header gives up its title, then its dot, then
-// its state chip, each only when it does not fit there (expectFit): an idle chip beside the marker
-// in a pane of about 270px is drawn, as the plain pane's header beside it draws its own. In the
-// 270px pane with an agent the chip changes in place, by the box's own marker, to blocked with its
-// cause and back, and the header fits again each time with no resize. The plain pane's header is
-// the same with the notice up and once it is dismissed, and the second's, without its notice,
-// measures as the first; a resize after the dismiss leaves both the same, the notice's observers
-// ended with it. Two panes at 1440 draw the text chip.
+// its state chip, each only when it does not fit there (expectFit, measured on the case's own read:
+// expectOwnRead): an idle chip beside the marker in a pane of about 270px is drawn, as the plain
+// pane's header beside it draws its own. In the 270px pane with an agent the chip changes in
+// place, by the box's own marker, to blocked with its cause and back, and the header fits again
+// each time with no resize. The plain pane's header is the same with the notice up and once it is
+// dismissed, and the second's, without its notice, measures as the first; a resize after the
+// dismiss leaves both the same, the notice's observers ended with it. Two panes at 1440 draw the
+// text chip.
 const NARROW = [
   { viewport: 900, about: 270, withAgent: false, pane: [255, 290] },
   { viewport: 900, about: 270, withAgent: true, pane: [255, 290] },
@@ -2502,12 +2524,15 @@ for (const c of NARROW) {
       await expect(currentRow(noticed)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
       await expect(currentRow(plain)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
       const stateChip = (p: Locator) => p.locator('.pane-header-actions > .pane-chip');
-      if (c.withAgent) {
-        // Done until this page has seen it, then idle: measured once both chips say the same.
-        for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText(/^idle$/i, { timeout: 40000 });
+      const boxId = await boxIdOf(page, 'localhost');
+      if (agents) {
+        // Done until this page has seen it, then idle, on the read made after this case's marker.
+        await expectOwnRead(page, boxId, configured, { [agents.one.pane]: 'idle' });
+        for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText(/^idle$/i);
       } else {
-        // An agent an earlier test left on the session is read until the box is probed again.
-        for (const p of [plain, noticed]) await expect(stateChip(p)).toBeHidden({ timeout: 40000 });
+        // No agent on the session, on a read made after an earlier case's agents were taken away.
+        await expectOwnRead(page, boxId, configured);
+        for (const p of [plain, noticed]) await expect(stateChip(p)).toBeHidden();
       }
       await page.waitForTimeout(300);
 
@@ -2543,15 +2568,18 @@ for (const c of NARROW) {
       if (agents && c.about === 270) {
         // The chip changes in place, by the box's own marker, with no resize in between: blocked
         // with its cause does not fit beside the marker, and the header gives it up; back to
-        // idle, it is drawn again.
+        // idle, it is drawn again. Blocked is only ever this case's own marker, and the idle after
+        // it, on a read made after the blocked one, is the second ready marker's, seen.
         writePaneMarker(configured, agents.one.pane, 'blocked', now(), 'permission');
-        for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText('blocked · permission', { timeout: 40000 });
+        await expectOwnRead(page, boxId, configured, { [agents.one.pane]: 'blocked' });
+        for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText('blocked · permission');
         await settle(page);
         const blocked = await expectFit(noticed, plain);
         console.log(`header with its notice, blocked: ${JSON.stringify(blocked)}`);
         expect(blocked.agent).toBeNull();
         writePaneMarker(configured, agents.one.pane, 'ready', now(), 'stop');
-        for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText(/^idle$/i, { timeout: 40000 });
+        await expectOwnRead(page, boxId, configured, { [agents.one.pane]: 'idle' });
+        for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText(/^idle$/i);
         await settle(page);
         const back = await expectFit(noticed, plain);
         console.log(`header with its notice, idle again: ${JSON.stringify(back)}`);
@@ -2630,7 +2658,9 @@ test('a noticed header in the phone layout gives up only what does not fit', asy
     await expect(n.chip).toHaveText(`${long} gone`, { timeout: 20000 });
     await expect(currentRow(pane)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
     const stateChip = pane.locator('.pane-header-actions > .pane-chip');
-    await expect(stateChip).toHaveText(/^idle$/i, { timeout: 40000 });
+    const boxId = await boxIdOf(page, 'localhost');
+    await expectOwnRead(page, boxId, configured, { [agents.one.pane]: 'idle' });
+    await expect(stateChip).toHaveText(/^idle$/i);
     await expectFit(pane, null);
 
     await page.setViewportSize({ width: 390, height: 800 });
@@ -2643,7 +2673,8 @@ test('a noticed header in the phone layout gives up only what does not fit', asy
     for (const part of [idle.dot, idle.title, idle.agent, idle.chip]) expect(part?.width ?? 0).toBeGreaterThan(0);
 
     writePaneMarker(configured, agents.one.pane, 'blocked', now(), 'permission');
-    await expect(stateChip).toHaveText('blocked · permission', { timeout: 40000 });
+    await expectOwnRead(page, boxId, configured, { [agents.one.pane]: 'blocked' });
+    await expect(stateChip).toHaveText('blocked · permission');
     await settle(page);
     const blocked = await expectFit(pane, null);
     console.log(`phone header with its notice, blocked: ${JSON.stringify(blocked)}`);
