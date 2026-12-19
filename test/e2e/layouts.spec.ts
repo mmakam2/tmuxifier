@@ -309,8 +309,15 @@ test('a pane on another session goes back to the layout’s session, and the box
     await expect(current).toHaveAttribute('data-key', new RegExp(`^[ws]:${spare}(:|$)`), { timeout: 15000 });
     await expect.poll(() => clients(spare), { timeout: 15000 }).toBe(1);
     const isLocal = (u: string) => u.includes(`box=${encodeURIComponent(localId)}`);
-    const onSpare = sockets.find((s) => !s.closed && isLocal(s.url) && s.url.includes(`session=${spare}`))!;
-    expect(onSpare).toBeTruthy();
+    // A socket event reaches the test only as its event loop turns, and the client count above is
+    // a synchronous ssh call, so the list may not hold the open socket yet: look until it does,
+    // and name every recorded socket when it never comes.
+    let found: { url: string; closed: boolean } | undefined;
+    await expect(() => {
+      found = sockets.find((s) => !s.closed && isLocal(s.url) && s.url.includes(`session=${spare}`));
+      expect(found, `an open terminal socket on ${spare}; recorded: ${JSON.stringify(sockets)}`).toBeTruthy();
+    }).toPass({ timeout: 10000 });
+    const onSpare = found!;
     const before = sockets.length;
 
     await openManager(page);
