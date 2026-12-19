@@ -52,6 +52,33 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   a duplicate pane's `<configured>-N` beside a pane on the box's own, which keeps its name).
   Pane drag (`text/x-tmuxifier-pane`) moves; sidebar drag of a docked box duplicates; Host Shell
   is move-only and single-instance. `MAX_PANES` is 4.
+- **Layouts** — saved stage layouts; the routes are in `server-routes.md` and the store in
+  `boxes-ssh-tmux.md` (both "Layouts"). `layouts.ts` is the fetch layer over `http.ts` (so a 401
+  reaches the seam: `test/webHttp.test.js` reads `layoutsApi.list()` beside the other layers) and the
+  types the routes answer with: `Layout` (`createdAt`/`updatedAt` are ISO strings), `LayoutPane`
+  (`window` and `splits` are `null` when the box could not be read at save; `splits.shape` is the
+  parsed arrangement, never tmux's string), `LayoutDraft` (what a save sends: the tree of slot keys,
+  the focused slot and each slot's `{ box, session }`, never a window or a split), `LayoutSaved`
+  (`unread` lists the slots whose box was not read) and `layoutsApi` (`list`, `save`, `update`,
+  `remove`, `create(id, slot, what)`, with the id and slot through `encodeURIComponent`). Names, sessions
+  and window names in a layout were written by a box or another browser: `textContent` only. Pinned by
+  `test/layoutsApi.test.js`. `layoutsView.ts` is the pure half (no DOM, no fetch, no clock;
+  `test/layoutsView.test.js`): `SLOTS` (`p1`..`p4`); `draftOfStage` (slots in reading order, `null` for
+  an empty stage or more panes than slots, the Host Shell always on `local`, the focus on the first slot
+  when nothing is focused); `stageMatches` (the manager's ON STAGE test: orientation, nesting, leaf
+  order, and each leaf's box and session, the box alone for the Host Shell; dividers and ordinals are
+  not compared); `planSelect` (which pane each slot takes, deciding only: nothing here creates,
+  resizes, moves or kills a pane). Slots go in reading order and no pane is used twice, in two passes so
+  that a pane already on a wanted session is never taken by an earlier slot that would reconnect it:
+  pass 1 gives a slot a pane of its box on the wanted session (docked before parked, lowest ordinal
+  first), the Host Shell always `__local__#1`; pass 2 gives each slot still without one any other pane
+  of its box (same order, `reset: true`, so it reconnects), else a new pane on the lowest ordinal no
+  docked, parked or assigned pane of the box holds. A slot whose box is not in `knownBoxes`, or a
+  second Host Shell slot, is `dropped` and undocked the way the stage does it (`undockPane`: the split
+  closes up and the ratios of what is left keep their proportion); the focus is the focused slot's
+  pane, else the first pane left; `release` lists the docked panes the layout does not take, never a
+  parked one. `api.ts` carries `TmuxPaneRow` and `Status.panes`, the pane listing a probe read: absent
+  when it could not be read, which is not the same as no panes.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
   `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;

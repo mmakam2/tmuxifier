@@ -34,10 +34,16 @@ export type ProxmoxBoxState = 'running' | 'stopped' | 'missing' | 'unknown' | 'm
 // which `index` is not, so the id is what the UI acts on and the index is only
 // ever displayed.
 export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
+// One tmux pane, as the status probe reports it (status.js parseTmuxPanes). `windowId` is the
+// window's `@N`, `pane` the pane's own `%N`, `index` its place in the window; `zoomed` is the
+// pane's WINDOW's flag. `cmd` is the foreground command, box output. Present on a box's status
+// only when the listing was complete, so its absence means "could not be read", never "no panes".
+export interface TmuxPaneRow { session: string; windowId: string; pane: string; index: number; active: boolean; zoomed: boolean; cmd: string }
 export interface Status {
   reachable: boolean; tmux?: boolean; needsAuth?: boolean; inUse?: boolean; paused?: boolean;
   hostKeyChanged?: boolean;
   nextProbeAt?: number; sessions?: { name: string; windows: number; attached?: boolean; activity?: number; paneCmd?: string; windowList?: TmuxWindow[] }[];
+  panes?: TmuxPaneRow[];
   metrics?: BoxMetrics; error?: string;
   proxmoxState?: ProxmoxBoxState; proxmoxNode?: string; proxmoxVmid?: number; proxmoxKind?: PveGuestKind;
   proxmoxTemplate?: boolean;
