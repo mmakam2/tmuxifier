@@ -167,23 +167,39 @@ export interface LiveWindow { id: string; index: number; active: boolean; panes:
 export interface LiveBox { sessions: string[]; windowsOf(session: string): LiveWindow[] }
 
 /**
- * A box's status as a live box; null when there is no answer (never read, or not reachable). A
- * window's pane count is the pane rows of its session and window id (a grouped session shares window
- * objects, so the id alone would count another session's panes); it is null while `status.panes` is
- * absent, which is a listing that could not be read, not a box with no panes.
+ * A box's status as a live box; null when there is no answer, which is more than an unreachable
+ * box. The server leaves `panes` out of a status whose listing it could not read (status.js
+ * `tmuxState`) and a box with no sessions at all always carries `panes: []`, so a status with no
+ * sessions and no `panes` is a torn read, not an empty box, and so is one with no session list.
+ *
+ * A short list of windows is no list: a session's windows are `[]` while fewer are listed than its
+ * own `windows` count says (the probe cuts its listing at a row cap), so nothing is judged missing
+ * from it. A session row with no usable count (absent, or NaN, which compares false) leaves its
+ * list as it is.
+ *
+ * A window's pane count is the pane rows of its session and window id (a grouped session shares
+ * window objects, so the id alone would count another session's panes). It is null while
+ * `status.panes` is absent, which is a listing that could not be read and not a box with no panes,
+ * and for a window with no row, which a complete listing never has.
  */
 export function liveOfStatus(status: Status | undefined): LiveBox | null {
-  if (!status?.reachable) return null;
-  const rows = status.sessions ?? [];
+  if (!status?.reachable || !Array.isArray(status.sessions)) return null;
+  const rows = status.sessions;
   const panes = status.panes;
+  if (rows.length === 0 && !panes) return null;
   return {
     sessions: rows.map((s) => s.name),
-    windowsOf: (session) => (rows.find((s) => s.name === session)?.windowList ?? []).map((w) => ({
-      id: w.id,
-      index: w.index,
-      active: w.active,
-      panes: panes ? panes.filter((p) => p.session === session && p.windowId === w.id).length : null,
-    })),
+    windowsOf: (session) => {
+      const row = rows.find((s) => s.name === session);
+      const listed = row?.windowList ?? [];
+      if (row && listed.length < row.windows) return [];
+      return listed.map((w) => ({
+        id: w.id,
+        index: w.index,
+        active: w.active,
+        panes: panes ? panes.filter((p) => p.session === session && p.windowId === w.id).length || null : null,
+      }));
+    },
   };
 }
 
@@ -322,11 +338,14 @@ export type PreviewNode =
  * was: `api › 2 logs`, `api › 2` for a window with no name, `api` with no window; the Host Shell has
  * one session, so its `sub` is the window alone (`1 zsh`), empty with no window. `shape` is the
  * recorded arrangement of the pane's window, null when none was recorded: nothing is drawn for it.
+ * A slot the layout has no pane for is a cell that is gone, with no words, so one bad layout never
+ * stops the manager's list from drawing (`cardOf` leaves such a slot out of its counts).
  */
 export function previewOf(layout: Pick<Layout, 'root' | 'panes'>, labelOf: (boxId: string) => string | null): PreviewNode {
   const build = (node: PaneNode): PreviewNode => {
     if (isSplit(node)) return { kind: 'split', orientation: node.orientation, ratios: [...node.ratios], children: node.children.map(build) };
     const pane = layout.panes[node];
+    if (!pane) return { kind: 'cell', slot: node, title: '', sub: '', gone: true, shape: null };
     const local = pane.box === LOCAL_BOX;
     const label = local ? null : labelOf(pane.box);
     const win = pane.window == null ? '' : pane.window.name === '' ? `${pane.window.index}` : `${pane.window.index} ${pane.window.name}`;

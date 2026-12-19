@@ -83,16 +83,20 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   when it could not be read, which is not the same as no panes.
   The rest of `layoutsView.ts` judges a saved pane against what its box shows and words the result.
   `liveOfStatus` (a `LiveBox`: the session names and each session's windows with their pane counts,
-  counted per session and window id, `null` counts without `Status.panes`; `null` for a box that has
-  not answered) and `liveOfLocal` (the Host Shell, from `panePlaces()`: one session, `local`, a window
-  in front when any of its panes is visible). `judgePane(saved, live, { configured, local })` answers
+  counted per session and window id, `null` for a count without `Status.panes` and for a window with
+  no pane row; `null`, no answer, for a status that is not reachable, has no session list, or has no
+  sessions and no `panes`, which is how `tmuxState` marks a listing it could not read: a box with no
+  sessions at all carries `panes: []` and is an empty live box; a session's windows are `[]` while
+  fewer are listed than its own `windows` count, because the probe cuts its listing at a row cap) and
+  `liveOfLocal` (the Host Shell, from `panePlaces()`: one session, `local`, a window in front when any
+  of its panes is visible). `judgePane(saved, live, { configured, local })` answers
   `{ pending, select, notice }`: no answer is `pending`; a session that is not live raises the
   `session` notice, except the Host Shell's, the box's configured session and a duplicate pane's own
   name (`isDuplicateSessionName`), which the terminal creates; no recorded window, or a live session
-  that lists no windows (they were not read), raises nothing; a window is found by its number and
-  raises the `window` notice when it is missing; otherwise `select` is its id unless it is in front,
-  and the `splits` notice is raised only when the pane recorded splits, the live count is known and it
-  is the smaller. A pane with a window and `splits: null` has nothing recorded about its splits: no
+  with no windows listed (they were not read: a live session always has one), raises nothing; a
+  window is found by its number and raises the `window` notice when it is missing; otherwise `select`
+  is its id unless it is in front, and the `splits` notice is raised only when the pane recorded
+  splits, the live count is known and it is the smaller. A pane with a window and `splits: null` has nothing recorded about its splits: no
   notice, and `previewOf` gives its cell `shape: null`, so no split lines are drawn. The words of a
   notice live only in `noticeChip`, `noticeSentence` and `noticeKey` (the key is `null` for a worker's
   session, `WORKER_SESSION_RE`, a deliberate copy of the server's rule that the test compares by source
@@ -101,9 +105,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   box is gone; the Host Shell is never gone; a stamp that does not parse leaves the saved part out) and
   `previewOf` the tree a preview draws (a cell's title is the live label, the saved name for a box that
   is gone, `Host Shell`; its second line is `api › 2 logs`, `api › 2`, `api`, or the window alone for
-  the Host Shell). `agoText`, `unreadLine` and `droppedLine` word the rest. None reads a clock: `nowMs`
-  is passed in. Every string is shown with `textContent`, and a name is returned as written. The
-  words and the rules are pinned by `test/layoutsView.test.js`.
+  the Host Shell; a slot with no pane in the layout is a `gone` cell with no words, and `cardOf`
+  leaves it out of its counts). `agoText`, `unreadLine` and `droppedLine` word the rest. None reads a
+  clock: `nowMs` is passed in. Every string is shown with `textContent`, and a name is returned as
+  written. The words and the rules are pinned by `test/layoutsView.test.js`.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
   `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;

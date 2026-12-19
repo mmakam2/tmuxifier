@@ -55,7 +55,7 @@ test('a box that is gone is left out, the split closes up, and what is left on t
     .toMatchObject({ root: null, focusedId: null, dropped: ['p1'] });
 });
 
-// ---- beyond the brief: the rules of planSelect the tests above do not reach ----
+// ---- the rules of planSelect the tests above do not reach ----
 
 test('a draft of a lone pane is one slot, and its focus falls back to the first slot when nothing is focused', () => {
   const s = sessionsOf({ 'a#1': 'api', 'a#2': 'web' });
@@ -335,7 +335,7 @@ test('agoText, unreadLine and droppedLine', () => {
   expect(droppedLine('Old lab', ['lab01', 'lab02'], 1, 3)).toBe('Old lab: lab01, lab02 are no longer in Tmuxifier. 1 of 3 panes opened.');
 });
 
-// ---- beyond the brief: the rules the tests above do not reach ----
+// ---- the rules the tests above do not reach ----
 
 test('a layout\'s window and splits are null when the box was not read, and splits alone when its arrangement was unusable: nothing recorded is nothing to restore', () => {
   // window recorded, splits null: the window is selected, no splits notice, and the preview draws no split lines
@@ -367,6 +367,7 @@ test('exactly as many panes as saved raise nothing, and a window in front can st
   const s = status();
   s.panes = [1, 2, 3].map((n) => ({ session: 'api', windowId: '@4', pane: `%${n}`, index: n, active: n === 1, zoomed: false, cmd: 'zsh' }));
   expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@4', notice: null });
+  s.sessions[0].windows = 1;
   s.sessions[0].windowList = [{ id: '@4', index: 2, name: 'logs', active: true }];
   s.panes = s.panes.slice(0, 2);
   expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: { kind: 'splits', live: 2, saved: 3 } });
@@ -396,15 +397,14 @@ test('a box\'s window panes are counted per session: a window object another ses
     { id: '@1', index: 0, active: true, panes: 1 },
     { id: '@4', index: 2, active: false, panes: 1 },
   ]);
-  expect(liveOfStatus(s).windowsOf('web')).toEqual([{ id: '@0', index: 0, active: true, panes: 0 }]);
+  // a window with no pane row has no count: a window always has a pane, so none is a listing torn between calls
+  expect(liveOfStatus(s).windowsOf('web')).toEqual([{ id: '@0', index: 0, active: true, panes: null }]);
 });
 test('a box answer lists its sessions, knows no windows of a session it does not have, and has no counts without the pane listing', () => {
   const live = liveOfStatus(status({ panes: undefined }));
   expect(live.sessions).toEqual(['api', 'web']);
   expect(live.windowsOf('api').map((w) => w.panes)).toEqual([null, null]);
   expect(live.windowsOf('nope')).toEqual([]);
-  expect(liveOfStatus({ reachable: true }).sessions).toEqual([]);
-  expect(liveOfStatus({ reachable: true }).windowsOf('api')).toEqual([]);
 });
 test('the Host Shell\'s windows are grouped from its own session\'s panes, in front when any pane shows', () => {
   const place = (session, windowId, windowIndex, visible) => ({ session, windowId, windowIndex, windowName: 'zsh', paneIndex: 0, visible, focused: false, attached: true });
@@ -494,4 +494,74 @@ test('a preview reads the layout and changes none of it', () => {
   const pv = previewOf(layout, () => null);
   pv.ratios.push(9);
   expect(JSON.stringify(layout)).toBe(before);
+});
+
+// ---- what the server could not read is no answer, never a box with nothing on it ----
+
+test('a status the server could not read is no answer, so a pane is pending and raises no notice', () => {
+  // pane rows with no session rows: the server leaves `panes` out and sends no sessions (status.js tmuxState)
+  const torn = { reachable: true, tmux: true, sessions: [] };
+  expect(liveOfStatus(torn)).toBeNull();
+  expect(judgePane(SAVED, liveOfStatus(torn), ctx)).toEqual({ pending: true, select: null, notice: null });
+  // no session list at all, or one that is not a list
+  expect(liveOfStatus({ reachable: true })).toBeNull();
+  expect(liveOfStatus({ reachable: true, tmux: true, panes: [] })).toBeNull();
+  expect(liveOfStatus({ reachable: true, tmux: true, sessions: 'api' })).toBeNull();
+  expect(judgePane(SAVED, liveOfStatus({ reachable: true }), ctx).pending).toBe(true);
+  // sessions without the pane listing are an answer: the sessions and windows were read, only the counts were not
+  expect(liveOfStatus(status({ panes: undefined })).sessions).toEqual(['api', 'web']);
+});
+test('a box with no sessions at all is an answer, empty: the session it had is gone', () => {
+  const empty = { reachable: true, tmux: true, sessions: [], panes: [] };
+  const noTmux = { reachable: true, tmux: false, sessions: [], panes: [] };
+  for (const s of [empty, noTmux]) {
+    const live = liveOfStatus(s);
+    expect(live.sessions).toEqual([]);
+    expect(live.windowsOf('api')).toEqual([]);
+    expect(judgePane(SAVED, live, ctx)).toEqual({ pending: false, select: null, notice: { kind: 'session', session: 'api', on: 'web', worker: false } });
+    // the box's own session is the terminal's to create, as ever
+    expect(judgePane({ ...SAVED, session: 'web' }, live, ctx)).toEqual({ pending: false, select: null, notice: null });
+  }
+});
+test('a window list shorter than its session\'s own count was cut off: no window notice', () => {
+  const s = status();
+  s.sessions[0].windows = 3;                                   // three windows, one listed
+  s.sessions[0].windowList = [{ id: '@1', index: 0, name: 'zsh', active: true }];
+  expect(liveOfStatus(s).windowsOf('api')).toEqual([]);
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: null });
+  // the whole list, without the saved window, is the window notice
+  s.sessions[0].windowList = [{ id: '@1', index: 0, name: 'zsh', active: true }, { id: '@2', index: 1, name: 'vim', active: false }, { id: '@3', index: 3, name: 'db', active: false }];
+  expect(judgePane(SAVED, liveOfStatus(s), ctx).notice).toEqual({ kind: 'window', session: 'api', index: 2, name: 'logs' });
+  // a session row with no usable count leaves the list as it is
+  for (const windows of [undefined, NaN, null]) {
+    s.sessions[0].windows = windows;
+    s.sessions[0].windowList = [{ id: '@1', index: 0, name: 'zsh', active: true }];
+    expect(judgePane(SAVED, liveOfStatus(s), ctx).notice).toEqual({ kind: 'window', session: 'api', index: 2, name: 'logs' });
+  }
+  // a window cut off in one session leaves the others judged
+  const t = status();
+  t.sessions[0].windows = 3;
+  expect(judgePane({ ...SAVED, session: 'web', window: { index: 0, name: 'zsh' }, splits: null }, liveOfStatus(t), ctx)).toEqual({ pending: false, select: null, notice: null });
+});
+test('a window with no pane rows has no count and raises no splits notice; a count that is lower still does', () => {
+  const s = status();
+  s.panes = s.panes.filter((p) => p.windowId !== '@4');        // the saved window has no rows
+  expect(liveOfStatus(s).windowsOf('api').map((w) => w.panes)).toEqual([1, null]);
+  expect(judgePane({ ...SAVED, splits: { panes: 1, shape: null } }, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@4', notice: null });
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@4', notice: null });
+  expect(judgePane(SAVED, liveOfStatus(status()), ctx).notice).toEqual({ kind: 'splits', live: 1, saved: 3 });
+});
+test('a window already in front, listed in full, is not selected and raises nothing when it has all its panes', () => {
+  const s = status();
+  s.sessions[0].windows = 1;
+  s.sessions[0].windowList = [{ id: '@4', index: 2, name: 'logs', active: true }];
+  s.panes = [1, 2, 3, 4].map((n) => ({ session: 'api', windowId: '@4', pane: `%${n}`, index: n, active: n === 1, zoomed: false, cmd: 'zsh' }));
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: null });
+});
+test('a preview of a slot the layout has no pane for is a cell that is gone, and a card does not count it', () => {
+  const layout = { id: 'ly-5', name: 'Torn', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), root: row(['p1', 'p2']), focused: 'p1', panes: { p1: SAVED } };
+  const pv = previewOf(layout, () => 'web01');
+  expect(pv.children[0]).toMatchObject({ kind: 'cell', slot: 'p1', title: 'web01', gone: false });
+  expect(pv.children[1]).toEqual({ kind: 'cell', slot: 'p2', title: '', sub: '', gone: true, shape: null });
+  expect(cardOf(layout, [{ id: 'a', label: 'web01' }], 0).meta).toBe('1 pane · 1 box · saved just now');
 });
