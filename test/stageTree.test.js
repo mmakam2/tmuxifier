@@ -67,6 +67,23 @@ test('the result shares nothing with the input', () => {
   expect(input).toEqual(row(['p1', 'p2'], [0.5, 0.5]));
 });
 
+test('the server rounds ratios, floors them and tolerates their sum exactly as the web client does', () => {
+  const cases = [
+    row(['p1', 'p2', 'p3'], [1, 1, 1]),                    // thirds: rounding to four decimals
+    row(['p1', 'p2', 'p3'], [0.3333, 0.3333, 0.3334]),     // already four decimals, sums to 1
+    row(['p1', 'p2'], [0.1995, 0.8005]),                   // just above the floor (MIN_RATIO - 0.001): kept
+    row(['p1', 'p2'], [0.199, 0.801]),                     // on the floor
+    row(['p1', 'p2'], [0.1985, 0.8015]),                   // just under the floor: even split
+    row(['p1', 'p2'], [0.505, 0.5]),                       // sums to 1.005, within the tolerance: rescaled
+    row(['p1', 'p2'], [0.5, 0.505]),
+    row(['p1', 'p2'], [0.505, 0.505]),                     // sums to 1.01, on the tolerance edge
+    row(['p1', 'p2'], [0.52, 0.5]),                        // sums to 1.02, outside it: even split
+    col([row(['p1', 'p2'], [0.3333, 0.6667]), row(['p3', 'p4'], [0.45, 0.56])], [0.4, 0.6]),
+    row(['p1', col(['p2', row(['p3', 'p4'], [0.3, 0.7])], [0.55, 0.45])], [0.35, 0.65]),
+  ];
+  for (const c of cases) expect(sanitizeStageTree(c)).toEqual(web(c));
+});
+
 test('it never throws: a tree too deep for the stack and a cycle are refused', () => {
   let deep = 'p1';
   for (let i = 0; i < 200000; i += 1) deep = { orientation: i % 2 ? 'row' : 'column', children: [deep, 'p2'], ratios: [0.5, 0.5] };
