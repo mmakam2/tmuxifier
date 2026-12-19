@@ -20,7 +20,7 @@ import { isStamp } from './layoutStore.js';
 // immediately before it writes, so a setup job that starts during the read is still caught; one
 // that starts while the script runs is not.
 //
-// A create decides from a read and then writes, so two creates of one box must never interleave:
+// A create decides from a read and then writes, so two creates of one box must not interleave:
 // both would read the same window, both would add the missing panes, and the window would end up
 // with more panes than saved and no saved arrangement (the restore's count check stops only the
 // final select-layout, after the extra splits). Two tabs on one layout, a reload during a slow
@@ -36,7 +36,11 @@ import { isStamp } from './layoutStore.js';
 // the next one; the entry is dropped when the create that settles is still the box's tail;
 // creates of different boxes run side by side. A chain and not concurrency.js's
 // mapWithConcurrency (that bounds one batch, it does not order calls that arrive apart) nor
-// singleFlight.js (that would hand one create's answer to the other caller).
+// singleFlight.js (that would hand one create's answer to the other caller). What the chain does
+// not order: a write that times out (15 s, 20 s for a session) settles its turn while the shell
+// on the box can still be running it, so the next create can read meanwhile; and the chain is
+// keyed by box record, so two records for one machine, or a box that points at the Tmuxifier host
+// as the service user beside the Host Shell, get two chains that run side by side.
 //
 // One private function, `readBox`, is the only place a read is run, and the rows it returns are
 // asked about only through `layoutRead.js`'s `sessionWindows`, `windowAt` and `frontWindow`. A

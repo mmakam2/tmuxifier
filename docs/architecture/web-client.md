@@ -22,8 +22,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `close()`, as a modal mounted in `#app` does when a logout or an expired session re-renders it,
   so it cannot stay true with no modal on screen; `onModalClosed` tells `main.ts` after each close
   how many are still open), `modalRegistry.ts` (body-mounted modals register `close()` for logout
-  teardown),
-  `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters).
+  teardown), `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters).
 - **Terminal** — `terminal.ts` (pane handle with `input(d)`/`appCursor()`, the `transformInput`
   seam; `wireTouchGestures` turns drags into wheels and, on mouse-tracking panes, swallows taps and
   makes a ~500ms hold the click; the PTY learns sizes through xterm's own `onResize`, which also
@@ -117,36 +116,37 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   with no windows listed (they were not read: a live session always has one), raises nothing; a
   window is found by its number and raises the `window` notice when it is missing; otherwise `select`
   is its id unless it is in front, and the `splits` notice is raised only when the pane recorded
-  splits, the live count is known and it is the smaller. A pane with a window and `splits: null` has nothing recorded about its splits: no
-  notice, and `previewOf` gives its cell `shape: null`, so no split lines are drawn. The words of a
-  notice live only in `noticeChip`, `noticeSentence` and `noticeKey` (the key is `null` for a worker's
-  session, `WORKER_SESSION_RE`, a deliberate copy of the server's rule that the test compares by source
-  and flags). `cardOf` is the manager's card (`4 panes · 3 boxes · saved 2 days ago`, `1 box left` or
-  `no box left` when boxes are gone, the gone boxes' saved names, `selectable` false only when every
-  box is gone; the Host Shell is never gone; a stamp that does not parse leaves the saved part out) and
-  `previewOf` the tree a preview draws (a cell's title is the live label, the saved name for a box that
-  is gone, `Host Shell`; its second line is `api › 2 logs`, `api › 2`, `api`, or the window alone for
-  the Host Shell; a slot with no pane in the layout is a `gone` cell with no words, and `cardOf`
-  leaves it out of its counts). `agoText`, `unreadLine`, `droppedLine`, `noBoxLeftLine` (a select,
-  of a layout or of the Previous stage, with no box left) and `layoutChangedLine` (a key refused
-  because its layout was rewritten since the select) word the rest, and `sameStage`
-  compares two records' trees and panes, keys in any order. The Previous
-  stage is the last five: `encodePrevious(payload, before, back)` wraps what `serialize` wrote for the
-  stage with the name of the layout that replaced it (`null` for the logo) and, as a flag of its own
-  and never a value of `before`, `back: true` when going back to the Previous stage replaced it;
-  `decodePrevious(raw, knownBoxes)` reads it back as untrusted text and never throws (the whole read
-  is inside one try, and a value longer than `PREVIOUS_STAGE_MAX`, 8192 characters, is `null` before
-  it is parsed; a four-pane stage is under 2 KB): `null` for nothing stored, for anything that is not
-  a v3 stage so wrapped, for more panes than `SLOTS` (counted as stored, before the prune), for a
-  Host Shell pane other than `__local__#1`, for a leaf that is not a pane id (`${box}#${n}`, each
-  once) and when no box is left (it prunes through `restore`), and it keeps a session only for a pane
-  in the tree whose name passes `isSwitchableSession`, as the boot restore does, and `before` cut to
-  `LAYOUT_NAME_MAX` (48, the server's name limit, also the name fields' `maxlength`), and `back: true`
-  only when the stored value is exactly `true` (otherwise the key is absent);
-  `shownSessions(root, picks, ownSessionOf)` gives every pane of a tree the session it shows (its
-  pick, else its box's own, `local` for the Host Shell), so a pane with no pick and one whose pick is
-  its box's own session compare as one; `sameArrangement` compares two arrangements by orientation,
-  nesting, pane ids and each pane's session, never the dividers, and is always fed `shownSessions`; `previousMeta(n, before, back)` words the card in one of three ways,
+  splits, the live count is known and it is the smaller. A pane with a window and `splits: null`
+  has nothing recorded about its splits: no notice, and `previewOf` gives its cell `shape: null`,
+  so no split lines are drawn. The words of a notice live only in `noticeChip`, `noticeSentence` and
+  `noticeKey` (the key is `null` for a worker's session, `WORKER_SESSION_RE`, a deliberate copy of
+  the server's rule that the test compares by source and flags). `cardOf` is the manager's card (`4
+  panes · 3 boxes · saved 2 days ago`, `1 box left` or `no box left` when boxes are gone, the gone
+  boxes' saved names, `selectable` false only when every box is gone; the Host Shell is never gone;
+  a stamp that does not parse leaves the saved part out) and `previewOf` the tree a preview draws (a
+  cell's title is the live label, the saved name for a box that is gone, `Host Shell`; its second
+  line is `api › 2 logs`, `api › 2`, `api`, or the window alone for the Host Shell; a slot with no
+  pane in the layout is a `gone` cell with no words, and `cardOf` leaves it out of its counts).
+  `agoText`, `unreadLine`, `droppedLine`, `noBoxLeftLine` (a select, of a layout or of the Previous
+  stage, with no box left) and `layoutChangedLine` (a key refused because its layout was rewritten
+  since the select) word the rest, and `sameStage` compares two records' trees and panes, keys in
+  any order. The Previous stage is the last five: `encodePrevious(payload, before, back)` wraps what
+  `serialize` wrote for the stage with the name of the layout that replaced it (`null` for the logo)
+  and, as a flag of its own and never a value of `before`, `back: true` when going back to the
+  Previous stage replaced it; `decodePrevious(raw, knownBoxes)` reads it back as untrusted text and
+  never throws (the whole read is inside one try, and a value longer than `PREVIOUS_STAGE_MAX`, 8192
+  characters, is `null` before it is parsed; a four-pane stage is under 2 KB): `null` for nothing
+  stored, for anything that is not a v3 stage so wrapped, for more panes than `SLOTS` (counted as
+  stored, before the prune), for a Host Shell pane other than `__local__#1`, for a leaf that is not
+  a pane id (`${box}#${n}`, each once) and when no box is left (it prunes through `restore`), and it
+  keeps a session only for a pane in the tree whose name passes `isSwitchableSession`, as the boot
+  restore does, and `before` cut to `LAYOUT_NAME_MAX` (48, the server's name limit, also the name
+  fields' `maxlength`), and `back: true` only when the stored value is exactly `true` (otherwise the
+  key is absent); `shownSessions(root, picks, ownSessionOf)` gives every pane of a tree the session
+  it shows (its pick, else its box's own, `local` for the Host Shell), so a pane with no pick and
+  one whose pick is its box's own session compare as one; `sameArrangement` compares two
+  arrangements by orientation, nesting, pane ids and each pane's session, never the dividers, and is
+  always fed `shownSessions`; `previousMeta(n, before, back)` words the card in one of three ways,
   chosen by the flag and the null, never by comparing a name: `1 pane · before going back` (`back`),
   `2 panes · before Morning` (a layout's name), `2 panes · before the dashboard` (the logo). None
   reads a clock: `nowMs` is passed in. Every string is shown with `textContent`, and a name is returned as
@@ -180,15 +180,14 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   phone width. Names, labels, sessions and window names are set with `textContent` only. Pinned by
   `test/e2e/layouts.spec.ts`. In `main.ts`, `applyLayout(layout)` carries a select out: it runs
   `planSelect` (the known boxes include `LOCAL_BOX`), toasts `noBoxLeftLine(name)` and stops when no
-  box is left, closes
-  the docked panes that leave the stage with a release (as the agent switcher's occupant), closes
-  the terminal of a pane that must change session, sets each pane's session as a pane-local
-  override (none for the box's own session or the Host Shell), and repaints once; a layout with
-  boxes gone ends with a `droppedLine` toast. It never writes a box or calls a create route; beyond
-  what opening a pane sends, its checks (below) read each box and run tmux `select-window` on it
-  through the window route, at most one route of a box at a time (a refused one is sent again at
-  most every `LAYOUT_RETRY_MS`). `layoutsHooks()` gives the manager the stage (`draftOfStage`,
-  `stageMatches` over `paneAgentSession`) and the Previous stage.
+  box is left, closes the docked panes that leave the stage with a release (as the agent switcher's
+  occupant), closes the terminal of a pane that must change session, sets each pane's session as a
+  pane-local override (none for the box's own session or the Host Shell), and repaints once; a
+  layout with boxes gone ends with a `droppedLine` toast. It never writes a box or calls a create
+  route; beyond what opening a pane sends, its checks (below) read each box and run tmux
+  `select-window` on it through the window route, at most one route of a box at a time (a refused
+  one is sent again at most every `LAYOUT_RETRY_MS`). `layoutsHooks()` gives the manager the stage
+  (`draftOfStage`, `stageMatches` over `paneAgentSession`) and the Previous stage.
   The check of each placed pane puts the window the layout was saved with back in front.
   `layoutChecks` holds one `LayoutCheck` per pane id (`layoutId`, the layout's `name` and `stamp`,
   its `updatedAt` as the select read it, `slot`, the saved pane, its seen
@@ -273,12 +272,12 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   stage is the one the manager listed, every check and notice of that layout that holds the listed
   record's `updatedAt` takes the answer's stamp and name, so its key keeps working; one that holds
   an older stamp keeps it, and an answer whose stage changed in between ends the layout's notices
-  as a replace does. `layoutNotice.ts` is the DOM half
-  (`buildLayoutNotice(notice, { onKey, onDismiss, pending })`, a view with `mount(slot)`,
-  `setPending` and `destroy`; `syncPaneNotices` mounts it in the header's `noticeSlot`): a chip
-  (`button.pane-notice`, `noticeChip`, which is also its `title` and its
-  `aria-label`), alone in a `.pane-notice-box`, that opens a popover (`.pane-notice-pop[role="dialog"]`: `noticeSentence`, the key from
-  `noticeKey` and a dismiss), every word by `textContent`. Escape closes it only while the focus is
+  as a replace does. `layoutNotice.ts` is the DOM half (`buildLayoutNotice(notice, { onKey,
+  onDismiss, pending })`, a view with `mount(slot)`, `setPending` and `destroy`; `syncPaneNotices`
+  mounts it in the header's `noticeSlot`): a chip (`button.pane-notice`, `noticeChip`, which is also
+  its `title` and its `aria-label`), alone in a `.pane-notice-box`, that opens a popover
+  (`.pane-notice-pop[role="dialog"]`: `noticeSentence`, the key from `noticeKey` and a dismiss),
+  every word by `textContent`. Escape closes it only while the focus is
   on the chip or in it (one listener on the notice's own element), and gives the focus back to the
   chip; the popover is focusable but not tabbable (`tabindex="-1"`), so a press on its sentence
   leaves the focus in it; a `pointerdown` outside closes it (capture phase, never stopped); nothing
@@ -363,9 +362,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   repaints once. A kept stage that reads back as nothing (`readPrevious` null: the card was drawn
   from one with a box, so its boxes were removed since) toasts `noBoxLeftLine('Previous stage')`
   and changes nothing, as `applyLayout` does with the layout's name. Like `applyLayout` it never
-  writes a box or calls a create route; it raises no
-  notice and starts no check, and it ends every check of an earlier select before it changes the
-  stage (`clearLayoutChecks`), so none puts a window in front in a pane the kept stage keeps.
+  writes a box or calls a create route; it raises no notice and starts no check, and it ends every
+  check of an earlier select before it changes the stage (`clearLayoutChecks`), so none puts a
+  window in front in a pane the kept stage keeps.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
   `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;

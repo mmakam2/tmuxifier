@@ -96,14 +96,12 @@ a change to a module updates its entry here in the same commit.
   nothing on stderr). tmux echoes an arrangement it refuses (`invalid layout: <string>`), so
   `restoreSplits`'s `error` can carry part of the string, and the caller that sends it to a
   browser (`layoutActions.js`, under Layouts) replaces it. An argument the builders refuse
-  rejects before anything runs. Two kinds
-  of transport: the actions that need only the tmux socket (`paneSnapshot`, `selectWindow` and
-  the three layout actions) are
-  direct children of the server, while everything that writes the service user's home
-  (`ensureReady`, the hook, voice-link, OpenCode-plugin and OSC-reporter installers, the audio
-  writer) goes through `homeRun`/`homeRunStdin`/`homePipe`, which default to the direct ones and
-  are the host runner's in `user-manager`. `leaveResident: true` marks the voice-link installer
-  and `openAudioSink`.
+  rejects before anything runs. Two kinds of transport: the actions that need only the tmux
+  socket (`paneSnapshot`, `selectWindow` and the three layout actions) are direct children of the
+  server, while everything that writes the service user's home (`ensureReady`, the hook,
+  voice-link, OpenCode-plugin and OSC-reporter installers, the audio writer) goes through
+  `homeRun`/`homeRunStdin`/`homePipe`, which default to the direct ones and are the host runner's
+  in `user-manager`. `leaveResident: true` marks the voice-link installer and `openAudioSink`.
 - `localShellStore.js` — `data/local-shell.json`, the one place `PATCH /api/local-shell` saves the
   framework choice (never `config.json`: the repo folder can be read-only). Synchronous, over
   `jsonFile.js`'s sync helpers; a value outside the three is refused on write and reads as `null`.
@@ -192,26 +190,26 @@ a change to a module updates its entry here in the same commit.
   name }` (name at most 64 characters), and `splits` as `null` or `{ panes, layout }` with the
   arrangement string of that window (forced to `null` without a window). One private validator,
   `cleanRecord`, runs on every write and every read: a record that is not a layout is left out of
-  what the store returns, a tree, session name or box id that fails its rule is refused and never
-  repaired, and a pane whose arrangement fails `tmuxLayout.js`'s rule keeps the pane and reads as
-  `splits: null`. `box` only has to look like an id (`/^[A-Za-z0-9_-]{1,128}$/`): whether the box
-  exists is the caller's to check. Limits: 50 layouts (`MAX_LAYOUTS`); a name of 1 to 48
-  characters after trimming, no control, bidi-override or isolate characters, unique with case
-  ignored. `precheck({ name, exceptId, adding })` makes those checks in order (present, length,
-  characters, clash, then the cap when `adding`) and returns the trimmed name, and `addLayout` and
-  `updateLayout` make them again inside the queue. An `updateLayout` that would change nothing (no
-  `stage`, and no name or the stored one) returns the record as it is and writes nothing, so its
-  `updatedAt` stays. `isStamp` (exported, and what `layoutActions.js` tests a create's stamp
-  with) takes only a string that `toISOString` would write, exactly; a record whose `createdAt`
-  or `updatedAt` is not one is not a layout. Every failure is an `Error` with a `status`:
-  400 `layout name is required`, `layout name must be at most 48 characters`, `layout name has
-  characters that cannot be used`, `invalid layout`; 409 `a layout named "<name>" already exists`,
-  `at most 50 layouts`; 404 `layout not found`. `normalizeStage` is the validator for what a
-  browser sends (tree, focused slot, and a box and session for each leaf, exactly one entry per
-  leaf; a `focused` that is not a leaf becomes the first), and `publicLayout(record)` is the only
-  form that goes out: each pane's `splits` becomes `{ panes, shape }` and the arrangement string is
-  never in it. Written `0o600`, mutations through one promise queue. Test:
-  `test/layoutStore.test.js`.
+  what the store returns (and the next write of the file drops it from the file), a tree, session
+  name or box id that fails its rule is refused and never repaired, and a pane whose arrangement
+  fails `tmuxLayout.js`'s rule keeps the pane and reads as `splits: null`. `box` only has to look
+  like an id (`/^[A-Za-z0-9_-]{1,128}$/`): whether the box exists is the caller's to check. Limits:
+  50 layouts (`MAX_LAYOUTS`); a name of 1 to 48 characters after trimming, no control, bidi-override
+  or isolate characters, unique with case ignored. `precheck({ name, exceptId, adding })` makes
+  those checks in order (present, length, characters, clash, then the cap when `adding`) and returns
+  the trimmed name, and `addLayout` and `updateLayout` make them again inside the queue. An
+  `updateLayout` that would change nothing (no `stage`, and no name or the stored one) returns the
+  record as it is and writes nothing, so its `updatedAt` stays. `isStamp` (exported, and what
+  `layoutActions.js` tests a create's stamp with) takes only a string that `toISOString` would
+  write, exactly; a record whose `createdAt` or `updatedAt` is not one is not a layout. Every
+  failure is an `Error` with a `status`: 400 `layout name is required`, `layout name must be at most
+  48 characters`, `layout name has characters that cannot be used`, `invalid layout`; 409 `a layout
+  named "<name>" already exists`, `at most 50 layouts`; 404 `layout not found`. `normalizeStage` is
+  the validator for what a browser sends (tree, focused slot, and a box and session for each leaf,
+  exactly one entry per leaf; a `focused` that is not a leaf becomes the first), and
+  `publicLayout(record)` is the only form that goes out: each pane's `splits` becomes `{ panes,
+  shape }` and the arrangement string is never in it. Written `0o600`, mutations through one promise
+  queue. Test: `test/layoutStore.test.js`.
 - The layout scripts in `boxActions.js`: `buildReadLayoutRemote`, `buildNewWindowRemote` and
   `buildRestoreSplitsRemote` are the only place a saved layout reaches a shell. Each checks every
   argument again (type and regex, `throw new Error('invalid …')`, nothing rewritten) and builds
@@ -325,14 +323,13 @@ a change to a module updates its entry here in the same commit.
     written at its new address with its new startup command, and a layout replaced meanwhile is
     409 `layout changed`. A record read then whose pane is on another box than the chain the
     create waited on (two updates within one millisecond would share a stamp) is 409 `layout
-    changed` too. The read: failed or
-    ambiguous, 502 `box did not answer`; `session` whose session has rows, 409 `nothing to
-    create`; `window` or `splits` whose session has none, 409 `session first`; `window` with no
-    window recorded or a window at that number (`windowAt`), 409 `nothing to create`; `splits`
-    with no splits recorded 409 `nothing to create`, no window at that number 409 `window
-    first`, a window with at least the saved pane count 409 `nothing to create`. Then the setup
-    gate once more, immediately before the write, for a job that started during the read: 409
-    `box setup is still running` (a job that starts while the script runs is not caught). Then
+    changed` too. The read: failed or ambiguous, 502 `box did not answer`; `session` whose session
+    has rows, 409 `nothing to create`; `window` or `splits` whose session has none, 409 `session
+    first`; `window` with no window recorded or a window at that number (`windowAt`), 409 `nothing
+    to create`; `splits` with no splits recorded 409 `nothing to create`, no window at that number
+    409 `window first`, a window with at least the saved pane count 409 `nothing to create`. Then
+    the setup gate once more, immediately before the write, for a job that started during the read:
+    409 `box setup is still running` (a job that starts while the script runs is not caught). Then
     the one script: `buildEnsureSessionRemote(session, box.startupCommand)` (20000 ms),
     `buildNewWindowRemote(session, index)` or `buildRestoreSplitsRemote(session, id, { add: saved
     − live, panes: saved, layout })` (15000 ms); the Host Shell runs its own `newWindow` or
@@ -355,18 +352,22 @@ a change to a module updates its entry here in the same commit.
     a `Map` from the box id (`localBoxId` for the Host Shell) to the tail of its creates, and a
     second press reads after the first one's write and answers 409 `nothing to create`. The
     refusals before the read answer at once, off the chain, and are made again on it; the tail
-    never rejects, so a create
-    that rejects does not stop the next; the entry is dropped when the create that settles is
-    still the box's tail; creates of different boxes run side by side. A chain rather than
-    `concurrency.js`'s `mapWithConcurrency` (it bounds one batch and does not order calls that
-    arrive apart) or `singleFlight.js` (it would hand one create's answer to the other caller).
+    never rejects, so a create that rejects does not stop the next; the entry is dropped when the
+    create that settles is still the box's tail; creates of different boxes run side by side. A
+    chain rather than `concurrency.js`'s `mapWithConcurrency` (it bounds one batch and does not
+    order calls that arrive apart) or `singleFlight.js` (it would hand one create's answer to the
+    other caller). Its limits: a write that times out (15000 ms, 20000 ms for a session) ends its
+    turn while the shell on the box can still be running it, so the next create of the box can read
+    meanwhile; and the key is the box record, so two records for one machine, or a box that points
+    at the Tmuxifier host as the service user beside the Host Shell, get two chains that are not
+    ordered against each other.
   Test: `test/layoutActions.test.js` (a real layout store and the real Host Shell actions over
   recording transports: every refusal in the order above, each with no write, the pairs where
   two refusals could apply, the stamp's 400 and 409 with nothing looked up or read, a box
   removed, a box re-addressed, a layout renamed and a setup started while a create waits for its
-  turn, a record of the same stamp whose pane changed, a setup job that starts during the read, two creates of one pane
-  started together (one write, one 200 and one 409), two slots on one box and session (the second
-  reads after the first one's write), creates of different boxes and of the Host Shell in flight
-  together, a create that rejects on the chain, the scripts against the builders' own output, the
-  scrub on both transports with a string over 300 characters, and an echo that starts past the
-  cut).
+  turn, a record of the same stamp whose pane changed, a setup job that starts during the read,
+  two creates of one pane started together (one write, one 200 and one 409), two slots on one box
+  and session (the second reads after the first one's write), creates of different boxes and of the
+  Host Shell in flight together, a create that rejects on the chain, the scripts against the
+  builders' own output, the scrub on both transports with a string over 300 characters, and an echo
+  that starts past the cut).

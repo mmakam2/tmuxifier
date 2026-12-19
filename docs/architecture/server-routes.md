@@ -68,14 +68,14 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   what the read said, never what the body claims, and a pane the read could not place is saved
   without them and listed in `unread` by slot. The create request carries ids (the layout, the
   slot), `what` as a lookup key and the stamp, which is only compared: the session, the window
-  number and the arrangement come from the stored record. Every layout in an answer is `publicLayout` of the store's record, so
-  tmux's arrangement string is never in one. Any other error is its `status`, else 400, with its
-  message. Browser session only: absent from `DEVICE_ALLOWED_ROUTES` (a device token is 403
-  `browser session required`) and from the MCP `ROUTES` table. Without `layoutStore` or
-  `layoutActions` (`index.js` builds both) every route answers 503 `layouts unavailable`, after the
-  login check. The store writes each change through `jsonFile.js` before the route answers; it is
-  not one of the debounced job stores, so it has no shutdown flush. Test:
-  `test/layoutRoutes.test.js`.
+  number and the arrangement come from the stored record. Every layout in an answer is
+  `publicLayout` of the store's record, so tmux's arrangement string is never in one. Any other
+  error is its `status`, else 400, with its message. Browser session only: absent from
+  `DEVICE_ALLOWED_ROUTES` (a device token is 403 `browser session required`) and from the MCP
+  `ROUTES` table. Without `layoutStore` or `layoutActions` (`index.js` builds both) every route
+  answers 503 `layouts unavailable`, after the login check. The store writes each change through
+  `jsonFile.js` before the route answers; it is not one of the debounced job stores, so it has no
+  shutdown flush. Test: `test/layoutRoutes.test.js`.
 - **App/MCP reads.** A device with a view of a box (`deviceViewOf`: the session the phone
   switched to, kept in `deviceStore`) is answered on that session everywhere it reads the box:
   `GET /api/boxes` gives it as the box's `sessionName`, the pane route captures it, the keys

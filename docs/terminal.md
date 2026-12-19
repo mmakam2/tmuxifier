@@ -190,15 +190,18 @@ own pane. What a pane finds decides what it does:
   resized or moved: a window whose splits you rearranged since the save is left alone, and so is
   tmux's focus inside it.
 - **The box is unreachable.** The pane opens and shows its usual state, and its check waits for
-  the box's next ordinary status reading. That can take up to a minute to show that the box is
-  back: the server looks at every box about every 30 seconds, and your browser reads that about
-  every 30 seconds. If the box answers within 60 seconds, the pane is judged as above. If not, the
-  check ends with no window moved and no notice, and a box that comes back late in those 60
-  seconds may never get its window put in front.
+  the box's next ordinary status reading. The server reads the box about every 30 seconds while
+  its pane is trying to connect (less often for a box that has been failing a while and whose pane
+  has slowed its own attempts, down to once in 5 minutes), and tells your browser as soon as it
+  sees the box back; when the browser's live link is down, the browser asks every 30 seconds. If
+  the box answers within 60 seconds, the pane is judged as above. If not, the check ends with no
+  window moved and no notice, and a box that comes back late in those 60 seconds may never get its
+  window put in front.
 - **The box's setup is running.** The box answers, so the pane is judged at once, but the window is
   put in front only once setup allows it: that is tried again every 5 seconds until the 60 seconds
   are up, and after that the window is left alone. A notice that comes with a window to put in
-  front (missing splits) shows once that window is in front; any other shows at once. Its key is
+  front (missing splits) shows once that window is in front, so one whose window could not be put
+  in front before the 60 seconds were up is never shown; any other shows at once. Its key is
   refused, with a message, until setup ends.
 - **The box was deleted from Tmuxifier.** Its pane is left out and the split closes up around the
   gap, with one line naming the box (`Morning: db01 is no longer in Tmuxifier. 3 of 4 panes
@@ -259,8 +262,8 @@ The rules around them:
   layout records and only if it is still missing: one pressed after the thing came back is
   accepted as done, and so is one whose window or session went away after the notice was raised
   (**Restore splits** after window 1 was closed, say): the pane is judged again and its notice
-  becomes the one for what is missing now. A box whose setup is running refuses it; that and any other refusal come back as
-  a message, and the notice stays.
+  becomes the one for what is missing now. A box whose setup is running refuses it; that and any
+  other refusal come back as a message, and the notice stays.
 - **A key acts only on the layout as it was selected.** If the layout was replaced, or renamed, in
   another tab or browser since you selected it, a key creates nothing: its notices end and a
   message says `Ops was changed since it was selected. Select it again.` Select it again to judge
@@ -309,7 +312,9 @@ becomes the new Previous stage (`1 pane · before going back`), so you can go ba
 
 - **A window is found by its number.** Windows renumbered since the save are not followed: the
   layout puts in front whatever holds the saved number now, and raises the window notice when
-  nothing does.
+  nothing does. With tmux's `renumber-windows` option on, closing a window renumbers the ones
+  after it, so closing a lower-numbered window changes which window a saved number names and a
+  layout can then put another window in front.
 - **Missing panes are judged by count.** tmux gives panes new ids after it restarts, so a pane
   cannot be recognised: a window with the saved number of panes counts as whole, whichever panes
   they are, and one with more panes raises nothing.
