@@ -312,9 +312,9 @@ becomes the new Previous stage (`1 pane · before going back`), so you can go ba
 
 - **A window is found by its number.** Windows renumbered since the save are not followed: the
   layout puts in front whatever holds the saved number now, and raises the window notice when
-  nothing does. With tmux's `renumber-windows` option on, closing a window renumbers the ones
-  after it, so closing a lower-numbered window changes which window a saved number names and a
-  layout can then put another window in front.
+  nothing does. With tmux's `renumber-windows` option on, closing any window renumbers every
+  window left in its session, in order and with no gaps, so a saved number can then name another
+  window, which the layout puts in front, or none, which raises the window notice.
 - **Missing panes are judged by count.** tmux gives panes new ids after it restarts, so a pane
   cannot be recognised: a window with the saved number of panes counts as whole, whichever panes
   they are, and one with more panes raises nothing.

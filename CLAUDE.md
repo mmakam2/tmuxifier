@@ -127,13 +127,14 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   (`terminalOwnsSession` in `/term`), never a client flag.
 - **A layout select runs no create, and a create key builds nothing from its request.** A select
   reopens what exists and puts a window in front; the only session it can bring into being is one
-  the terminal owns (`terminalOwnsSession`), made by the attach as for any pane. Every other
-  session, and every window and split, is made only by the three layout keys, each from the
-  server's own record, read again on the box's chain, never from the request, and no session under
-  a worker's name. The request names a layout, a slot and which of the three, and carries the
-  layout's stamp, which is only compared: a layout changed since it was selected (other than by a
-  rename in that tab's manager) refuses the key. The arrangement string is held to one rule when
-  read, when stored and immediately before it is quoted, and is never sent to the browser.
+  the terminal owns (`terminalOwnsSession` on a box, `local` on the Host Shell), made when the
+  pane's terminal opens, as for any pane. Every other session, and every window and split, is made
+  only by the three layout keys, each from the server's own record, read again on the box's chain,
+  never from the request, and no session under a worker's name. The request names a layout, a slot
+  and which of the three, and carries the layout's stamp, which is only compared: a layout changed
+  since it was selected (other than by a rename in that tab's manager) refuses the key. The
+  arrangement string is held to one rule when read, when stored and immediately before it is quoted,
+  and is never sent to the browser.
 - **Box output is untrusted input.** Everything parsed from a probe (`__META__`, `__AGENT__`,
   `__WIN__`, `__PANE__`, window names, `/etc/os-release`) goes through an allowlisting parser with length/row
   caps; files on the box are read, never sourced. Box-side snippets run under the box's login
