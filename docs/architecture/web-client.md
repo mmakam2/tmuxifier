@@ -30,7 +30,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   arrive; pinned with real key presses by `test/e2e/windowsPaste.spec.ts`), `upload.ts`.
 - **Stage & panes** — `stageLayout.ts` (pure split tree of instance leaves `${box}#${ordinal}`;
   v3 serialization with per-pane session overrides; v1/v2 migrate by appending `#1`;
-  `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`),
+  `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`, which
+  the pane-focus chord walks: Ctrl+Shift+Arrow, a document capture listener in `main.ts`, inert
+  while a modal or the agent switcher is open, so in a modal's text field it stays a word selection),
   `paneHeader.ts` (view-model: chip precedence pane-state > connection > agent; the agent chip is
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
   session/window targets, which carry no agent state: that belongs to a pane, and a row is a

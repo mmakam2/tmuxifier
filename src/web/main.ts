@@ -2430,6 +2430,9 @@ async function renderDashboard() {
   if (!chordWired) {
     chordWired = true;
     document.addEventListener('keydown', (e) => {
+      // Inert under a modal: the chord is a text field's word selection there, and moving the
+      // focus to a terminal behind the window would send the operator's next keys to a box.
+      if (modalOpen()) return;
       // Both chords listen in document capture, so the switcher's own
       // stopPropagation cannot stop this one: while it is open, its arrows step.
       if (agentSwitcher?.isOpen()) return;

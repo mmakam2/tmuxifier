@@ -83,6 +83,21 @@ function termSockets(page: Page) {
   return out;
 }
 
+// Every keystroke frame (`t: 'i'`) the page sends on a terminal socket, by its data.
+function termInput(page: Page): string[] {
+  const out: string[] = [];
+  page.on('websocket', (ws) => {
+    if (!ws.url().includes('/term?')) return;
+    ws.on('framesent', (f) => {
+      try {
+        const m = JSON.parse(String(f.payload));
+        if (m?.t === 'i' && typeof m.d === 'string') out.push(m.d);
+      } catch { /* not JSON */ }
+    });
+  });
+  return out;
+}
+
 // How many tmux clients are attached to `session` on the fixture box.
 const clients = (session: string): number => {
   try {
@@ -420,6 +435,39 @@ test('a box that is gone: its chip and cell, a select that leaves it out, and a 
     await dropLayouts(page, ['Lab both', 'Lab only']);
     await page.request.delete(`/api/boxes/${encodeURIComponent(goneId)}`);
   }
+});
+
+test('the pane-focus chord is inert while the manager is open, and the keys stay in its name field', async ({ page }) => {
+  const typed = termInput(page);
+  await login(page);
+  await page.locator('.box .name', { hasText: 'localhost' }).click();
+  await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+  const local = paneOf(page, 'localhost');
+  const db = paneOf(page, 'db-primary');
+  await promptIn(local);
+  await promptIn(db);
+  await local.click();
+  await expect(local).toHaveClass(/focused/);
+
+  await openManager(page);
+  const field = page.getByLabel('Layout name');
+  await expect(field).toBeFocused();
+  await page.keyboard.type('ab');
+  // Ctrl+Shift+→ would move the pane focus to db-primary, the pane on the right.
+  await page.keyboard.press('Control+Shift+ArrowRight');
+  await page.keyboard.press('Control+Shift+ArrowLeft');
+  await expect(field).toBeFocused();
+  // The field had the chord as a text field does: Ctrl+Shift+← selected the word before the caret.
+  expect(await field.evaluate((i: HTMLInputElement) => [i.selectionStart, i.selectionEnd])).toEqual([0, 2]);
+  await expect(local).toHaveClass(/focused/);
+  await expect(db).not.toHaveClass(/focused/);
+  await page.keyboard.press('End');
+  await page.keyboard.type('c');
+  await expect(field).toHaveValue('abc');
+  await expect(field).toBeFocused();
+  // Long enough for a frame a terminal sent to have been seen: no terminal had the letter.
+  await page.waitForTimeout(500);
+  expect(typed.filter((d) => d === 'c')).toEqual([]);
 });
 
 test('the Layouts key is hidden at phone width', async ({ page }) => {

@@ -51,7 +51,8 @@ digits, `_`, `-`, up to 64) is listed but greyed out — the terminal refuses su
 it can only be attached from the command line — and its windows are greyed out with it,
 except when it's the pane's own current session, where no switch is needed to reach them. The
 focused pane's bar
-carries the cyan beacon, `Ctrl+Shift+Arrow` moves focus to the geometrically adjacent pane,
+carries the cyan beacon, `Ctrl+Shift+Arrow` moves focus to the geometrically adjacent pane
+(except while a dialog is open, where the keys stay with the dialog's text field),
 and plain-clicking another box in the sidebar replaces the **focused** pane while the
 others keep running. Undocking keeps the terminal connected in the background, exactly like
 switching away, and the neighboring pane absorbs the space. The whole arrangement — shape,
