@@ -230,7 +230,11 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   acknowledgements from before the dock until a series fetched after the select shows the pane
   visible, `HOLD_MAX_MS` at most; a pane-header pick of a window in another session holds the same
   way with a window cover (`beginWindow`: nothing of that session outside the window visible), and
-  a refused pick cancels at once; a later jump of a box supersedes its earlier ones: once every
+  a refused pick cancels at once; a saved layout brought back holds the box before it knows the
+  window in front (`beginPending`, then `setWindow` while unsettled, the last call standing): it
+  holds until settled or cancelled (the cap counts from a settle, so its caller must do one of the
+  two), is covered as a window pick once given a window, and by the first series fetched after its
+  settle when it never got one, and a window-less one supersedes no earlier jump; a later jump of a box supersedes its earlier ones: once every
   select settled, the latest begun jump's cover releases them all). In `main.ts` a box's panes are `li.box-agents` child rows
   (one `button.box-agent` per row of `paneRows`, repainted in place, `textContent` only; a
   stateful agent pane carries `data-state` and its chip, every other pane is `.box-agent-plain`

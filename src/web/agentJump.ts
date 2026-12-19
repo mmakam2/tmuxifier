@@ -85,6 +85,18 @@ export function sidebarSeries(series: Record<string, Sample[]>): Record<string, 
 // wrongly is), or that no longer lists the box. A select that is refused or
 // fails before anything is docked moved nothing at all and is cancelled at
 // once (cancel).
+// Bringing back a saved stage layout is the third kind: it learns which window
+// is in front only after the stage's panes are repainted and a check has run,
+// so its hold begins before it knows (beginPending) and is given the window
+// later (setWindow; a second call while the entry is unsettled replaces the
+// first, and one on an unknown, settled or non-pending entry does nothing).
+// Until it is settled or cancelled it holds the box with nothing to wait for,
+// and HOLD_MAX_MS counts from a settle, so whoever calls beginPending must
+// settle or cancel it. Settled with a window it is covered as a window pick is.
+// Settled with none, it is covered by the first series fetched after the
+// settle, whatever the select's answer was, and supersedes nothing: it names no
+// window a series could show, so it cannot speak for an earlier jump's hold.
+// Pinned by the pending-hold tests of test/agentJump.test.js.
 // Each jump is its own entry, so a second jump to the same box never releases
 // the first one's hold early, and the box is held while any entry remains.
 // But a later jump supersedes the earlier ones (their targets are behind it
@@ -109,6 +121,8 @@ export const HOLD_MAX_MS = 60_000;
 export interface SeenHold {
   begin(boxId: string, pane: string): number;
   beginWindow(boxId: string, session: string, windowId: string): number;
+  beginPending(boxId: string): number;
+  setWindow(boxId: string, jump: number, session: string, windowId: string): void;
   settle(boxId: string, jump: number, ok: boolean, nowMs: number): void;
   cancel(boxId: string, jump: number): void;
   fetchStarted(): number;
@@ -117,7 +131,8 @@ export interface SeenHold {
 }
 
 type Cover = { pane: string } | { session: string; windowId: string };
-interface HeldJump { cover: Cover; settled: null | { clock: number; ok: boolean; at: number } }
+// `cover` is null for a pending entry that has not been given its window.
+interface HeldJump { cover: Cover | null; pending: boolean; settled: null | { clock: number; ok: boolean; at: number } }
 
 export function createSeenHold(): SeenHold {
   let clock = 0;
@@ -137,7 +152,7 @@ export function createSeenHold(): SeenHold {
   const covered = (j: HeldJump, tick: number, agents: Record<string, PanePlace> | undefined, nowMs: number): boolean => {
     if (!j.settled || tick <= j.settled.clock) return false;
     if (!j.settled.ok || nowMs - j.settled.at >= HOLD_MAX_MS) return true;
-    if (!agents) return true;
+    if (!agents || !j.cover) return true;
     return inFront(j.cover, agents);
   };
   const release = (boxId: string, tick: number, agents: Record<string, PanePlace> | undefined, nowMs: number) => {
@@ -145,7 +160,9 @@ export function createSeenHold(): SeenHold {
     if (!mine) return;
     // The supersede rule: every select settled, this series fetched after the
     // last settle, and the latest begun jump that went through covered (none
-    // went through: nothing moved, and the series covers them all).
+    // went through: nothing moved, and the series covers them all). A pending
+    // entry still without a window has no cover to be checked against, so it
+    // never counts as the jump that went through.
     let allSettled = true;
     let lastClock = 0;
     let latestOk: HeldJump | null = null;
@@ -154,7 +171,7 @@ export function createSeenHold(): SeenHold {
       latestId = id;
       if (!j.settled) { allSettled = false; continue; }
       lastClock = Math.max(lastClock, j.settled.clock);
-      if (j.settled.ok) latestOk = j;
+      if (j.settled.ok && j.cover) latestOk = j;
     }
     if (allSettled && tick > lastClock && (!latestOk || covered(latestOk, tick, agents, nowMs))) {
       jumps.delete(boxId);
@@ -163,16 +180,21 @@ export function createSeenHold(): SeenHold {
     // Otherwise each earlier jump on its own cover.
     for (const [id, j] of mine) if (id !== latestId && covered(j, tick, agents, nowMs)) mine.delete(id);
   };
-  const add = (boxId: string, cover: Cover): number => {
+  const add = (boxId: string, cover: Cover | null, pending = false): number => {
     const id = ++nextJump;
     const mine = jumps.get(boxId) ?? new Map<number, HeldJump>();
-    mine.set(id, { cover, settled: null });
+    mine.set(id, { cover, pending, settled: null });
     jumps.set(boxId, mine);
     return id;
   };
   return {
     begin: (boxId, pane) => add(boxId, { pane }),
     beginWindow: (boxId, session, windowId) => add(boxId, { session, windowId }),
+    beginPending: (boxId) => add(boxId, null, true),
+    setWindow(boxId, jump, session, windowId) {
+      const j = jumps.get(boxId)?.get(jump);
+      if (j && j.pending && !j.settled) j.cover = { session, windowId };
+    },
     settle(boxId, jump, ok, nowMs) {
       const j = jumps.get(boxId)?.get(jump);
       if (j && !j.settled) j.settled = { clock, ok, at: nowMs };

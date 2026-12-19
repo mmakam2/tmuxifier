@@ -281,3 +281,196 @@ test('settling an unknown or already released jump is harmless, and an inherited
   h.settle('b1', j, true, 0);
   expect(h.held('b1')).toBe(false);
 });
+
+// ── A hold begun before the window is known (a saved layout brought back) ───
+test('a pending hold holds the box with nothing to wait for, and cancel releases it', () => {
+  const h = createSeenHold();
+  const j = h.beginPending('b');
+  h.applied('b', h.fetchStarted(), () => ({}), 1000);
+  expect(h.held('b')).toBe(true);
+  h.cancel('b', j);
+  expect(h.held('b')).toBe(false);
+});
+test('a pending hold given its window and settled is covered as a window pick is', () => {
+  const h = createSeenHold();
+  const j = h.beginPending('b');
+  h.setWindow('b', j, 'api', '@4');
+  h.settle('b', j, true, 1000);
+  const elsewhere = { '%1': { session: 'api', windowId: '@1', windowIndex: 0, windowName: 'zsh', paneIndex: 0, visible: true, focused: true, attached: true } };
+  h.applied('b', h.fetchStarted(), () => elsewhere, 1100);
+  expect(h.held('b')).toBe(true);                       // the window being left is still in front
+  const arrived = { '%5': { ...elsewhere['%1'], windowId: '@4', windowIndex: 2 } };
+  h.applied('b', h.fetchStarted(), () => arrived, 1200);
+  expect(h.held('b')).toBe(false);
+});
+test('a pending hold settled without a window is covered by the first later series', () => {
+  const h = createSeenHold();
+  const j = h.beginPending('b');
+  h.settle('b', j, true, 1000);
+  h.applied('b', h.fetchStarted(), () => ({ '%1': { session: 'api', windowId: '@1', windowIndex: 0, windowName: '', paneIndex: 0, visible: true, focused: true, attached: true } }), 1100);
+  expect(h.held('b')).toBe(false);
+});
+test('setWindow on an unknown or a settled entry changes nothing, and the cap still ends a hold', () => {
+  const h = createSeenHold();
+  h.setWindow('b', 99, 'api', '@4');
+  expect(h.held('b')).toBe(false);
+  const j = h.beginPending('b');
+  h.setWindow('b', j, 'api', '@4');
+  h.settle('b', j, true, 1000);
+  h.setWindow('b', j, 'web', '@9');
+  const stuck = { '%1': { session: 'api', windowId: '@1', windowIndex: 0, windowName: '', paneIndex: 0, visible: true, focused: true, attached: true } };
+  h.applied('b', h.fetchStarted(), () => stuck, 1000 + HOLD_MAX_MS - 1);
+  expect(h.held('b')).toBe(true);
+  h.applied('b', h.fetchStarted(), () => stuck, 1000 + HOLD_MAX_MS);
+  expect(h.held('b')).toBe(false);
+});
+
+// How a pending entry meets the rules of the other holds.
+test('a pending hold never settled is held at any age: the cap counts from a settle', () => {
+  const h = createSeenHold();
+  const j = h.beginPending('b');
+  h.setWindow('b', j, 'api', '@4');
+  h.applied('b', h.fetchStarted(), at({ b: { '%1': inSession('api', '@4', true) } }), 10 * HOLD_MAX_MS);
+  expect(h.held('b')).toBe(true);
+  h.settle('b', j, true, 10 * HOLD_MAX_MS);
+  h.applied('b', h.fetchStarted(), at({ b: { '%1': inSession('api', '@4', true) } }), 10 * HOLD_MAX_MS);
+  expect(h.held('b')).toBe(false);
+});
+
+test('an unsettled pending hold keeps the box while a jump before it is settled and covered', () => {
+  const h = createSeenHold();
+  const jump = h.begin('b', '%1');
+  h.settle('b', jump, true, 0);
+  const p = h.beginPending('b');
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', true) }), 10);
+  expect(h.held('b')).toBe(true);
+  h.settle('b', p, true, 20);
+  expect(h.held('b')).toBe(true); // no series fetched after this settle yet
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', true) }), 30);
+  expect(h.held('b')).toBe(false);
+});
+
+test('an unsettled pending hold keeps the box while a jump after it is settled and covered', () => {
+  const h = createSeenHold();
+  const p = h.beginPending('b');
+  const jump = h.begin('b', '%1');
+  h.settle('b', jump, true, 0);
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', true) }), 10);
+  expect(h.held('b')).toBe(true); // the jump's cover is not the pending entry's
+  h.settle('b', p, true, 20);
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', true) }), 30);
+  expect(h.held('b')).toBe(false);
+});
+
+test('cancel of a pending hold leaves the box held while another entry remains, and only that one goes', () => {
+  const h = createSeenHold();
+  const jump = h.begin('b', '%1');
+  const p = h.beginPending('b');
+  h.setWindow('b', p, 'api', '@4');
+  h.cancel('b', p);
+  expect(h.held('b')).toBe(true);
+  h.settle('b', jump, true, 0);
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', false) }), 10);
+  expect(h.held('b')).toBe(true); // the jump's own cover, not the cancelled window's
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', true) }), 20);
+  expect(h.held('b')).toBe(false);
+});
+
+test('setWindow called twice before the settle: the last window stands', () => {
+  const h = createSeenHold();
+  const p = h.beginPending('b');
+  h.setWindow('b', p, 'api', '@4');
+  h.setWindow('b', p, 'api', '@5');
+  h.settle('b', p, true, 0);
+  h.applied('b', h.fetchStarted(), at({ b: { '%1': inSession('api', '@4', true), '%2': inSession('api', '@5', false) } }), 10);
+  expect(h.held('b')).toBe(true); // @4 is outside the window that stands
+  h.applied('b', h.fetchStarted(), at({ b: { '%1': inSession('api', '@4', false), '%2': inSession('api', '@5', true) } }), 20);
+  expect(h.held('b')).toBe(false);
+});
+
+test('setWindow does not change the cover of a jump or a window pick', () => {
+  const h = createSeenHold();
+  const jump = h.begin('b', '%1');
+  h.setWindow('b', jump, 'api', '@4');
+  h.settle('b', jump, true, 0);
+  // %1 is in front (the jump is covered); a window cover of @4 would not be, with @1 visible outside it.
+  h.applied('b', h.fetchStarted(), at({ b: { '%1': inSession('api', '@1', true) } }), 10);
+  expect(h.held('b')).toBe(false);
+  const pick = h.beginWindow('b', 'api', '@2');
+  h.setWindow('b', pick, 'api', '@1');
+  h.settle('b', pick, true, 20);
+  h.applied('b', h.fetchStarted(), at({ b: { '%1': inSession('api', '@1', true) } }), 30);
+  expect(h.held('b')).toBe(true); // still the pick's @2: @1 is in front
+});
+
+test('a pending hold given its window and settled with a refusal is covered by the first later series', () => {
+  const view = { '%1': inSession('api', '@1', true) };
+  const refused = createSeenHold();
+  const p = refused.beginPending('b');
+  refused.setWindow('b', p, 'api', '@4');
+  refused.settle('b', p, false, 0);
+  refused.applied('b', refused.fetchStarted(), at({ b: view }), 10);
+  expect(refused.held('b')).toBe(false); // nothing moved: the old window in front is the answer
+  const went = createSeenHold();
+  const q = went.beginPending('b');
+  went.setWindow('b', q, 'api', '@4');
+  went.settle('b', q, true, 0);
+  went.applied('b', went.fetchStarted(), at({ b: view }), 10);
+  expect(went.held('b')).toBe(true);
+});
+
+test('a pending hold that learned no window supersedes nothing: an earlier jump still waits for its cover', () => {
+  const h = createSeenHold();
+  const jump = h.begin('b', '%1');
+  h.settle('b', jump, true, 0);
+  const p = h.beginPending('b');
+  h.settle('b', p, true, 5);
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', false) }), 10);
+  expect(h.held('b')).toBe(true);
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', true) }), 20);
+  expect(h.held('b')).toBe(false);
+  // Only that jump to wait for: a refused one and a window-less pending entry are covered at once.
+  const refused = createSeenHold();
+  refused.settle('b', refused.begin('b', '%1'), false, 0);
+  refused.settle('b', refused.beginPending('b'), true, 5);
+  refused.applied('b', refused.fetchStarted(), at({ b: shows('%1', false) }), 10);
+  expect(refused.held('b')).toBe(false);
+});
+
+test('two pending holds of one box: the box is held while either is unsettled, and the later window releases both', () => {
+  const h = createSeenHold();
+  const first = h.beginPending('b');
+  const second = h.beginPending('b');
+  h.setWindow('b', first, 'api', '@4');
+  h.settle('b', first, true, 0);
+  const inFour = { '%1': inSession('api', '@4', true), '%2': inSession('api', '@5', false) };
+  h.applied('b', h.fetchStarted(), at({ b: inFour }), 10);
+  expect(h.held('b')).toBe(true); // the second is unsettled; the first's own cover is met and it goes
+  h.setWindow('b', second, 'api', '@5');
+  h.settle('b', second, true, 20);
+  h.applied('b', h.fetchStarted(), at({ b: inFour }), 30);
+  expect(h.held('b')).toBe(true); // the later window is not in front yet
+  h.applied('b', h.fetchStarted(), at({ b: { '%1': inSession('api', '@4', false), '%2': inSession('api', '@5', true) } }), 40);
+  expect(h.held('b')).toBe(false);
+  // The earlier window is never in front again: the later one still releases both.
+  const both = createSeenHold();
+  const a = both.beginPending('b');
+  const c = both.beginPending('b');
+  both.setWindow('b', a, 'api', '@4');
+  both.setWindow('b', c, 'api', '@5');
+  both.settle('b', a, true, 0);
+  both.settle('b', c, true, 1);
+  both.applied('b', both.fetchStarted(), at({ b: { '%1': inSession('api', '@4', false), '%2': inSession('api', '@5', true) } }), 10);
+  expect(both.held('b')).toBe(false);
+});
+
+test('a pending hold settled without a window goes on its own cover while a later jump is still out', () => {
+  const h = createSeenHold();
+  const p = h.beginPending('b');
+  const jump = h.begin('b', '%1');
+  h.settle('b', p, true, 0);
+  h.applied('b', h.fetchStarted(), at({ b: shows('%1', false) }), 10);
+  expect(h.held('b')).toBe(true); // the jump's select is out
+  h.cancel('b', jump);
+  expect(h.held('b')).toBe(false); // the pending entry was already released, not left behind
+});
