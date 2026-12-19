@@ -221,7 +221,7 @@ in [docs/architecture/](docs/architecture/README.md).
 | [MCP server](docs/mcp.md) | enrolling, registering with Claude Code, the tool reference, what it cannot do |
 | [Android app](docs/android-app.md) | getting the app, pairing, push notifications |
 | [Privacy policy](docs/privacy.md) | what the Android app stores and sends |
-| [Terminal features](docs/terminal.md) | splits, agent switcher, uploads & clipboard, voice dictation, voice link, host shell, reconnect |
+| [Terminal features](docs/terminal.md) | splits, layouts, agent switcher, uploads & clipboard, voice dictation, voice link, host shell, reconnect |
 | [Status, health & Fleet Command](docs/fleet-and-health.md) | rate-limit-safe probing, health and agent events, fleet jobs, themes |
 | [Proxmox](docs/proxmox.md) | Container and VM provisioning, VM templates, guest lifecycle, re-address, deprovision |
 | [Standby dashboard](docs/dashboard.md) | agents board, service tiles, icons, Pi-hole/TrueNAS/UniFi/Immich cards |
@@ -312,7 +312,12 @@ tools and credentials, before the tmux session. The setup-job lifecycle, the too
 and the seeding security model are in [boxes & setup jobs](docs/boxes-and-setup.md).
 
 ## Terminal features
-Up to four terminals share the stage in nested, resizable splits. Pasting an image or dropping a
+Up to four terminals share the stage in nested, resizable splits. **Layouts** save the stage under a
+name (which box, session and window sits in each pane, and how each window is split) and bring it
+back in one click. A select never builds anything on a box: what has gone since is reported on its
+pane's header, with one key that creates that one thing. The stage a select or the logo click
+replaces is kept as a Previous stage card that puts it back — see [layouts](docs/terminal.md#layouts).
+Pasting an image or dropping a
 file onto a terminal uploads it to the box over the existing SSH connection and types the quoted
 path at a Claude Code or shell prompt (never into a busy pane); selections and in-app OSC 52
 copies land on your clipboard. An **agent switcher** (hold Ctrl+Shift, tap K) jumps to any agent pane across your boxes, with a preview and remappable hotkeys — see [agent switcher and hotkeys](docs/terminal.md#agent-switcher-and-hotkeys). **Voice dictation** (Ctrl+Shift+Space by default) records in your browser and

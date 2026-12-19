@@ -9,8 +9,8 @@ header comment.
 | File | Covers |
 |---|---|
 | [server-core.md](server-core.md) | `index.js`, config, `hostRunner.js`, JSON persistence, sealing, TLS pinning, auth, passkeys, device tokens, push |
-| [server-routes.md](server-routes.md) | `server.js`: every route group with its gates, the `/term`, `/voice-link` and `/live` WebSockets |
-| [boxes-ssh-tmux.md](boxes-ssh-tmux.md) | the box store, ssh argv builders, box actions, PTY sessions, the Host Shell, uploads, known hosts |
+| [server-routes.md](server-routes.md) | `server.js`: every route group with its gates (saved layouts among them), the `/term`, `/voice-link` and `/live` WebSockets |
+| [boxes-ssh-tmux.md](boxes-ssh-tmux.md) | the box store, ssh argv builders, box actions, PTY sessions, the Host Shell, uploads, known hosts, saved layouts and their tmux scripts |
 | [setup-and-agent-stacks.md](setup-and-agent-stacks.md) | setup jobs, AI-auth seeding, the Claude hook, voice link, the OpenCode plugin, the OSC 7501 reporter |
 | [status-and-health.md](status-and-health.md) | probes and parsers, the poller, the watch stream, `/live`, health history and events |
 | [agent-mail-and-workers.md](agent-mail-and-workers.md) | agent messaging (policy, store, files, hub, listener, forward, `tmx`) and agent workers |

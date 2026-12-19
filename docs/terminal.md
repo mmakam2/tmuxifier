@@ -1,7 +1,7 @@
 # Terminal features
 
-Split terminals, docking a box into several panes at once, pasting images and files, voice
-dictation, the host shell, per-box reconnect, and the phone layout. Part of the
+Split terminals, saved layouts, docking a box into several panes at once, pasting images and
+files, voice dictation, the host shell, per-box reconnect, and the phone layout. Part of the
 [Tmuxifier docs](../README.md).
 
 ## Split terminals
@@ -56,7 +56,8 @@ carries the cyan beacon, `Ctrl+Shift+Arrow` moves focus to the geometrically adj
 and plain-clicking another box in the sidebar replaces the **focused** pane while the
 others keep running. Undocking keeps the terminal connected in the background, exactly like
 switching away, and the neighboring pane absorbs the space. The whole arrangement — shape,
-directions, and ratios — survives reloads; docked boxes' sidebar rows show the cyan beacon,
+directions, and ratios — survives reloads (to keep several arrangements and switch between them,
+see [Layouts](#layouts)); docked boxes' sidebar rows show the cyan beacon,
 with the focused one at full strength.
 
 **Killing a session or window.** Each row in that same dropdown carries its own **×** beside the
@@ -112,6 +113,202 @@ is outside Tmuxifier's safe charset. Starring the old default again puts everyth
 **Starting Claude.** When a box has worker projects, its pane picker ends with one **Start
 Claude in `<project>`** row per project: it starts a Claude Code in a new tmux session on the box
 and points the pane at it. See [Agent workers](boxes-and-setup.md#agent-workers).
+
+## Layouts
+
+A **layout** is a named arrangement of the stage that you keep on purpose and bring back with one
+click: how the stage is split, which box is in each pane, the session each pane shows, the window
+that session had in front, and how tmux had split that window on the box. The stage's own
+arrangement is one unnamed copy that your browser keeps for reloads; layouts are the ones you want
+to keep and switch between. Tmuxifier keeps them, not the browser, so every browser you sign in
+with lists the same ones. You can keep up to 50. A name is 1 to 48 characters, and two names may
+not differ only in case. A layout holds at most four panes, as many as the stage does.
+
+A select creates nothing on any box. It reopens what is still there and puts a window in front;
+what is no longer there is reported on the pane it concerns, with one key that creates that one
+thing, empty ([What a select does](#what-a-select-does), [Notices on a
+pane](#notices-on-a-pane)).
+
+**The manager and saving.** The **Layouts** key sits in the sidebar beside Fleet Command, Fleet
+Jobs, Proxmox and Events and opens the manager as a window over the stage (Escape or ✕ closes it).
+To save, type a name in the field at the top and press **Save** (or Enter): the stage as it is now
+becomes a new layout. Save is disabled while the stage is empty or the name is, and a name that is
+taken, or a 51st layout, is refused with a message in the window. Saving looks at each box on the
+stage once, read-only, and records the window each pane's session has in front (its number and
+name) and, when that window is split into several tmux panes, tmux's own arrangement of them. A box
+that does not answer is saved anyway, without those, and the manager says so: `web01 did not
+answer. Its window and splits were not recorded.` The session is recorded by name for every pane,
+a pane on the box's own session included, so starring another session as the box's default later
+does not change what the layout opens. A layout is a snapshot: nothing you do on the stage
+afterwards changes it.
+
+Below the save row each layout is a card, two to a row, in name order, with a small preview of its
+panes. The preview is drawn from what was saved and opening the manager asks no box anything, so
+it shows the layout as saved, not the boxes as they are now. Each cell names the box and then
+`session › window` (`api › 2 logs`); a dashed line is a tmux split inside that window; a hatched
+cell is a box that is no longer in Tmuxifier, shown under the name it had when the layout was
+saved. Under the preview the card counts its panes and boxes and says how long ago it was saved
+(`4 panes · 3 boxes · saved 2 days ago`). **ON STAGE** marks a layout whose split shape, boxes and
+sessions match what this browser window shows now. Divider positions, windows and tmux splits are
+not compared, and the mark is worked out each time, so it is right after a reload and in a second
+window. A layout with boxes that were removed since it was saved says `1 BOX GONE` (`2 BOXES GONE`).
+
+- **Select:** click a card (or press Enter on it). The stage becomes that layout, with its
+  dividers and its focus, and the manager closes. A layout none of whose boxes is left cannot be
+  selected; its tooltip says why.
+- **Edit (✎):** the card turns into a small form with a name field, **Replace with current
+  stage**, Cancel and Save. Replace swaps the layout's contents for what is on the stage now and
+  redraws the preview, but nothing is written until Save; Save then looks at the boxes again, as a
+  new save does. A rename alone reads no box. There is no form for moving boxes around inside the
+  manager: to change what a layout holds, select it, rearrange the stage as usual, then edit it and
+  Replace.
+- **Delete (✕):** two clicks, as the × on a session takes. The first arms it (the key reads
+  **Delete?**) and the second, within a few seconds, deletes; clicking anywhere else cancels. It
+  removes the saved layout only, and nothing on any box is touched.
+
+### What a select does
+
+A select puts the saved split on the stage, opens each pane on the session the layout saved and
+puts the window it saved in front. Every pane then settles on its own: it gets a check, which
+reads its box afresh and judges the pane against what it finds, so a slow box holds up only its
+own pane. What a pane finds decides what it does:
+
+- **The session and the window are there.** The pane opens on that session and the window is put
+  in front.
+- **The session is gone, and it is one the terminal starts itself** — the box's own session, or a
+  duplicate pane's `<name>-2` (see [When a pane's session ends](#when-a-panes-session-ends)). The
+  pane opens on it, and the terminal starts it empty, as it does whenever a pane attaches to one of
+  those. The select itself creates nothing.
+- **Any other session is gone.** The pane opens on the box's own session, with a notice and a
+  **Create** key.
+- **The window's number is gone.** The pane opens on the session as it stands, with a notice and a
+  **New window** key.
+- **The window has fewer tmux panes than were saved.** The window is put in front as it stands,
+  with a notice and a **Restore splits** key.
+- **The window has as many panes as were saved, or more.** It is shown as it stands. Nothing is
+  resized or moved: a window whose splits you rearranged since the save is left alone, and so is
+  tmux's focus inside it.
+- **The box is unreachable, or its setup is running.** The pane opens and shows its usual state.
+  Its check waits for the box: the box is read again every few seconds, the window is put in front
+  only once the box allows it, and after 60 seconds the check ends with no window moved and no
+  notice.
+- **The box was deleted from Tmuxifier.** Its pane is left out and the split closes up around the
+  gap, with one line naming the box (`Morning: db01 is no longer in Tmuxifier. 3 of 4 panes
+  opened.`). When none of the layout's boxes is left, nothing changes.
+
+**The box's own state wins unless you press a key.** A select puts a window in front and does
+nothing else to a box: it never creates, resizes, rearranges or kills anything, and it never
+changes which session is a box's default. Each pane's window is put in front once per select;
+after that your own window switches stand. Putting a window in front changes it for every client
+attached to that session — another browser tab, an SSH terminal on the box — exactly as picking a
+window in a pane's dropdown does. As with that pick, a finished turn in the window a session had
+in front before the select is not marked seen on the way; the agents in the window the layout puts
+in front are, once the terminal shows it.
+
+**Your own move wins.** If you pick a session or window in a pane's dropdown, jump to its box and
+session from the sidebar, the agents board or the switcher, or select another layout before a
+pane's check has run, the layout leaves that pane alone from then on.
+
+**Reuse before reconnect.** A pane that is already attached to the wanted box and session, docked
+or parked in the background, is used as it is, and no pane is used twice. Only a pane that has to
+change session reconnects.
+
+**Panes that leave the stage are closed.** A docked pane the layout does not use is closed and
+released at once, as the [agent switcher](#agent-switcher-and-hotkeys) does the pane it replaces,
+and for the same reasons. A terminal left attached in the background keeps its session counted as
+attached, which suppresses the notifications of the agents in it: after a move from one layout to
+another, the agents of the first would go silent. Background terminals would also pile up against
+the limit on how many terminals one box may have open. Nothing on a box is lost, because tmux
+holds the sessions; coming back to a layout reconnects its panes. A terminal parked earlier, by
+the nameplate or by a replace from the sidebar, is left as it is and is reused when a layout wants
+its box and session.
+
+### Notices on a pane
+
+What a select could not bring back is reported on the header of the pane it concerns: a lit chip
+beside the state chip, in the colour that means your action is wanted. Pressing it opens a small
+popover with one sentence, one key that creates the missing thing, and a dismiss. The terminal is
+never covered while the popover is closed, and a notice never resizes it. A notice raises no toast
+and no corner message: for a pane the select placed it takes the place of the corner message
+`api has ended. This pane is back on web.`, and the header is the whole report.
+
+- **`api gone`** — `api` is not on this box. This pane is on `web`. The key, **Create api**,
+  starts an empty `api` session on the box (with the box's startup command, if it has one) and
+  moves this pane only to it, as **+ New session…** does.
+- **`window 2 gone`** — Window 2 (`logs`) is not in `api`. The key, **New window**, makes an empty
+  window at that number and puts it in front. The window is found by its number, never its name.
+- **`1 of 3 panes`** — This window had 3 panes. It has 1 now. The key, **Restore splits**, adds
+  the missing panes as plain shells and then applies the saved tmux arrangement to the window, so
+  the panes that are there are moved and resized to fit it. A zoomed window is unzoomed by this.
+
+The rules around them:
+
+- **One notice per pane, for the outermost thing that is missing:** the session, then the window,
+  then the splits. After a key succeeds the box is read again and the pane is judged again, so a
+  pane missing all three takes three presses.
+- **Everything a key creates is empty:** an empty session (which still runs the box's startup
+  command), an empty window, plain shells in the restored splits. A key makes only what the saved
+  layout records and only if it is still missing: one pressed after the thing came back is
+  accepted as done. A box whose setup is running refuses it, and any other refusal comes back as a
+  message; the notice stays in both cases.
+- **No key for a worker's session.** A session named like a worker's (`worker-<project>-<n>`)
+  belongs to the [worker starter](boxes-and-setup.md#agent-workers) and a layout never makes one.
+  Its notice reads `worker-api-1 has ended. This pane is on web.` and has no key.
+- **The Host Shell** is saved and selected like any pane. It has one session, so it never gets the
+  session notice.
+- **A notice lives in this browser window's memory.** It ends when you dismiss it, after a reload,
+  when its pane is undocked, replaced or put on another session, when you pick a session or window
+  in the pane's dropdown, when you select another layout or the Previous stage, and when you
+  replace or delete its layout in the manager (a rename does not end it).
+- **In a narrow pane the notice is a small ! marker** in the chip's own lit paint. Its tooltip is
+  the chip's text, and pressing it opens the same popover. The header makes room by giving up, in
+  this order, the chip's text (to the marker), the box name, the status dot and the state chip,
+  each only while it does not fit; each comes back when it fits again or the notice ends.
+
+### Previous stage
+
+Selecting a layout while the stage holds a different arrangement first keeps that arrangement as
+the **Previous stage**, and so does clicking the nameplate (the home key) while the stage has
+panes. It is the first card in the manager, marked by what replaced it: `2 panes · before Morning`,
+or `2 panes · before the dashboard`. Its one key, **Open previous stage**, puts it back on the
+stage and keeps what it replaces as the new Previous stage (`1 pane · before going back`), so you
+can go back and forth.
+
+- It is one per browser tab, kept in that tab's session storage: it survives a reload, ends with
+  the tab and is never sent to the server. A tab has one, the stage you last left, not a history.
+  If the browser refuses the storage the card is missing, and the select or the nameplate click
+  still works.
+- It holds the stage only: the split with its dividers, the focus, each pane's box and the session
+  it showed. It holds no windows and no tmux splits, and going back moves no window and raises no
+  notice. A pane whose session has ended since goes back to the box's own with the usual corner
+  message, and a box deleted since is left out.
+- It has no edit and no delete. To keep it, open it and Save the stage under a name.
+- It is not offered when there is none, or when it is what the stage shows now, and a select that
+  would leave the stage as it is does not overwrite it.
+
+### Limits of layouts
+
+- **A window is found by its number.** Windows renumbered since the save are not followed: the
+  layout puts in front whatever holds the saved number now, and raises the window notice when
+  nothing does.
+- **Missing panes are judged by count.** tmux gives panes new ids after it restarts, so a pane
+  cannot be recognised: a window with the saved number of panes counts as whole, whichever panes
+  they are, and one with more panes raises nothing.
+- **A layout names sessions.** A worker session name that was handed out again opens whoever holds
+  it now.
+- **A box deleted and added again is a new box** with a new id. Its cell stays hatched; select the
+  layout, put the new box on the stage and Replace the layout's contents.
+- **Coming back to a layout reconnects the panes that had left the stage.**
+- **Restore splits unzooms a zoomed window,** and the panes it adds are plain shells.
+- **A select moves the current window for every client attached to that session.**
+- **A reload restores the browser's one saved arrangement,** not a layout. A select, like any
+  change to the stage, becomes that arrangement. A reload puts no window in front and raises no
+  notice, and with two browser windows open the last one to change the stage decides what a reload
+  restores. One click on the layout in a window puts that window back as saved.
+- **The Layouts key is hidden at phone width** (720px and narrower), so there is no manager on a
+  phone.
+- **The Android app and the MCP server have no layouts.** A device token is refused on every
+  layout route.
 
 ## Several panes of one box
 
@@ -181,7 +378,10 @@ Every other session belongs to whoever made it: a worker's `worker-<project>-<n>
 attaches to such a session and never creates it. When it ends while a pane is on it (its Claude
 Code exits, you kill it with the **×**, the box reboots), the pane goes back to the box's own
 session and a message in the corner says so: `worker-api-1 has ended. This pane is back on web.`
-A saved layout that points a pane at a session that has ended since does the same on reload.
+The arrangement a reload restores does the same for a pane it points at a session that has ended
+since. A pane that a [layout](#layouts)'s select placed on such a session gets a
+[notice](#notices-on-a-pane) in its header instead of the message, for as long as the select is
+still checking that pane.
 
 The picker always lists the box's own session, whether or not it is running at the moment, so a
 pane that is on another session has a row that leads back. Picking it attaches, and starts the

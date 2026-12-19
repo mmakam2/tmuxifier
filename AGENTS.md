@@ -125,6 +125,11 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   own) is attached by exact target and never created: a pane left on an ended worker session
   used to recreate it as a plain shell under the worker's name. The decision is the server's
   (`terminalOwnsSession` in `/term`), never a client flag.
+- **A layout select creates nothing, and a create key carries ids only.** A select reopens what
+  exists and puts a window in front; sessions, windows and splits are made only by the three layout
+  keys, each from the server's own record, never from the request, and never under a worker's name.
+  The arrangement string is held to one rule when read, when stored and immediately before it is
+  quoted, and is never sent to the browser.
 - **Box output is untrusted input.** Everything parsed from a probe (`__META__`, `__AGENT__`,
   `__WIN__`, `__PANE__`, window names, `/etc/os-release`) goes through an allowlisting parser with length/row
   caps; files on the box are read, never sourced. Box-side snippets run under the box's login
@@ -302,7 +307,8 @@ every module listed under it.
 - Route groups, each with its gates and status codes in the area file: auth, setup, tmux
   (sessions, window, kill, probe), app/MCP reads (pane, keys), the browser-only `pane-kind`,
   devices and the APK build (`apkBuild.js`, `apkBuildStore.js`), Proxmox, Host Shell, term close
-  codes (`4000` release, `4005` no session), live, agent mail, agent workers, host sudo approval.
+  codes (`4000` release, `4005` no session), live, agent mail, agent workers, host sudo approval,
+  layouts.
 - `/api/` answers `Cache-Control: no-store` unless a route set its own.
 
 ### Boxes, SSH, tmux, terminals — `boxes-ssh-tmux.md`
@@ -320,6 +326,9 @@ every module listed under it.
   `=local` outside the service cgroup), `localAgent.js` (its status-probe stand-in).
 - `uploads.js`, `tmuxInject.js` (`NAMED_KEYS`, `sanitizeSendText`, pane snapshots),
   `knownHosts.js`, `knownHostsSeed.js`, `boxRemoval.js`.
+- Layouts: `layoutStore.js` (`data/layouts.json`), `layoutActions.js` (the save's read and the
+  three create keys), `layoutRead.js` (parses that read), `tmuxLayout.js` (the one rule for an
+  arrangement string), `stageTree.js` (the server's copy of the stage-tree validator).
 
 ### Setup jobs and the agent stacks — `setup-and-agent-stacks.md`
 
@@ -407,6 +416,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Stage & panes** — `stageLayout.ts`, `stagePanes.ts`, `paneHeader.ts`, `sessionPicker.ts`
   (consumers **must** call `destroy()`), `paneLifecycle.ts`, `duplicateSession.ts`,
   `freshProbe.ts`, `statusDot.ts`. A pane's session pick is pane-local, not a box PATCH.
+- **Layouts** — `layouts.ts` (fetch layer), `layoutsView.ts` (pure: plan, verdicts, words, Previous
+  stage), `layoutsModal.ts` (the manager), `layoutNotice.ts` (the header notice).
 - **Phone** — `phoneMode.ts`, `touchKeys.ts`, `composer.ts`.
 - **Agent switcher** — `agentSwitcher.ts` over pure `agentSwitcherList.ts`,
   `agentSwitcherChord.ts`, `agentSwitcherPreview.ts`, `agentSwitcherCommit.ts`, `ansiStrip.ts`;
