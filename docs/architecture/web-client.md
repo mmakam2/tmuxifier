@@ -37,8 +37,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
   session/window targets, which carry no agent state: that belongs to a pane, and a row is a
   session or a window; `targets: null` in phone mode; besides the voice and lifecycle slots its
-  header has `noticeSlot`, the first of its actions, where `main.ts` mounts a layout's notice,
-  the first thing in the header to give way when it is too narrow),
+  header has `noticeSlot`, the first of its actions, where `main.ts` mounts a layout's notice:
+  a chip, or in a narrow header a marker, and what gives way for it is in `style.css`),
   `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
   never rebuilds while a row is armed or while the create row's name field is open: a refresh
   that arrives meanwhile is held and applied after; the field's keys stop at the field, so the
@@ -251,8 +251,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   drops that layout's checks still out; a rename is not reported): a notice holds the pane as its
   select read it while the create reads the stored layout. `layoutNotice.ts` is the DOM half
   (`buildLayoutNotice(notice, { onKey, onDismiss, pending })`, a view with `setPending` and
-  `destroy`): a chip (`button.pane-notice`, `noticeChip`)
-  that opens a popover (`.pane-notice-pop[role="dialog"]`: `noticeSentence`, the key from
+  `destroy`): a chip (`button.pane-notice`, `noticeChip`, which is also its `title` and its
+  `aria-label`), alone in a `.pane-notice-box`, that opens a popover (`.pane-notice-pop[role="dialog"]`: `noticeSentence`, the key from
   `noticeKey` and a dismiss), every word by `textContent`. Escape closes it only while the focus is
   on the chip or in it (one listener on the notice's own element), and gives the focus back to the
   chip; the popover is focusable but not tabbable (`tabindex="-1"`), so a press on its sentence
@@ -270,20 +270,30 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   notice, a cap pass and `readForLayout`), and the machinery above reads the box, judges, puts the
   window in front and raises the next notice: a pane missing its session, its window and its splits
   takes three presses. No worker's session gets a key. An answer after a sign-out (`layoutEpoch`)
-  does nothing. In `style.css` the chip is the first thing in its header to give way: every rule is
-  scoped to `.pane-header:has(.pane-notice)`, so a header without a notice lays out as before. The
-  identity grows first (`flex: 1000 1 0%`, up to `max-content`), the notice slot takes what is left
-  up to the chip's text, with a 24px stub as its basis and no floor; the slot is one chip high and
-  wraps, so a chip that no longer fits its 18px basis drops to the hidden second line rather than
-  show as a sliver. The dot, the picker (floor: its trigger, not 13ch) and the keys never shrink,
-  the title breaks anywhere so that its floor is one letter, and in a header of 225px or less it
-  goes. Pinned by `test/e2e/layouts.spec.ts` (the notice tests: each of the three
+  does nothing. In `style.css` what gives way for a notice is, in order, the chip's text (down to a
+  marker), the title, then the dot and the state chip together; nothing else is removed, and every
+  rule is scoped to `.pane-header:has(.pane-notice)`, so a header without a notice lays out as
+  before. The identity grows first (`flex: 1000 1 0%`, up to `max-content`) and the notice slot
+  (`width: 18px`, growing) takes what is left. The box is a size container
+  (`container-type: inline-size`; the popover is outside it, so neither its place nor `100cqw` is
+  the box's): the chip sits at its right edge, cut with an ellipsis, and where the box is narrower
+  than 66px (about eight letters, `api gone` whole) it is the marker, 18px wide, a `::before` "!"
+  in the chip's own paint with its text clipped after it. So the chip is text only while the
+  identity is whole. In the identity the title and the address shrink before the trigger
+  (`flex-shrink: 1000`; the picker has no 13ch floor here) and the dot does not shrink. Then, by
+  the header's width, the dot, the title and the state chip go together and the slot is held at
+  18px: no state chip at 206px, an idle or done chip at 261px, working at 288px, any other (blocked
+  with its cause, connecting, stopped) at 372px, the widths where the marker, that chip at its
+  widest, the keys, the dot and a trigger of about 56px stop fitting. A longer trigger is cut by
+  its own ellipsis, never covered. The marker's ring is drawn inside it.
+  Pinned by `test/e2e/layouts.spec.ts` (the notice tests: each of the three
   keys, a key pressed after the thing came back, a worker's session, the key held while its create
   is out and across a header rebuild, the clears, the manager's replace and delete (and a rename
   that keeps it), dismiss and reload, the popover's Escape from the chip, its key and its sentence,
   never from a terminal or from nothing, and its outside press with the terminal's keys and size
-  untouched, a 22-character notice in a pane about 270px wide with and without an agent chip, by
-  bounding boxes, three presses).
+  untouched, a 22-character notice as a marker in panes of about 270px with and without an agent
+  chip, 240px with one and 200px without, by bounding boxes, with its name, title and popover, and
+  as text in two panes at 1440, three presses).
   The Previous stage is what a select or a click on the logo (`#home`) replaced, so a select is
   never a one-way door. `keepPrevious(before, back)` writes it, from the docked panes and their overrides
   (`dockedOverrides`, what `persistStage` writes too), to `sessionStorage` under

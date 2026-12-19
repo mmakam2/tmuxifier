@@ -3,9 +3,14 @@
 // box): a lit chip that opens a small popover with one sentence, the key that creates the missing
 // thing (none for a worker's session) and a dismiss. This is the DOM half only. The words are
 // `noticeChip`, `noticeSentence` and `noticeKey`, and a session or window name in them came from a
-// box, so every one is set with `textContent` (and the chip's title as a property). main.ts decides
-// what the key does and when a notice ends; this builds the parts and keeps the popover's rules:
-//   - the chip opens and closes it (`aria-expanded`). Escape closes it only while the focus is on
+// box, so every one is set with `textContent` (and the chip's title and name as properties). main.ts
+// decides what the key does and when a notice ends; this builds the parts and keeps the popover's
+// rules:
+//   - the chip sits alone in a box (`.pane-notice-box`) that style.css sizes from the header and
+//     queries: where too few letters of the chip would fit, the same button is drawn as a marker
+//     ("!"). Its name (`aria-label`) and title are the whole chip text in both forms, and the text
+//     stays in it. The popover is outside that box, so the box's size never sizes the popover;
+//   - the chip opens and closes the popover (`aria-expanded`). Escape closes it only while the focus is on
 //     the chip or in the popover, and gives the focus back to the chip: the one key listener is on
 //     this notice's own element, so a key typed in a terminal never reaches it. The popover takes
 //     the focus (`tabindex="-1"`: never by Tab), so a press on its sentence leaves the focus in it
@@ -48,10 +53,15 @@ export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): Layo
   chip.type = 'button';
   chip.className = 'pane-notice';
   chip.textContent = noticeChip(n);
-  // The chip cuts a long session name short; its title, a property set as text, gives it whole.
+  // The chip cuts a long session name short, or is drawn as a marker; its title and its name,
+  // properties set as text, give it whole (the marker's "!" is no part of the name).
   chip.title = noticeChip(n);
+  chip.ariaLabel = noticeChip(n);
   chip.setAttribute('aria-haspopup', 'dialog');
   chip.setAttribute('aria-expanded', 'false');
+  const box = document.createElement('span');
+  box.className = 'pane-notice-box';
+  box.append(chip);
 
   const pop = document.createElement('div');
   pop.className = 'pane-notice-pop';
@@ -103,7 +113,7 @@ export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): Layo
   }
   keys.append(dismiss);
   pop.append(text, keys);
-  el.append(chip, pop);
+  el.append(box, pop);
 
   const onDocDown = (e: Event) => {
     if (open && !el.contains(e.target as Node)) close(false);

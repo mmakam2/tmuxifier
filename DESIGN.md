@@ -399,15 +399,18 @@ soft glow around it, no offset ring, and keep their raised-key fill.
   fill + colored text) or dark (chassis + putty).
 - **Header notice** (a selected layout could not bring something back): a lit chip in the
   action colour beside the pane's agent chip, Safety Orange text on a 10% orange wash as the
-  done chip is, in its own case because it names a session. It is the first thing in its header
-  to give way: as the pane narrows the chip is cut with an ellipsis (its whole text stays in its
-  title and its popover) down to a stub of about one letter and the ellipsis, then the label gives
-  way as it always has (and goes in a header of 225px or less), then the stub, which is not drawn
-  at all once it has no room for its ellipsis, never as a sliver. The status dot, the session
-  picker and the header's keys never shrink, and nothing overlaps them at any width where a
-  header without a notice keeps them clear; in a header of 400px or less the chip's side padding
-  drops to 4px so the stub draws its ellipsis whole, and its focus ring is drawn inside it. A
-  header without a notice lays out exactly as it did.
+  done chip is, in its own case because it names a session. It is never left undrawn. Where its
+  header has room for fewer than about eight of its letters (66px) once the label is whole, it is
+  the **marker**: the same key, 18px wide, a single "!" in the chip's own lit paint (border, wash,
+  colour, height and focus ring), never a letter and an ellipsis; its name and title stay the
+  whole text, and it opens the same popover. Wider, the chip is text, cut with an ellipsis. What
+  gives way for it, in order: the chip's text (to the marker), then the label, then the status dot
+  and the agent chip together, by the header's width (206px with no agent chip, 261px beside an
+  idle or done one, 288px beside a working one, 372px beside a blocked or connection chip); the
+  agent chip is back the moment the notice ends or the pane widens. Nothing else is removed; the
+  session picker's trigger and the header's keys are never covered, and a long trigger is cut by
+  its own ellipsis. The focus ring is drawn inside the chip and the marker. A header without a
+  notice lays out exactly as it did.
   Pressing the chip opens a small popover under it, hung from the right edge of the header's keys
   and never wider than the header: overlay lift on panel, one sentence in bone at body size, one
   commit key that creates the missing thing (none for a worker's session; the Layouts manager's

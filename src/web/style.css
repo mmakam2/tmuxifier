@@ -1763,47 +1763,59 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 .pane-header-actions { position: relative; }
 .pane-notice-slot { display: inline-flex; min-width: 0; }
 .pane-notice-slot:empty { display: none; }
-.pane-notice-wrap { display: inline-flex; min-width: 0; }
-/* The chip is the first thing in its header to give way. The identity grows
-   first, up to all it holds, and the chip takes what is left, up to its own
-   text: as the pane narrows the chip is cut (its ellipsis; the whole text is in
-   its title and its popover) down to a stub, then the title gives way as it
-   always has, then the stub goes (below), before anything else moves. The dot,
-   the picker and the keys never shrink. The picker's floor here is its trigger: the
-   13ch floor is room the trigger does not use, and it is what the chip needs.
-   The title (and the target, while it is shown) may break anywhere, so that its
-   floor is one letter, and is cut to one line with an ellipsis as before. All
-   of it is scoped to a header that has a notice: every other header lays out as
-   it did. */
-.pane-header:has(.pane-notice) .pane-header-id { flex: 1000 1 0%; min-width: auto; max-width: max-content; }
+.pane-notice-wrap { display: inline-flex; flex: 1; min-width: 0; }
+/* What gives way for a notice, in this order: the chip's text, down to a
+   marker; then the title; then the dot and the state chip, together. Nothing
+   else is removed, and every rule is scoped to a header that has a notice:
+   every other header lays out as it did.
+   The identity grows first, up to all it holds, and the notice's slot takes
+   what is left; the keys stay at the right edge. The chip sits at the right of
+   its box and is cut with an ellipsis as the box narrows (its whole text is its
+   name, its title and its popover's), and where the box has room for fewer
+   than about eight letters (66px: "api gone" whole) it is the marker: the same
+   button, 18px wide, a "!" in its own paint, its text still in it past the
+   clip. So the chip is text only while the identity is whole, and the title
+   shrinks only once the chip is the marker. In the identity the title (and the
+   address, while shown) shrinks before the trigger, and the dot does not
+   shrink. The picker's 13ch floor is room the trigger does not use, so here it
+   has none. */
+.pane-header:has(.pane-notice) .pane-header-id { flex: 1000 1 0%; max-width: max-content; }
 .pane-header:has(.pane-notice) .pane-header-id > .dot { flex: none; }
-.pane-header:has(.pane-notice) .pane-title { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
-@container (width > 520px) {
-  .pane-header:has(.pane-notice) .pane-target { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
+.pane-header:has(.pane-notice) :is(.pane-title, .pane-target) { flex-shrink: 1000; }
+.pane-header:has(.pane-notice) .session-picker { min-width: 0; }
+.pane-header:has(.pane-notice) .pane-header-actions { flex: 1 1 auto; justify-content: flex-end; }
+.pane-header:has(.pane-notice) .pane-notice-slot { flex: 1 0 auto; width: 18px; }
+.pane-notice-box { display: flex; flex: 1; min-width: 0; justify-content: flex-end; container-type: inline-size; }
+@container (width < 66px) {
+  .pane-notice-box .pane-notice { width: 18px; padding-inline: 0; text-overflow: clip; }
+  .pane-notice-box .pane-notice::before { content: '!'; display: inline-block; width: 100%; text-align: center; }
 }
-.pane-header:has(.pane-notice) .session-picker { min-width: auto; }
-.pane-header:has(.pane-notice) .pane-header-actions { flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
-.pane-header:has(.pane-notice) .pane-header-actions > :not(.pane-notice-slot) { flex: none; }
-.pane-header:has(.pane-notice) .pane-notice-slot { flex: 1 1 auto; width: 24px; min-width: 0; max-width: max-content; height: calc(1lh + 4px); flex-wrap: wrap; overflow: hidden; }
-/* A chip with no room left for its ellipsis is not drawn at all, never as a
-   sliver: the slot is one chip high and wraps, its empty first item holds that
-   line, and a chip that no longer fits its 18px basis drops to the second line,
-   out of sight, until the pane widens. Its ring is drawn inside it, where the
-   slot cannot cut it off. */
-.pane-header:has(.pane-notice) .pane-notice-slot::before { content: ''; height: 100%; }
-.pane-header:has(.pane-notice) .pane-notice-wrap { flex: 1 0 18px; max-width: max-content; }
+/* Then, by the header's width, the dot, the title and the state chip go
+   together, and the chip stays the marker (the room they leave goes to the
+   identity, not to the chip). Each width is where the marker, that state
+   chip at its widest, the keys, the dot and a trigger of about 56px ("0:
+   claude") stop fitting with the title at nothing: no state chip 206px; idle
+   or done (48px) 261px; working (75px) 288px; any other (blocked with its
+   cause, connecting, stopped: up to 159px) 372px. A narrower trigger leaves
+   room unused; a longer one is cut by its own ellipsis, never covered. */
+@container (max-width: 206px) {
+  .pane-header:has(.pane-notice) :is(.pane-header-id > .dot, .pane-title, .pane-header-actions > .pane-chip) { display: none; }
+  .pane-header:has(.pane-notice) .pane-notice-slot { max-width: 18px; }
+}
+@container (max-width: 261px) {
+  .pane-header:has(.pane-notice):has(> .pane-header-actions > .pane-chip:not([hidden])) :is(.pane-header-id > .dot, .pane-title, .pane-header-actions > .pane-chip) { display: none; }
+  .pane-header:has(.pane-notice):has(> .pane-header-actions > .pane-chip:not([hidden])) .pane-notice-slot { max-width: 18px; }
+}
+@container (max-width: 288px) {
+  .pane-header:has(.pane-notice):has(> .pane-header-actions > .pane-chip:not([hidden], .chip-agent-idle, .chip-agent-done)) :is(.pane-header-id > .dot, .pane-title, .pane-header-actions > .pane-chip) { display: none; }
+  .pane-header:has(.pane-notice):has(> .pane-header-actions > .pane-chip:not([hidden], .chip-agent-idle, .chip-agent-done)) .pane-notice-slot { max-width: 18px; }
+}
+@container (max-width: 372px) {
+  .pane-header:has(.pane-notice):has(> .pane-header-actions > .pane-chip:not([hidden], .chip-agent-idle, .chip-agent-done, .chip-agent-working)) :is(.pane-header-id > .dot, .pane-title, .pane-header-actions > .pane-chip) { display: none; }
+  .pane-header:has(.pane-notice):has(> .pane-header-actions > .pane-chip:not([hidden], .chip-agent-idle, .chip-agent-done, .chip-agent-working)) .pane-notice-slot { max-width: 18px; }
+}
+/* The chip's ring is drawn inside it, so the marker's is whole too. */
 .pane-notice:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
-/* In a header this narrow the chip is a stub or close to one: less padding
-   leaves its ellipsis room to be drawn whole. */
-@container (max-width: 400px) {
-  .pane-header .pane-notice { padding-inline: 4px; }
-}
-/* Narrower still the title goes, as a header without a notice has taken its
-   own to nothing by then: its one-letter floor is room the picker and the keys
-   need once the dot keeps its size. */
-@container (max-width: 225px) {
-  .pane-header:has(.pane-notice) .pane-title { display: none; }
-}
 .pane-notice {
   max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 1px 7px; border-radius: 4px;

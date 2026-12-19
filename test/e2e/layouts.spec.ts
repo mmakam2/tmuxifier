@@ -2326,7 +2326,8 @@ test('the notice popover takes nothing from the terminal and closes on Escape or
 
 // The parts of a pane's header, each as its left and right edges from the pane's left edge and its
 // width (to a tenth of a pixel), with the pane's width; null for a part the header does not have or
-// does not draw (a hidden one has no box).
+// does not draw (a hidden one has no box). `form` is how the notice is drawn: the marker draws a "!"
+// before its text, the text chip does not; `inHeader` is whether the notice lies inside its header.
 type Edge = { left: number; right: number; width: number };
 async function headerBoxes(pane: Locator) {
   return pane.evaluate((el) => {
@@ -2338,19 +2339,19 @@ async function headerBoxes(pane: Locator) {
       const b = n.getBoundingClientRect();
       return { left: r(b.left - p.left), right: r(b.right - p.left), width: r(b.width) };
     };
-    // Whether the chip is drawn: inside its slot, not on the slot's hidden second line.
     const chip = el.querySelector('.pane-header .pane-notice');
-    const slot = el.querySelector('.pane-header .pane-notice-slot');
-    let chipDrawn: boolean | null = null;
-    if (chip && slot) {
+    const header = el.querySelector('.pane-header')!.getBoundingClientRect();
+    let form: 'marker' | 'text' | null = null;
+    let inHeader: boolean | null = null;
+    if (chip) {
+      form = getComputedStyle(chip, '::before').content === '"!"' ? 'marker' : 'text';
       const c = chip.getBoundingClientRect();
-      const s = slot.getBoundingClientRect();
-      chipDrawn = c.top >= s.top - 0.5 && c.bottom <= s.bottom + 0.5 && c.left >= s.left - 0.5 && c.right <= s.right + 0.5;
+      inHeader = c.width > 0 && c.top >= header.top - 0.5 && c.bottom <= header.bottom + 0.5;
     }
     return {
-      pane: r(p.width), dot: one('.dot'), title: one('.pane-title'), picker: one('.session-picker'),
-      trigger: one('.session-picker-trigger'), chip: one('.pane-notice'), agent: one('.pane-chip'),
-      voice: one('.pane-voice-slot'), refresh: one('.pane-refresh'), undock: one('.pane-undock'), chipDrawn,
+      pane: r(p.width), dot: one('.pane-header-id > .dot'), title: one('.pane-title'), picker: one('.session-picker'),
+      trigger: one('.session-picker-trigger'), chip: one('.pane-notice'), agent: one('.pane-header-actions > .pane-chip'),
+      voice: one('.pane-voice-slot'), refresh: one('.pane-refresh'), undock: one('.pane-undock'), form, inHeader,
     };
   });
 }
@@ -2371,25 +2372,35 @@ function clashes(b: Awaited<ReturnType<typeof headerBoxes>>): string[] {
   return out;
 }
 
-// Two panes of one box side by side at 900 wide, each about 270 px, both on the box's own session:
-// the second has the notice of a 22-character session that ended. The chip is the first thing in
-// its header to give way: it is drawn cut with an ellipsis (its title keeps the whole text), the dot
-// keeps its size, and the chip, the picker's trigger and the keys stay inside the pane, clear of one
-// another, with or without an agent chip beside them. The first pane's header is the same with the
-// notice up and once it is dismissed, and the second's, without its notice, measures as the first.
-for (const withAgent of [false, true]) {
-  test(`a long notice in a narrow pane gives way first${withAgent ? ', beside an agent chip' : ''}`, async ({ page }) => {
+// Two panes of one box side by side, both on the box's own session: the second has the notice of a
+// 22-character session that ended. Where fewer than about eight letters of the chip would fit, the
+// notice is a marker: the same button, 18px wide, a "!", its whole text its name and its title, and
+// it opens the same popover, inside the window. What gives way for it after its text is the title,
+// then the dot and the state chip together: in a header too narrow for the marker and the agent chip
+// the agent chip is not drawn, while the plain pane's header beside it still draws its own. At every
+// one of these widths the notice is drawn inside the pane, and the dot, the trigger, the agent chip
+// and the keys it draws are inside the pane and clear of one another. The plain pane's header is
+// the same with the notice up and once it is dismissed, and the second's, without its notice,
+// measures as the first (its agent chip back). Two panes at 1440 draw the text chip.
+const NARROW = [
+  { viewport: 900, about: 270, withAgent: false, pane: [255, 290], dot: true },
+  { viewport: 900, about: 270, withAgent: true, pane: [255, 290], dot: false },
+  { viewport: 840, about: 240, withAgent: true, pane: [230, 255], dot: false },
+  { viewport: 760, about: 200, withAgent: false, pane: [190, 215], dot: false },
+] as const;
+for (const c of NARROW) {
+  test(`a notice in a pane of about ${c.about} px is a marker${c.withAgent ? ', and the agent chip gives way for it' : ''}`, async ({ page }) => {
     test.setTimeout(150000);
     const long = 'layout-narrow-e2e-0001';
     expect(long).toHaveLength(22);
     let agents: AgentPaneLayout | null = null;
-    if (withAgent) {
+    if (c.withAgent) {
       agents = buildAgentPanes(configured);
       writePaneMarker(configured, agents.one.pane, 'ready', now(), 'stop');
     }
     const ready = (pane: Locator) => expect(pane.locator('.xterm-rows')).toContainText(/[#$%>]|AGENT_WINDOW_ONE/, { timeout: 15000 });
     onBox(`tmux kill-session -t '=${long}' 2>/dev/null; tmux new-session -d -s '${long}'`);
-    await page.setViewportSize({ width: 900, height: 800 });
+    await page.setViewportSize({ width: c.viewport, height: 800 });
     await login(page);
     try {
       const panes = page.locator('.stage-pane');
@@ -2417,29 +2428,63 @@ for (const withAgent of [false, true]) {
       await expect(plain.locator('.pane-notice')).toHaveCount(0);
       await expect(currentRow(noticed)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
       await expect(currentRow(plain)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
-      if (withAgent) {
+      const stateChip = (p: Locator) => p.locator('.pane-header-actions > .pane-chip');
+      if (c.withAgent) {
         // Done until this page has seen it, then idle: measured once both chips say the same.
-        for (const p of [plain, noticed]) await expect(p.locator('.pane-chip')).toHaveText(/^idle$/i, { timeout: 40000 });
+        for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText(/^idle$/i, { timeout: 40000 });
       }
       await page.waitForTimeout(300);
 
       const b = await headerBoxes(noticed);
-      console.log(`narrow header with its notice${withAgent ? ' and an agent chip' : ''}: ${JSON.stringify(b)}`);
-      expect(b.pane).toBeGreaterThan(255);
-      expect(b.pane).toBeLessThan(290);
-      expect(b.dot?.width ?? 0).toBeGreaterThan(0);
-      expect(b.chip?.width ?? 0).toBeGreaterThan(0);
-      expect(b.chipDrawn).toBe(true);
-      if (withAgent) expect(b.agent?.width ?? 0).toBeGreaterThan(0);
+      console.log(`header with its notice at ${c.viewport}${c.withAgent ? ', with an agent chip' : ''}: ${JSON.stringify(b)}`);
+      expect(b.pane).toBeGreaterThan(c.pane[0]);
+      expect(b.pane).toBeLessThan(c.pane[1]);
+      expect(b.form).toBe('marker');
+      expect(b.inHeader).toBe(true);
+      expect(b.chip?.width ?? 0).toBeCloseTo(18, 0);
       expect(clashes(b)).toEqual([]);
+      if (c.dot) expect(b.dot?.width ?? 0).toBeGreaterThan(0);
+      else expect(b.dot).toBeNull();
+      if (c.withAgent) {
+        expect(b.agent).toBeNull();
+        await expect(stateChip(plain)).toBeVisible();
+        expect((await headerBoxes(plain)).agent?.width ?? 0).toBeGreaterThan(0);
+      }
+      // The marker is the chip: its name and its title are the whole text, which it still holds.
+      await expect(n.chip).toHaveAccessibleName(`${long} gone`);
       await expect(n.chip).toHaveAttribute('title', `${long} gone`);
-      expect(await n.chip.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+      await expect(n.chip).toHaveText(`${long} gone`);
+      await expect(n.chip).toHaveAttribute('aria-haspopup', 'dialog');
+      await openNotice(noticed);
+      const pop = (await n.pop.boundingBox())!;
+      const view = page.viewportSize()!;
+      expect(pop.x).toBeGreaterThanOrEqual(0);
+      expect(pop.y).toBeGreaterThanOrEqual(0);
+      expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+      expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+      await expect(n.text).toContainText(long);
+      await page.keyboard.press('Escape');
+      await expect(n.pop).toBeHidden();
+      await expect(n.chip).toHaveAttribute('aria-expanded', 'false');
 
       const plainWith = await headerBoxes(plain);
-      console.log(`narrow header with no notice: ${JSON.stringify(plainWith)}`);
+      console.log(`header with no notice at ${c.viewport}: ${JSON.stringify(plainWith)}`);
+      if (c.viewport === 900 && !c.withAgent) {
+        // Wide, the chip is text: there is room for all of it the header can show.
+        await page.setViewportSize({ width: 1440, height: 800 });
+        await expect.poll(async () => (await headerBoxes(noticed)).form).toBe('text');
+        const wide = await headerBoxes(noticed);
+        console.log(`header with its notice at 1440: ${JSON.stringify(wide)}`);
+        expect(wide.chip?.width ?? 0).toBeGreaterThan(100);
+        expect(clashes(wide)).toEqual([]);
+        await page.setViewportSize({ width: c.viewport, height: 800 });
+        await expect.poll(async () => (await headerBoxes(noticed)).form).toBe('marker');
+        await page.waitForTimeout(300);
+      }
       await openNotice(noticed);
       await n.dismiss.click();
       await expect(noticed.locator('.pane-notice')).toHaveCount(0);
+      if (c.withAgent) await expect(stateChip(noticed)).toBeVisible();
       await page.waitForTimeout(300);
       expect(await headerBoxes(plain)).toEqual(plainWith);
       expect(await headerBoxes(noticed)).toEqual(plainWith);
