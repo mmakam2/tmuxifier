@@ -160,11 +160,20 @@ const ackedSeen = new Map<string, number>();
 const seenHold = createSeenHold();
 // The check of each pane a layout select placed (applyLayout, runLayoutChecks),
 // keyed by pane id, in the order they were made. `hold` is its pending seen
-// hold; `busy` is true while its window route is out. Checks not yet judged on
-// a read of their box made after the select are also in layoutUnread.
+// hold; `busy` is true while its own window route is out. A check waiting for a
+// read of its box that began after it was made, and after the box's last layout
+// window route answered, is also in layoutUnread.
 interface LayoutCheck { layoutId: string; slot: string; saved: LayoutPane; hold: number; until: number; busy: boolean }
 const layoutChecks = new Map<string, LayoutCheck>();
 const layoutUnread = new Set<LayoutCheck>();
+// The boxes a layout window route is out on, whoever sent it and whether or not
+// its check is still in layoutChecks: only its answer takes the box off.
+const layoutRoutesOut = new Set<string>();
+// Boxes whose checks wait for a read nobody has asked for yet (after a 409): the
+// next pass asks for it.
+const layoutReadWanted = new Set<string>();
+// Bumped by teardownWorkspace: an answer or a read of an earlier sign-in does nothing.
+let layoutEpoch = 0;
 let layoutCheckTimer: ReturnType<typeof setTimeout> | null = null;
 // The agent switcher (agentSwitcher.ts). Its document listeners live for the
 // page's lifetime, so it is created once (renderDashboard re-runs on re-login).
@@ -917,12 +926,13 @@ function fastStatusPoll(id: string, everyMs = 3000, timeoutMs = 180000) {
 // On-demand refresh for controls that must be current the instant they are
 // used, rather than within the two 30s intervals above: POST /api/boxes/:id/probe
 // re-probes one box and this folds the answer into the snapshot everything
-// renders from. Its only caller today is the pane header's session/window
-// dropdown — a window opened on the box with `prefix-c` was invisible there for
-// up to a minute, which is exactly when the operator goes looking for it.
-// freshProbe.ts owns the single-flight/freshness/wait-cap policy, so a pointer
-// crossing the control repeatedly still costs at most one probe every few
-// seconds.
+// renders from. Its callers: the pane header's session/window dropdown — a
+// window opened on the box with `prefix-c` was invisible there for up to a
+// minute, which is exactly when the operator goes looking for it — a duplicate
+// pane's dock, and a layout select's checks (readForLayout, `fresh`: a probe
+// that begins after the call). freshProbe.ts owns the single-flight/freshness/
+// wait-cap policy, so a pointer crossing the control repeatedly still costs at
+// most one probe every few seconds.
 const freshProbe = createFreshProbe({
   freshMs: 3000,
   probe: async (id) => {
@@ -1667,8 +1677,10 @@ async function selectTarget(id: string, t: SessionTarget) {
   // The create row opens its own field in the picker and is never a pick.
   if (t.kind === 'create') return;
   // Any other row moves this pane, so what a layout select would still put in front here is
-  // dropped first, with its seen hold.
+  // dropped first, with its seen hold; a window pick moves every pane on that session, so
+  // theirs go too. The operator's latest act wins.
   dropLayoutCheck(id);
+  if (t.kind === 'window') dropLayoutChecksShowing(boxOfInstance(id), t.session);
   // A start row is an action, not a place: its session is '' until the start answers.
   if (t.kind === 'start') { await startWorker(id, t); return; }
   const crossing = attachedSession(id) !== t.session;
@@ -3102,6 +3114,8 @@ function openPaneOnSession(boxId: string, session: string) {
 // path, so the hold always ends with a later applied series. A pane that is
 // already focused only docks: no hold, select or refresh.
 async function jumpToTarget(t: JumpTarget, dock: () => void): Promise<void> {
+  // The operator's latest act wins: no layout check moves a pane on that session afterwards.
+  dropLayoutChecksShowing(t.boxId, t.session);
   // Already tmux's focused pane: the window in front does not move, so what the
   // series says is visible is true, and there is nothing to refresh or hold. A
   // dock that throws is answered as on the other path.
@@ -3194,43 +3208,45 @@ function dockSwitcherTarget(boxId: string, session: string) {
   repaintStage();
 }
 
-// The check of a pane a layout select placed: once a read of its box made after the select has
-// answered, put the window the layout was saved with in front, through the window route a pick in
-// the pane's dropdown uses. Nothing else is sent to a box. judgePane (layoutsView.ts) decides,
-// against the box's status, or for the Host Shell against its pane places (all of them, agent or
-// not: liveOfLocal). Each check holds its box's seen reports from before the select's repaint
-// (seenHold.beginPending), and every way out of a check ends that hold exactly once:
-//   - the pane left the stage or shows another session, the time is up (HOLD_MAX_MS), the verdict
-//     needs no select, the route failed, or something threw: cancel;
+// The check of a pane a layout select placed: once a read of its box that began after the check
+// was made, and after the box's last layout window route answered, has answered, put the window
+// the layout was saved with in front, through the window route a pick in the pane's dropdown uses.
+// judgePane (layoutsView.ts) decides, against the box's status, or for the Host Shell against its
+// pane places (all of them, agent or not: liveOfLocal). Each check holds its box's seen reports
+// from before the select's repaint (seenHold.beginPending), and every way out of a check ends that
+// hold exactly once:
+//   - the pane left the stage or shows another session, the time is up (HOLD_MAX_MS from the
+//     select, unless its own route is out), the verdict needs no select, the route failed, a 409
+//     came at or after the cap, or something threw: cancel;
 //   - the route put the window in front: settle (the hold then waits for a series fetched after
-//     it that shows that window in front, pollStatusAfter); a 409 (setup running) leaves it
-//     pending for the next pass, as does a box that has not answered;
-//   - dropped from outside (another select, a pick in its dropdown, a teardown): the dropper
-//     cancels, and a route answer that arrives later does nothing.
+//     it that shows that window in front, pollStatusAfter);
+//   - dropped from outside (another select, the Previous stage, a pick or a jump on that session,
+//     a teardown): the dropper cancels, and a route answer that arrives later touches no check.
+// A 409 before the cap leaves the check for a read the next pass asks for, never at once.
 // The window is given to the hold before the route is sent (setWindow ignores a settled entry).
-// One window route per box at a time, in the order the checks were made: the seen hold takes a
-// box to run its selects in that order. Passes run on each status or series applied and at the
-// cap; a pass takes the checks in the order they were made.
+// One layout window route per box at a time (layoutRoutesOut), whichever check sent it: the seen
+// hold takes a box to run its selects in order, and the server does not order two commands over
+// one connection. Every answer, a late one included, takes the box off and has its remaining
+// checks read the box again (readForLayout) before any of them is judged. Passes run on each
+// status or series applied, on those reads and at the cap, and take the checks in the order they
+// were made.
 function runLayoutChecks(): void {
-  const busy = new Set<string>();
-  for (const [iid, check] of layoutChecks) if (check.busy) busy.add(boxOfInstance(iid));
   for (const [iid, check] of [...layoutChecks]) {
     const box = boxOfInstance(iid);
-    if (busy.has(box)) continue;
     try {
-      if (!panesOf(stageRoot).includes(iid) || paneAgentSession(iid) !== check.saved.session || Date.now() >= check.until) {
+      if (!panesOf(stageRoot).includes(iid) || paneAgentSession(iid) !== check.saved.session || (!check.busy && Date.now() >= check.until)) {
         dropLayoutCheck(iid);
         continue;
       }
-      if (layoutUnread.has(check)) continue;
+      if (check.busy || layoutRoutesOut.has(box) || layoutUnread.has(check)) continue;
       const local = box === LOCAL_BOX;
       const live = local ? liveOfLocal(placesOf(LOCAL_BOX)) : liveOfStatus(latestStatus[box]);
       const v = judgePane(check.saved, live, { configured: ownSessionOf(box), local });
       if (v.pending) continue;
       if (v.select) {
-        check.busy = true;
-        busy.add(box);
         seenHold.setWindow(box, check.hold, check.saved.session, v.select);
+        check.busy = true;
+        layoutRoutesOut.add(box);
         void selectLayoutWindow(iid, check, v.select);
         continue;
       }
@@ -3238,17 +3254,48 @@ function runLayoutChecks(): void {
       if (v.notice) raiseLayoutNotice(iid, check, v.notice);
     } catch {
       // Whatever threw, the check ends here and its hold with it. Had its route been sent, the
-      // answer would find the check gone and do nothing.
+      // answer would find the check gone and touch nothing but its box's route record.
       dropLayoutCheck(iid);
     }
   }
+  for (const box of [...layoutReadWanted]) {
+    layoutReadWanted.delete(box);
+    readForLayout(box);
+  }
 }
 
-// A check's window route and what its answer does. The answer acts only for the check that sent
-// it: a check dropped meanwhile had its hold cancelled by whoever dropped it, and the pane may have
-// a newer check with a hold of its own.
+// A fresh read of a box for the checks of it that wait for one: the probe the pane dropdown uses,
+// asked to begin after this call (`fresh`: no freshness window, never one already in flight), or
+// for the Host Shell, which has no probe, its series, the server's history, which can predate the
+// call. The checks waiting now are judged once it answers; a failed read leaves them the status in
+// hand. Never while a layout window route is out on the box: its answer asks again.
+function readForLayout(box: string): void {
+  if (layoutRoutesOut.has(box)) return;
+  const waiting = [...layoutChecks].filter(([iid, c]) => boxOfInstance(iid) === box && layoutUnread.has(c)).map(([, c]) => c);
+  if (!waiting.length) return;
+  const epoch = layoutEpoch;
+  const read = box === LOCAL_BOX ? trackFleet(pollHealth()) : freshProbe.refresh(box, { fresh: true });
+  void read.catch(() => { /* judged on what is in hand */ }).then(() => {
+    if (epoch !== layoutEpoch) return;
+    for (const c of waiting) layoutUnread.delete(c);
+    runLayoutChecks();
+  });
+}
+
+// The checks of a box wait for a read again: something may have moved its windows.
+function unreadLayoutChecks(box: string): void {
+  for (const [iid, c] of layoutChecks) if (boxOfInstance(iid) === box) layoutUnread.add(c);
+}
+
+// A check's window route and what its answer does. The box comes off layoutRoutesOut on every
+// answer; the check is touched only if it is still the pane's check (one dropped meanwhile had its
+// hold cancelled by whoever dropped it, and the pane may have a newer check with a hold of its
+// own). Then the box's remaining checks read the box again, except after a 409 of a check before
+// its cap: setup is running there, so its read waits for the next pass rather than resending at
+// once.
 async function selectLayoutWindow(iid: string, check: LayoutCheck, windowId: string): Promise<void> {
   const box = boxOfInstance(iid);
+  const epoch = layoutEpoch;
   let answer: 'ok' | 'again' | 'failed' = 'failed';
   try {
     if (box === LOCAL_BOX) await api.localSelectWindow(windowId);
@@ -3257,13 +3304,22 @@ async function selectLayoutWindow(iid: string, check: LayoutCheck, windowId: str
   } catch (e) {
     if (statusOf(e) === 409) answer = 'again';
   }
-  if (layoutChecks.get(iid) !== check) return;
-  if (answer === 'again') { check.busy = false; return; }
-  layoutChecks.delete(iid);
-  if (answer === 'ok') {
-    seenHold.settle(box, check.hold, true, Date.now());
-    void pollStatusAfter();
-  } else seenHold.cancel(box, check.hold);
+  if (epoch !== layoutEpoch) return; // signed out: the record went with the workspace
+  layoutRoutesOut.delete(box);
+  unreadLayoutChecks(box);
+  if (layoutChecks.get(iid) === check) {
+    check.busy = false;
+    if (answer === 'again' && Date.now() < check.until) {
+      layoutReadWanted.add(box);
+      return;
+    }
+    layoutChecks.delete(iid);
+    if (answer === 'ok') {
+      seenHold.settle(box, check.hold, true, Date.now());
+      void pollStatusAfter();
+    } else seenHold.cancel(box, check.hold);
+  }
+  readForLayout(box);
 }
 
 // A pane's check ends without a select, with its hold.
@@ -3274,10 +3330,19 @@ function dropLayoutCheck(iid: string): void {
   seenHold.cancel(boxOfInstance(iid), check.hold);
 }
 
-// Every check ends, with its hold, and the cap's pass with them.
+// The checks of every docked pane that shows `session` of `box` end, with their holds.
+function dropLayoutChecksShowing(box: string, session: string): void {
+  for (const iid of [...layoutChecks.keys()]) {
+    if (boxOfInstance(iid) === box && panesOf(stageRoot).includes(iid) && paneAgentSession(iid) === session) dropLayoutCheck(iid);
+  }
+}
+
+// Every check ends, with its hold, and the cap's pass with them. A route still out keeps its box
+// in layoutRoutesOut until it answers.
 function clearLayoutChecks(): void {
   for (const iid of [...layoutChecks.keys()]) dropLayoutCheck(iid);
   layoutUnread.clear();
+  layoutReadWanted.clear();
   if (layoutCheckTimer) clearTimeout(layoutCheckTimer);
   layoutCheckTimer = null;
 }
@@ -3287,9 +3352,10 @@ function raiseLayoutNotice(_iid: string, _check: LayoutCheck, _notice: Notice): 
 
 // A saved layout's select, from the Layouts manager (layoutsModal.ts): the stage becomes the
 // layout's arrangement in one repaint. layoutsView.ts's planSelect decides which pane each slot
-// takes; this only carries the plan out, and nothing here touches a box: no PATCH, no create
-// route, no command. Each pane opens on its session through the pane-local override, as a pick in
-// its dropdown does (switchPaneSession), and the attach is the one any opening pane makes.
+// takes; this only carries the plan out, and it writes nothing: no PATCH, no create route. Each
+// pane opens on its session through the pane-local override, as a pick in its dropdown does
+// (switchPaneSession), and the attach is the one any opening pane makes. What it runs on a box
+// beyond that is its checks' reads and window selects (runLayoutChecks).
 //   - A pane already on the wanted box and session, docked or parked, is used as it is.
 //   - A pane that must change session (`reset`) has its terminal closed first, or ensureTab would
 //     reuse it on the old one; a fresh pane id has no terminal yet and opens on the repaint.
@@ -3299,7 +3365,8 @@ function raiseLayoutNotice(_iid: string, _check: LayoutCheck, _notice: Notice): 
 // The Host Shell is a known box (LOCAL_BOX), or planSelect would drop its slot.
 // Then each placed pane gets a check (runLayoutChecks), made before the repaint with a pending seen
 // hold of its box: the repaint reports what the series in hand shows in front, which is the window
-// each session had before the select, not the one its check may yet put there.
+// each session had before the select, not the one its check may yet put there. The cap is the
+// stage's: every check of it ends HOLD_MAX_MS after the select unless its own route is out then.
 function applyLayout(layout: Layout): void {
   const docked = panesOf(stageRoot);
   const plan = planSelect({
@@ -3344,16 +3411,9 @@ function applyLayout(layout: Layout): void {
     made.push([a.iid, check]);
   }
   repaintStage();
-  // One fresh read per box: the probe the pane dropdown uses (one flight per box), or for the Host
-  // Shell, which has no probe, its series. A check is judged on it, never on what was in hand
-  // before the select.
-  for (const box of new Set(made.map(([iid]) => boxOfInstance(iid)))) {
-    const read = box === LOCAL_BOX ? trackFleet(pollHealth()) : freshProbe.refresh(box);
-    void read.catch(() => { /* a read that failed: the check judges what is in hand, or waits */ }).then(() => {
-      for (const [iid, check] of made) if (boxOfInstance(iid) === box) layoutUnread.delete(check);
-      runLayoutChecks();
-    });
-  }
+  // One fresh read per box (readForLayout); a box with a layout window route still out reads once
+  // that route answers.
+  for (const box of new Set(made.map(([iid]) => boxOfInstance(iid)))) readForLayout(box);
   layoutCheckTimer = setTimeout(runLayoutChecks, HOLD_MAX_MS);
   if (plan.dropped.length > 0) {
     const gone = [...new Set(plan.dropped.map((slot) => layout.panes[slot]?.boxName).filter((n): n is string => !!n))];
@@ -5744,6 +5804,8 @@ window.addEventListener('focus', () => { void hostSudoPrompt?.check(); });
 function teardownWorkspace(): void {
   if (pollInterval) clearInterval(pollInterval);
   clearLayoutChecks();
+  layoutRoutesOut.clear(); // an answer still out finds layoutEpoch moved on and does nothing
+  layoutEpoch += 1;
   agentMailEnabled = false; // a signed-out page offers no messaging; the next sign-in reads it again
   agentSwitcher?.cancel(); // body-mounted, so the #app re-render would not drop it
   lastFocusPair = '';

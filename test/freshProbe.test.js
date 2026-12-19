@@ -114,3 +114,106 @@ test('waitMs caps how long a caller waits, without cancelling the probe', async 
   await h.fp.refresh('b1');
   expect(h.calls).toEqual(['b1']);
 });
+
+// `fresh: true` is for a caller that must judge on a read that began after its call (a layout
+// select's check, after a window route of its own may have moved the box): no freshness window,
+// and a probe already in flight, which began earlier, is not shared. A new one begins after it.
+test('a fresh refresh probes inside the freshness window', async () => {
+  const h = harness({ freshMs: 2000 });
+  const a = h.fp.refresh('b1');
+  h.pending[0].resolve();
+  await a;
+  h.tick(10);
+  let done = false;
+  const b = h.fp.refresh('b1', { fresh: true }).then(() => { done = true; });
+  expect(h.calls).toEqual(['b1', 'b1']);
+  await Promise.resolve();
+  expect(done).toBe(false);
+  h.pending[1].resolve();
+  await b;
+  expect(done).toBe(true);
+});
+
+test('a fresh refresh does not share a probe in flight: its own begins once that one lands', async () => {
+  const h = harness();
+  let plainDone = false;
+  let freshDone = false;
+  const a = h.fp.refresh('b1').then(() => { plainDone = true; });
+  const b = h.fp.refresh('b1', { fresh: true }).then(() => { freshDone = true; });
+  expect(h.calls).toEqual(['b1']);
+  h.pending[0].resolve();
+  await a;
+  await Promise.resolve();
+  expect(h.calls).toEqual(['b1', 'b1']);
+  expect(freshDone).toBe(false);
+  h.pending[1].resolve();
+  await b;
+  expect(plainDone && freshDone).toBe(true);
+  expect(h.calls).toEqual(['b1', 'b1']);
+});
+
+test('a fresh refresh begins after a failed probe in flight too', async () => {
+  const h = harness();
+  const a = h.fp.refresh('b1');
+  const b = h.fp.refresh('b1', { fresh: true });
+  h.pending[0].reject(new Error('unreachable'));
+  await a;
+  await Promise.resolve();
+  expect(h.calls).toEqual(['b1', 'b1']);
+  h.pending[1].resolve();
+  await expect(b).resolves.toBeUndefined();
+});
+
+// Two fresh callers while a probe is in flight: the probe waiting to begin has begun after both
+// calls, so both take it, and only one more probe is made.
+test('fresh refreshes made while one waits to begin share the probe that waits', async () => {
+  const h = harness();
+  const a = h.fp.refresh('b1');
+  const b = h.fp.refresh('b1', { fresh: true });
+  const c = h.fp.refresh('b1', { fresh: true });
+  h.pending[0].resolve();
+  await a;
+  await Promise.resolve();
+  expect(h.calls).toEqual(['b1', 'b1']);
+  h.pending[1].resolve();
+  await Promise.all([b, c]);
+  expect(h.calls).toEqual(['b1', 'b1']);
+});
+
+// Everyone else keeps the old rules: while a fresh probe waits to begin, a plain refresh joins
+// the probe in flight; once the fresh one is in flight, a plain refresh joins it; and a fresh
+// probe that landed counts as fresh for a plain refresh.
+test('a plain refresh beside a fresh one keeps single-flight and the freshness window', async () => {
+  const h = harness({ freshMs: 2000 });
+  const first = h.fp.refresh('b1');
+  const fresh = h.fp.refresh('b1', { fresh: true });
+  let plainDone = false;
+  const plain = h.fp.refresh('b1').then(() => { plainDone = true; });
+  expect(h.calls).toEqual(['b1']);
+  h.pending[0].resolve();
+  await Promise.all([first, plain]);
+  expect(plainDone).toBe(true);
+  await Promise.resolve();
+  expect(h.calls).toEqual(['b1', 'b1']);
+  const joined = h.fp.refresh('b1');
+  expect(h.calls).toEqual(['b1', 'b1']);
+  h.pending[1].resolve();
+  await Promise.all([fresh, joined]);
+  h.tick(1999);
+  await h.fp.refresh('b1');
+  expect(h.calls).toEqual(['b1', 'b1']);
+});
+
+test('a fresh refresh still honours waitMs, without cancelling its probe', async () => {
+  const h = harness();
+  const a = h.fp.refresh('b1');
+  let capped = false;
+  const b = h.fp.refresh('b1', { fresh: true, waitMs: 5 }).then(() => { capped = true; });
+  await b;
+  expect(capped).toBe(true);
+  h.pending[0].resolve();
+  await a;
+  await Promise.resolve();
+  expect(h.calls).toEqual(['b1', 'b1']);
+  h.pending[1].resolve();
+});
