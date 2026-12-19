@@ -311,7 +311,7 @@ function muxStale(stderr) {
 // them could visually rearrange its own dropdown row against the rows around it.
 // Display-spoofing rather than injection, but the same posture: refuse it at the
 // parse boundary rather than downstream.
-const cleanWindowName = (s) => s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 64);
+export const cleanWindowName = (s) => s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 64);
 
 // The probe's own "tmux is not installed" sentinel, which it emits on a line of
 // its own. Matched as a WHOLE LINE rather than anywhere in stdout: window names

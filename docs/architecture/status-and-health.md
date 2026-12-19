@@ -23,7 +23,7 @@ a change to a module updates its entry here in the same commit.
   Pane rows with no session rows are an unknown listing (no `panes`), not an empty box. Numbers
   and names from box output drop, never rewritten: a window or pane index that is not a plain
   decimal of at most 6 digits drops its row, a marker whose ts is not a positive safe integer or
-  whose session name breaks the session-row rules drops the marker. `cleanWindowName` strips C0, DEL and bidi controls and keeps 64 chars; `__NO_TMUX__` matches as a whole line.
+  whose session name breaks the session-row rules drops the marker. `cleanWindowName` (exported; `layoutRead.js` cleans its names with it too) strips C0, DEL and bidi controls and keeps 64 chars; `__NO_TMUX__` matches as a whole line.
   Session rows must have the `STATUS_FMT` shape (≤200; a name with controls or over 256 chars
   drops, never rewritten); a failed probe's ssh error keeps its last 1024 chars, controls stripped.
   `checkAgents` runs `AGENT_REMOTE` — the probe minus the metrics block and the OSC sweep — and

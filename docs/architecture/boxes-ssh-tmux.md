@@ -41,7 +41,8 @@ a change to a module updates its entry here in the same commit.
   the operator's own: a default, written to the config only, never to a running server; pinned
   against a real tmux by `test/tmuxClipboardDefault.integration.test.js`), `execCommand` for Fleet, master liveness/stale-socket reaping, and the
   exact-target remotes (`buildEnsureSessionRemote`, `buildSelectWindowRemote`,
-  `buildSelectPaneRemote`, `buildKillSessionRemote`/`buildKillWindowRemote`). `buildKillTmuxRemote` is the separate
+  `buildSelectPaneRemote`, `buildKillSessionRemote`/`buildKillWindowRemote`; the layout manager's
+  three are under Layouts below). `buildKillTmuxRemote` is the separate
   best-effort teardown for box removal and the box-level Reconnect (sanitizes, `|| true`) — don't widen it.
   Every catalog tool is install-if-missing: a copy already on the box is never upgraded, even a
   Node older than the pin (only the `upgrade` tool upgrades). The `node` tool installs NodeSource
@@ -194,3 +195,47 @@ a change to a module updates its entry here in the same commit.
   form that goes out: each pane's `splits` becomes `{ panes, shape }` and the arrangement string is
   never in it. Written `0o600`, mutations through one promise queue. Test:
   `test/layoutStore.test.js`.
+- The layout scripts in `boxActions.js`: `buildReadLayoutRemote`, `buildNewWindowRemote` and
+  `buildRestoreSplitsRemote` are the only place a saved layout reaches a shell. Each checks every
+  argument again (type and regex, `throw new Error('invalid …')`, nothing rewritten) and builds
+  an exact target: `=<session>` for the read, `=<session>:<number>` for a window that does not
+  exist yet, `=<session>:@<id>` for one that does. They open with `tmuxBinPreamble()`, so `set -eu`
+  ends a script at its first failing command with that command's own status. The facts they rest
+  on were measured on tmux 3.6 (spec, "Measured on tmux 3.6").
+  - `buildReadLayoutRemote(sessions)` — 1 to 4 session names, each `SESSION_NAME_RE`. Read-only:
+    `list-windows -t '=<session>' -F '__LAY__ <LAYOUT_ROW_FMT>'` for each, then
+    `echo LAYOUT_READ_DONE` (`__LAY_DONE__`). The row is
+    `#{session_name}:#{window_index}:#{window_id}:#{window_active}:#{window_panes}:#{window_layout}:#{window_name}`
+    (`window_layout`, not `window_visible_layout`: a zoomed window still reads whole). Each
+    listing ends in `|| true`, the one swallowed failure of the three, because a session that is
+    not there must not end the script before its marker.
+  - `buildNewWindowRemote(session, index)` — `index` an integer 0 to 999999.
+    `new-window -t '=<session>:<index>'` with no `-d`, so the new window goes in front. A number
+    in use fails (`index N in use`, exit 1) and nothing is overwritten; a name that only prefixes
+    a session is "can't find session".
+  - `buildRestoreSplitsRemote(session, windowId, { add, panes, layout })` — `windowId` is
+    `WINDOW_ID_RE`, `add` an integer 1 to 31 and below `panes`, `panes` an integer 2 to 32, and
+    `isWindowLayout(layout, panes)` must hold (the string is checked again immediately before it
+    is single-quoted). The script writes out, `add` times, `split-window -d -t
+    '=<session>:@<id>'` (a plain shell, focus unchanged, a zoomed window unzoomed) and
+    `select-layout … tiled` (the next split needs room, and an 80x24 window has none left after a
+    few halvings of one pane), then `select-layout` with the saved string, which tmux scales to
+    the window's size. No loop, no `|| true`: a split that fails must never reach that last line,
+    because tmux applies a string to a window with fewer panes than it has cells, drops the extra
+    cells and exits 0.
+  Tests: `test/layoutBuilders.test.js` (argument rules, script text) and
+  `test/layoutTmux.integration.test.js` (a real private tmux server: the read, a number taken, a
+  prefix that is not the session, panes restored in 80x24 and at another window size, a restore
+  that stops at the split that failed).
+- `layoutRead.js` — the parser of the read's answer. `parseLayoutRows(stdout)` returns
+  `{ done, rows }`; `done` is true when the marker line arrived (without it the read was cut off).
+  A row is `__LAY__ ` and seven `:`-separated fields, and every one is allowlisted: the session by
+  `SESSION_NAME_RE`, the index a plain decimal of at most 6 digits, the id `WINDOW_ID_RE`, the
+  active flag `0` or `1`, the pane count a plain decimal of at most 4 digits, the arrangement
+  by `isWindowLayout`, and the name the rest of the line rejoined by `:` and passed through
+  `cleanWindowName` (exported from `status.js`). A row that fails any check but the arrangement
+  drops; a row whose arrangement fails stays with `layout: null`. At most 200 rows.
+  `frontWindow(rows, session)` returns `{ window: { index, name }, splits: { panes, layout } | null }`
+  for that session's active row (`splits` is null when its arrangement failed the rule), or
+  `null` when the session has no active row. Pure, no I/O. Tests: `test/layoutBuilders.test.js`,
+  `test/layoutTmux.integration.test.js`.

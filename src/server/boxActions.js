@@ -24,6 +24,7 @@ import {
 import { buildVoiceWriterRemote } from './voiceWriter.js';
 import { createSingleFlight } from './singleFlight.js';
 import { parseWindowState, isWindowStateLine } from './phoneZoom.js';
+import { isWindowLayout } from './tmuxLayout.js';
 
 // Curated provision-time tools. Ids are the ONLY strings that ever reach the
 // generated shell script — resolveTools throws on anything not in the catalog,
@@ -729,6 +730,73 @@ export function buildUnzoomWindowRemote(session, windowId) {
     `  "$TMUX_BIN" resize-pane -Z -t ${t}`,
     '  echo __UNZOOMED__',
     'fi',
+  ].join('\n');
+}
+
+// The three scripts of the layout manager: read the window in front of some sessions, create a
+// window at a number, restore a window's splits. They are the only place a saved layout reaches
+// a shell, so each validates every argument again (typeof checks and the regex, as the kill
+// builders do) and throws, never rewrites, and every target is exact: `=<session>` for a read,
+// `=<session>:<number>` for a window that does not exist yet, `=<session>:@<id>` for one that
+// does (read buildSelectWindowRemote's comment for the grouped-session and prefix-match
+// reasons). The facts they rest on were measured on tmux 3.6 (spec, "Measured on tmux 3.6").
+//
+// The read prints one `__LAY__ <LAYOUT_ROW_FMT>` row per window of each named session and then
+// LAYOUT_READ_DONE. A session that is not there prints nothing and must not end the script
+// before the marker, so each listing ends in `|| true`: this is the one script of the three
+// that swallows a failure, and it is read-only. layoutRead.js parses what it prints. Every
+// field of a row is untrusted input and is allowlisted there; the window name is last because
+// it can hold a `:`.
+//
+// The two creating scripts swallow nothing. The preamble's `set -eu` ends a script at its first
+// failing command with that command's own exit status, and that is the point: a split that
+// fails must never reach the final select-layout, which tmux accepts on a window with FEWER
+// panes than the string has cells (it exits 0 and drops cells).
+//   - new-window has no `-d`: the new window goes in front, which is what a layout asks for.
+//     A number already in use ends the script (`index N in use`, exit 1), so it never
+//     overwrites a window; a session that only prefixes the name is "can't find session".
+//   - the restore splits the window's active pane `add` times (`split-window -d`: a plain
+//     shell, focus unchanged, a zoomed window unzoomed), each split followed by
+//     `select-layout tiled`: the next split needs room, and a small window (80x24) has none
+//     left after a few halvings of one pane. The saved arrangement goes last; tmux scales it
+//     to the window's size.
+// No shell loop: the splits are written out, so the script has the same lines whatever shell
+// the box's login runs.
+export const LAYOUT_ROW_TAG = '__LAY__';
+export const LAYOUT_ROW_FMT = '#{session_name}:#{window_index}:#{window_id}:#{window_active}:#{window_panes}:#{window_layout}:#{window_name}';
+export const LAYOUT_READ_DONE = '__LAY_DONE__';
+
+export function buildReadLayoutRemote(sessions) {
+  if (!Array.isArray(sessions) || sessions.length < 1 || sessions.length > 4) throw new Error('invalid session list');
+  const lines = sessions.map((session) => {
+    if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) throw new Error('invalid session name');
+    const target = shSingleQuote(`=${session}`);
+    return `"$TMUX_BIN" list-windows -t ${target} -F '${LAYOUT_ROW_TAG} ${LAYOUT_ROW_FMT}' 2>/dev/null || true`;
+  });
+  return [...tmuxBinPreamble(), ...lines, `echo ${LAYOUT_READ_DONE}`].join('\n');
+}
+
+export function buildNewWindowRemote(session, index) {
+  if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) throw new Error('invalid session name');
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > 999999) throw new Error('invalid window index');
+  const target = shSingleQuote(`=${session}:${index}`);
+  return [...tmuxBinPreamble(), `"$TMUX_BIN" new-window -t ${target}`].join('\n');
+}
+
+export function buildRestoreSplitsRemote(session, windowId, opts) {
+  if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) throw new Error('invalid session name');
+  if (typeof windowId !== 'string' || !WINDOW_ID_RE.test(windowId)) throw new Error('invalid window id');
+  const { add, panes, layout } = opts !== null && typeof opts === 'object' ? opts : {};
+  if (typeof panes !== 'number' || !Number.isInteger(panes) || panes < 2 || panes > 32) throw new Error('invalid pane count');
+  // One pane is already there, so a window that ends at `panes` is never given more than panes - 1.
+  if (typeof add !== 'number' || !Number.isInteger(add) || add < 1 || add > 31 || add >= panes) throw new Error('invalid split count');
+  if (!isWindowLayout(layout, panes)) throw new Error('invalid layout');
+  const target = shSingleQuote(`=${session}:${windowId}`);
+  const split = [`"$TMUX_BIN" split-window -d -t ${target}`, `"$TMUX_BIN" select-layout -t ${target} tiled`];
+  return [
+    ...tmuxBinPreamble(),
+    ...Array.from({ length: add }, () => split).flat(),
+    `"$TMUX_BIN" select-layout -t ${target} ${shSingleQuote(layout)}`,
   ].join('\n');
 }
 
