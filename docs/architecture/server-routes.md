@@ -45,6 +45,32 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `refreshAgents('__local__')`.
   `POST /api/boxes/:id/probe` re-probes one box and returns its entry in `/api/status` shape
   (ungated — read-only; 502 on failure). Nothing about windows is persisted.
+- **Layouts.** Saved stage layouts (`layoutStore.js` and `layoutActions.js`, in
+  `boxes-ssh-tmux.md`). `GET /api/layouts` answers 200 with the layouts, ordered by name.
+  `POST /api/layouts` `{ name, root, focused, panes }` answers 201 `{ layout, unread }`, its checks
+  in this order: the name and the cap (`precheck` with `adding`: 400 `layout name is required`,
+  `… at most 48 characters` or `… characters that cannot be used`; 409 `a layout named "<name>"
+  already exists` or `at most 50 layouts`), the stage (`normalizeStage`: 400 `invalid layout`), the
+  read of the boxes (`capture`: 400 `box not found` for a box not in Tmuxifier), then the write.
+  `PATCH /api/layouts/:id` `{ name?, stage?: { root, focused, panes } }` answers 200 `{ layout,
+  unread }`: 404 `layout not found` first, then the name (a layout's own name, in any case, is not
+  taken), then for a `stage` the same stage check and read, then the write; a rename alone reads
+  no box and answers `unread: []`. `DELETE /api/layouts/:id` answers 200 `{ ok: true }`, also for
+  an id that is already gone. `POST /api/layouts/:id/panes/:slot/create` `{ what }` answers with the
+  status and body `layoutActions.create` resolves, as they are (the order of its refusals is its
+  entry's). Every refusal that needs no box is made before any box is read. The body decides only
+  the tree, the focused slot and each pane's box and session: the window and splits stored are
+  what the read said, never what the body claims, and a pane the read could not place is saved
+  without them and listed in `unread` by slot. The create request carries ids only (the layout,
+  the slot, and `what` as a lookup key): the session, the window number and the arrangement come
+  from the stored record. Every layout in an answer is `publicLayout` of the store's record, so
+  tmux's arrangement string is never in one. Any other error is its `status`, else 400, with its
+  message. Browser session only: absent from `DEVICE_ALLOWED_ROUTES` (a device token is 403
+  `browser session required`) and from the MCP `ROUTES` table. Without `layoutStore` or
+  `layoutActions` (`index.js` builds both) every route answers 503 `layouts unavailable`, after the
+  login check. The store writes each change through `jsonFile.js` before the route answers; it is
+  not one of the debounced job stores, so it has no shutdown flush. Test:
+  `test/layoutRoutes.test.js`.
 - **App/MCP reads.** A device with a view of a box (`deviceViewOf`: the session the phone
   switched to, kept in `deviceStore`) is answered on that session everywhere it reads the box:
   `GET /api/boxes` gives it as the box's `sessionName`, the pane route captures it, the keys

@@ -38,6 +38,7 @@ import { THREAD_ID_RE, FILE_ID_RE } from './agentMailStore.js';
 import { isFileName } from './agentMailFiles.js';
 import { mayStart } from './agentMailPolicy.js';
 import { PROJECT_NAME_RE, normalizeWorkers } from './agentWorkerRules.js';
+import { normalizeStage, publicLayout } from './layoutStore.js';
 
 const SECURITY_HEADERS = {
   'content-security-policy': [
@@ -210,7 +211,7 @@ function holdEarlyFrames(socket) {
   };
 }
 
-export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
+export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, layoutStore = null, layoutActions = null, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
   const httpsOpts =
     config.tlsCert && config.tlsKey
       ? { https: { key: fs.readFileSync(config.tlsKey), cert: fs.readFileSync(config.tlsCert) } }
@@ -1890,6 +1891,83 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   app.delete('/api/fleet/scripts/:id', { preHandler: requireAuth }, async (req) => {
     await fleetScriptsStore.removeScript(req.params.id);
     return { ok: true };
+  });
+
+  // --- Saved stage layouts (layoutStore.js, layoutActions.js) ---
+  // A named snapshot of the browser's stage, and the one-click create that brings back a missing
+  // session, window or set of splits of one pane. Browser session only: absent from
+  // DEVICE_ALLOWED_ROUTES and from the MCP server's ROUTES. A save or a new stage takes the tree
+  // and each pane's box and session from the body (normalizeStage); the window and the splits come
+  // only from the read `capture` makes, never from the body. Every refusal that needs no box (the
+  // name, the cap, the tree) comes before that read. The stored record and what `capture` returns
+  // both hold tmux's arrangement string, so neither is ever sent: every layout in an answer is
+  // `publicLayout` of what the store returned, and `unread` is the only part of a capture that
+  // goes out. A create request carries ids only (the layout, the slot, and `what`, a lookup key);
+  // `layoutActions.create` decides its status and body. Both dependencies or neither: without them
+  // every route answers 503, after the login check. Pinned by test/layoutRoutes.test.js.
+  const layoutsOff = (reply) => reply.code(503).send({ error: 'layouts unavailable' });
+  const layoutFailed = (reply, e) => reply.code(e.status || 400).send({ error: e.message });
+
+  app.get('/api/layouts', { preHandler: requireAuth }, async (req, reply) => {
+    if (!layoutStore || !layoutActions) return layoutsOff(reply);
+    try {
+      return (await layoutStore.listLayouts()).map((record) => publicLayout(record));
+    } catch (e) {
+      return layoutFailed(reply, e);
+    }
+  });
+  app.post('/api/layouts', { preHandler: requireAuth }, async (req, reply) => {
+    if (!layoutStore || !layoutActions) return layoutsOff(reply);
+    const body = req.body || {};
+    try {
+      const name = await layoutStore.precheck({ name: body.name, adding: true });
+      const stage = normalizeStage(body);
+      const { panes, unread } = await layoutActions.capture(stage.panes);
+      const record = await layoutStore.addLayout({ name, root: stage.root, focused: stage.focused, panes });
+      return reply.code(201).send({ layout: publicLayout(record), unread });
+    } catch (e) {
+      return layoutFailed(reply, e);
+    }
+  });
+  app.patch('/api/layouts/:id', { preHandler: requireAuth }, async (req, reply) => {
+    if (!layoutStore || !layoutActions) return layoutsOff(reply);
+    const body = req.body || {};
+    const { id } = req.params;
+    try {
+      if (!(await layoutStore.getLayout(id))) return reply.code(404).send({ error: 'layout not found' });
+      await layoutStore.precheck({ name: body.name, exceptId: id });
+      let stage;
+      let unread = [];
+      if (body.stage !== undefined) {
+        const next = normalizeStage(body.stage);
+        const read = await layoutActions.capture(next.panes);
+        stage = { root: next.root, focused: next.focused, panes: read.panes };
+        unread = read.unread;
+      }
+      const record = await layoutStore.updateLayout(id, { name: body.name, stage });
+      return { layout: publicLayout(record), unread };
+    } catch (e) {
+      return layoutFailed(reply, e);
+    }
+  });
+  app.delete('/api/layouts/:id', { preHandler: requireAuth }, async (req, reply) => {
+    if (!layoutStore || !layoutActions) return layoutsOff(reply);
+    try {
+      await layoutStore.removeLayout(req.params.id);
+      return { ok: true };
+    } catch (e) {
+      return layoutFailed(reply, e);
+    }
+  });
+  app.post('/api/layouts/:id/panes/:slot/create', { preHandler: requireAuth }, async (req, reply) => {
+    if (!layoutStore || !layoutActions) return layoutsOff(reply);
+    const { what } = req.body || {};
+    try {
+      const answer = await layoutActions.create(req.params.id, req.params.slot, what);
+      return reply.code(answer.status).send(answer.body);
+    } catch (e) {
+      return layoutFailed(reply, e);
+    }
   });
 
   // --- Proxmox provisioning (containers and VMs) ---

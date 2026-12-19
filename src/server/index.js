@@ -41,6 +41,8 @@ import { createAgentMailHub } from './agentMailHub.js';
 import { createAgentMailForward } from './agentMailForward.js';
 import { createAgentWorkerStore } from './agentWorkerStore.js';
 import { createAgentWorkers } from './agentWorkers.js';
+import { createLayoutStore } from './layoutStore.js';
+import { createLayoutActions } from './layoutActions.js';
 import { buildServer } from './server.js';
 import { createSecretBox } from './secretBox.js';
 import { createProxmoxStore } from './proxmoxStore.js';
@@ -712,7 +714,13 @@ const iconStore = createIconStore({
   cacheDir: path.join(config.dataDir, 'icons'),
 });
 
-const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers, sessionStore, hostSudo });
+// Saved stage layouts: data/layouts.json (written through jsonFile.js on every change, not
+// debounced, so it has no shutdown flush) and the one module that reads boxes and creates on them
+// for a layout. Built after the status poller, which a create refreshes.
+const layoutStore = createLayoutStore({ dataDir: config.dataDir });
+const layoutActions = createLayoutActions({ boxStore: store, layoutStore, boxActions, localShellActions, setupManager, statusPoller, localBoxId: LOCAL_BOX_ID, localSession: 'local' });
+
+const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers, layoutStore, layoutActions, sessionStore, hostSudo });
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
 app.register(fastifyStatic, { root: dist, wildcard: false });
