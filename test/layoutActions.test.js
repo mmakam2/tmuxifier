@@ -612,11 +612,26 @@ async function queuedBehindAWrite() {
   return { first, open: g.open };
 }
 
+// Starts a create behind a held one of its box (`start` makes it) and resolves once the create has
+// passed its admission before the chain and waits for its turn, so that a store a test changes then
+// is seen only by the read made on the chain. That admission calls the setup gate once, after its
+// last await, and nothing else calls the gate meanwhile (the held create made its calls before the
+// read or the write it is held in): one call more than there was means the create waits on the
+// chain. A create refused before the chain would have answered by then, which `answered` rules
+// out. The answer comes back inside an object, so that awaiting this does not wait for it.
+async function queueBehind(hh, start) {
+  const calls = hh.gateCalls.length;
+  let answered = false;
+  const answer = start().finally(() => { answered = true; });
+  await until(() => hh.gateCalls.length === calls + 1);
+  expect(answered).toBe(false);
+  return { answer };
+}
+
 test('a box removed while its create waits for its turn gets no read and no script', async () => {
   const jobs = await h.one({ session: 'jobs', window: null, splits: null });
   const held = await queuedBehindAWrite();
-  const queued = h.create(jobs, 'p1', 'session');
-  await until(() => h.gateCalls.length === 3);
+  const { answer: queued } = await queueBehind(h, () => h.create(jobs, 'p1', 'session'));
   delete h.boxes.b1;
   held.open();
   expect(await held.first).toEqual({ status: 200, body: { ok: true, what: 'splits' } });
@@ -629,8 +644,7 @@ test('a box removed while its create waits for its turn gets no read and no scri
 test('a box re-addressed while its create waits is read and written at its new address, with its new record', async () => {
   const jobs = await h.one({ session: 'jobs', window: null, splits: null });
   const held = await queuedBehindAWrite();
-  const queued = h.create(jobs, 'p1', 'session');
-  await until(() => h.gateCalls.length === 3);
+  const { answer: queued } = await queueBehind(h, () => h.create(jobs, 'p1', 'session'));
   h.boxes.b1 = { ...BOXES.b1, host: '192.168.1.20', startupCommand: 'btop' };
   held.open();
   await held.first;
@@ -642,22 +656,21 @@ test('a box re-addressed while its create waits is read and written at its new a
   expect(h.sent.slice(0, 2).map((c) => c.host)).toEqual(['192.168.1.10', '192.168.1.10']);
 });
 
-test('a layout replaced, or a setup started, while a create waits is refused on its turn with nothing run', async () => {
+test('a layout replaced while a create waits is refused on its turn with nothing run', async () => {
   const jobs = await h.one({ session: 'jobs', window: null, splits: null });
-  let held = await queuedBehindAWrite();
-  let queued = h.create(jobs, 'p1', 'session');
-  await until(() => h.gateCalls.length === 3);
+  const held = await queuedBehindAWrite();
+  const { answer: queued } = await queueBehind(h, () => h.create(jobs, 'p1', 'session'));
   await h.store.updateLayout(jobs, { name: 'Replaced elsewhere' });
   held.open();
   await held.first;
   expect(await queued).toEqual({ status: 409, body: { error: 'layout changed' } });
   expect(h.calls).toHaveLength(2);
+});
 
-  h.calls.length = 0;
-  h.gateCalls.length = 0;
-  held = await queuedBehindAWrite();
-  queued = h.create(jobs, 'p1', 'session');
-  await until(() => h.gateCalls.length === 3);
+test('a setup started while a create waits is refused on its turn with nothing run', async () => {
+  const jobs = await h.one({ session: 'jobs', window: null, splits: null });
+  const held = await queuedBehindAWrite();
+  const { answer: queued } = await queueBehind(h, () => h.create(jobs, 'p1', 'session'));
   h.running.add('b1');
   held.open();
   await held.first;
@@ -686,8 +699,7 @@ test('every refusal made before the turn is made again on it, from the record re
     const first = same.create('ly-x', 'p1', 'session');
     await until(() => same.reads('b1').length === 1);
     same.onRead = async () => {};
-    const queued = same.create('ly-x', 'p1', 'session');
-    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    const { answer: queued } = await queueBehind(same, () => same.create('ly-x', 'p1', 'session'));
     current = { ...current, panes: { p1: { ...current.panes.p1, ...change } } };
     g.open();
     await first;
