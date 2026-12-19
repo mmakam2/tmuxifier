@@ -35,7 +35,9 @@ const P1 = { box: 'b1', boxName: 'web01', session: 'api', window: { index: 2, na
 // read returns the box's `live` rows and the marker (b2's read throws, b3's prints its rows
 // without the marker, and `readAs` changes that per box; `exit` prints rows and marker and still
 // exits 255, so the exit status is the only thing wrong with it); any other script returns
-// `answer`.
+// `answer`. `onRead` and `onWrite` are awaited before a read or a write answers, so a test can
+// hold one in flight. The setup gate records each call in `gateCalls`, and throws once when
+// `gateThrows` is set.
 async function harness(opts = {}) {
   const { readTimeoutMs, layoutStore } = opts;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-layout-actions-'));
@@ -50,14 +52,20 @@ async function harness(opts = {}) {
     readAs: { b2: 'throw', b3: 'unmarked' },
     answer: { code: 0, stdout: '', stderr: '' },
     onRead: async () => {},
+    onWrite: async () => {},
     running: new Set(),
+    gateCalls: [],
+    gateThrows: false,
     probed: [],
     refreshed: [],
     store: layoutStore ?? createLayoutStore({ dataDir: dir }),
   };
   const isRead = (script) => script.endsWith(`echo ${LAYOUT_READ_DONE}`);
   async function respond(boxId, script) {
-    if (!isRead(script)) return h.answer;
+    if (!isRead(script)) {
+      await h.onWrite(boxId, script);
+      return h.answer;
+    }
     await h.onRead(boxId);
     const rows = (h.live[boxId] ?? []).join('\n');
     if (h.readAs[boxId] === 'throw') throw new Error('ssh: connect to host 192.168.1.11 port 22: Connection timed out');
@@ -83,7 +91,13 @@ async function harness(opts = {}) {
     layoutStore: h.store,
     boxActions,
     localShellActions,
-    setupManager: { currentForBox: (boxId) => ({ id: 'job-1', status: h.running.has(boxId) ? 'running' : 'done' }) },
+    setupManager: {
+      currentForBox(boxId) {
+        h.gateCalls.push(boxId);
+        if (h.gateThrows) { h.gateThrows = false; throw new Error('setup store unreadable'); }
+        return { id: 'job-1', status: h.running.has(boxId) ? 'running' : 'done' };
+      },
+    },
     statusPoller: 'statusPoller' in opts ? opts.statusPoller : {
       probeOne: async (boxId) => { h.probed.push(boxId); },
       refreshAgents: async (boxId) => { h.refreshed.push(boxId); },
@@ -368,6 +382,10 @@ test('a refused arrangement never reaches the answer, from a box or from the Hos
   clean(await h.actions.create(onBox, 'p1', 'splits'));
   h.answer = { code: 1, stdout: `select-layout: ${LONG.slice(0, 40)}`, stderr: '' };
   clean(await h.actions.create(onBox, 'p1', 'splits'));
+  // An echo that starts past the 300-character cut, with no marker: a box's words are tested
+  // before they are cut, or the cut would leave a piece of the string and nothing to test.
+  h.answer = { code: 1, stdout: '', stderr: `${'y'.repeat(290)} ${LONG}` };
+  clean(await h.actions.create(onBox, 'p1', 'splits'));
 
   // The Host Shell's own action has already cut tmux's words at 300 characters.
   const onHost = await h.one({ box: '__local__', boxName: 'Host Shell', session: 'local', window: { index: 1, name: 'zsh' }, splits: { panes: 32, layout: LONG } });
@@ -427,4 +445,104 @@ test('a refresh that fails, or no poller at all, still answers 200 once the scri
     expect(await hh.actions.create(local, 'p1', 'window')).toEqual({ status: 200, body: { ok: true, what: 'window' } });
     expect(hh.writes()).toEqual([buildEnsureSessionRemote('jobs', 'htop'), buildNewWindowRemote('local', 3)]);
   }
+});
+
+// Waits, a few milliseconds at a time, until `cond` holds, and throws when it never does.
+async function until(cond) {
+  for (let i = 0; i < 500; i++) {
+    if (cond()) return;
+    await new Promise((resolve) => { setTimeout(resolve, 2); });
+  }
+  throw new Error('the condition never held');
+}
+
+// A gate a hook can wait on (`shut`); `open()` lets every waiter through.
+function gate() {
+  let open;
+  const shut = new Promise((resolve) => { open = resolve; });
+  return { shut, open };
+}
+
+const byStatus = (answers) => [...answers].sort((a, b) => a.status - b.status);
+
+test('two creates of one pane started together run one restore: the second reads after it and finds nothing to create', async () => {
+  h.live.b1 = [row('api', 2, '@4', 1, 1, ONE, 'logs')];
+  const g = gate();
+  // The restore adds the two missing panes once the gate opens.
+  h.onWrite = async (boxId) => { await g.shut; h.live[boxId] = [row('api', 2, '@4', 1, 3, THREE, 'logs')]; };
+  const both = Promise.all([h.actions.create(id, 'p1', 'splits'), h.actions.create(id, 'p1', 'splits')]);
+  await until(() => h.writes('b1').length > 0);
+  expect(h.reads('b1')).toHaveLength(1);
+  g.open();
+  expect(byStatus(await both)).toEqual([
+    { status: 200, body: { ok: true, what: 'splits' } },
+    { status: 409, body: { error: 'nothing to create' } },
+  ]);
+  expect(h.writes('b1')).toEqual([buildRestoreSplitsRemote('api', '@4', { add: 2, panes: 3, layout: THREE })]);
+  expect(h.reads('b1')).toHaveLength(2);
+  expect(h.probed).toEqual(['b1']);
+});
+
+test('two slots of one layout on one box and session, started together: the second reads after the first one\'s write', async () => {
+  h.live.b1 = [row('api', 0, '@1', 1, 1, ONE, 'shell')];
+  const two = (await h.save({
+    p1: { ...P1, window: { index: 5, name: 'build' }, splits: null },
+    p2: { ...P1, window: { index: 6, name: 'tests' }, splits: null },
+  })).id;
+  const g = gate();
+  h.onWrite = () => g.shut;
+  const both = Promise.all([h.actions.create(two, 'p1', 'window'), h.actions.create(two, 'p2', 'window')]);
+  await until(() => h.writes('b1').length > 0);
+  expect(h.reads('b1')).toHaveLength(1);
+  g.open();
+  expect(await both).toEqual([{ status: 200, body: { ok: true, what: 'window' } }, { status: 200, body: { ok: true, what: 'window' } }]);
+  expect(h.calls.map((c) => (c.script.endsWith(`echo ${LAYOUT_READ_DONE}`) ? 'read' : 'write'))).toEqual(['read', 'write', 'read', 'write']);
+  expect(h.writes('b1').sort()).toEqual([buildNewWindowRemote('api', 5), buildNewWindowRemote('api', 6)].sort());
+});
+
+test('creates of different boxes, and of the Host Shell, run side by side', async () => {
+  h.live.b1 = [row('api', 2, '@4', 1, 1, ONE, 'logs')];
+  const other = await h.one({ box: 'b4', boxName: 'lab04', window: { index: 1, name: 'build' } });
+  const local = await h.one({ box: '__local__', boxName: 'Host Shell', session: 'local', window: { index: 3, name: 'build' }, splits: null });
+  const g = gate();
+  h.onWrite = () => g.shut;
+  const all = Promise.all([h.actions.create(id, 'p1', 'splits'), h.actions.create(other, 'p1', 'splits'), h.actions.create(local, 'p1', 'window')]);
+  // All three writes are in flight at once.
+  await until(() => h.writes().length === 3);
+  g.open();
+  expect(await all).toEqual([
+    { status: 200, body: { ok: true, what: 'splits' } },
+    { status: 200, body: { ok: true, what: 'splits' } },
+    { status: 200, body: { ok: true, what: 'window' } },
+  ]);
+  expect(h.writes('b1')).toEqual([buildRestoreSplitsRemote('api', '@4', { add: 2, panes: 3, layout: THREE })]);
+  expect(h.writes('b4')).toEqual([buildRestoreSplitsRemote('api', '@3', { add: 2, panes: 3, layout: THREE })]);
+  expect(h.writes('__local__')).toEqual([buildNewWindowRemote('local', 3)]);
+});
+
+test('a create that rejects on the chain does not hold up the next create of the box', async () => {
+  h.live.b1 = [row('api', 2, '@4', 1, 1, ONE, 'logs')];
+  const g = gate();
+  h.onRead = () => g.shut;
+  const first = h.actions.create(id, 'p1', 'splits');
+  await until(() => h.reads('b1').length === 1);
+  h.onRead = async () => {};
+  const second = h.actions.create(id, 'p1', 'splits');
+  // The second has passed the gate the table tests first and waits behind the first.
+  await until(() => h.gateCalls.length === 2);
+  h.gateThrows = true; // the first one's gate after its read throws
+  g.open();
+  await expect(first).rejects.toThrow('setup store unreadable');
+  expect(await second).toEqual({ status: 200, body: { ok: true, what: 'splits' } });
+  expect(h.writes('b1')).toEqual([buildRestoreSplitsRemote('api', '@4', { add: 2, panes: 3, layout: THREE })]);
+});
+
+test('a setup job that starts while the box is read stops the write', async () => {
+  h.live.b1 = [row('api', 2, '@4', 1, 1, ONE, 'logs')];
+  const fresh = await h.one({ session: 'jobs', window: null, splits: null });
+  h.onRead = async (boxId) => { h.running.add(boxId); };
+  await refused([id, 'p1', 'splits'], 409, 'box setup is still running', 1);
+  h.running.clear();
+  await refused([fresh, 'p1', 'session'], 409, 'box setup is still running', 1);
+  expect(h.probed).toEqual([]);
 });

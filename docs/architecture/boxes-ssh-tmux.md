@@ -275,8 +275,9 @@ a change to a module updates its entry here in the same commit.
   boxes: `createLayoutActions({ boxStore, layoutStore, boxActions, localShellActions,
   setupManager, statusPoller, localBoxId, localSession, readTimeoutMs = 8000 })` returns
   `{ capture, create }`. One private `readBox` is the only place a read is run: the box's
-  `buildReadLayoutRemote` over `boxActions.execCommand` (`readTimeoutMs`), or the Host Shell's
-  `readLayout()`; a read that throws, exits non-zero or ends without the marker has failed. Its
+  `buildReadLayoutRemote` over `boxActions.execCommand` (`readTimeoutMs` is the boxes' read
+  timeout), or the Host Shell's `readLayout()`, which keeps its own fixed 8000 ms; a read that
+  throws, exits non-zero or ends without the marker has failed. Its
   rows are asked about only through `sessionWindows`, `windowAt` and `frontWindow`, and a session
   whose rows contradict each other counts as a failed read.
   - `capture(panes)`, at save (`panes` as `normalizeStage` returns them): every box is looked up
@@ -300,25 +301,45 @@ a change to a module updates its entry here in the same commit.
     worker session is started by the worker starter`. Every check so far is made before the box
     is read. Then the stored name is tested against `SESSION_NAME_RE` once more (the real store
     never hands out a bad one; `buildEnsureSessionRemote` would rewrite it), 400 `invalid
-    layout`. Then the read: failed or ambiguous, 502 `box did not answer`; `session` whose session
-    has rows, 409 `nothing to create`; `window` or `splits` whose session has none, 409 `session
-    first`; `window` with no window recorded or a window at that number (`windowAt`), 409
-    `nothing to create`; `splits` with no splits recorded 409 `nothing to create`, no window at
-    that number 409 `window first`, a window with at least the saved pane count 409 `nothing to
-    create`. Then the one script: `buildEnsureSessionRemote(session, box.startupCommand)` (20000
-    ms), `buildNewWindowRemote(session, index)` or `buildRestoreSplitsRemote(session, id, { add:
-    saved − live, panes: saved, layout })` (15000 ms); the Host Shell runs its own `newWindow` or
+    layout`. Everything after this runs on the box's chain (below). The read: failed or
+    ambiguous, 502 `box did not answer`; `session` whose session has rows, 409 `nothing to
+    create`; `window` or `splits` whose session has none, 409 `session first`; `window` with no
+    window recorded or a window at that number (`windowAt`), 409 `nothing to create`; `splits`
+    with no splits recorded 409 `nothing to create`, no window at that number 409 `window
+    first`, a window with at least the saved pane count 409 `nothing to create`. Then the setup
+    gate once more, immediately before the write, for a job that started during the read: 409
+    `box setup is still running` (a job that starts while the script runs is not caught). Then
+    the one script: `buildEnsureSessionRemote(session, box.startupCommand)` (20000 ms),
+    `buildNewWindowRemote(session, index)` or `buildRestoreSplitsRemote(session, id, { add: saved
+    − live, panes: saved, layout })` (15000 ms); the Host Shell runs its own `newWindow` or
     `restoreSplits`. A failed script is 502 with its trimmed stderr, else its stdout, at most 300
     characters, else `failed` (the Host Shell's `error` as its action words it); a builder that
     refuses a read row (one can claim a window of 0 panes) fails the same way before anything
-    runs, and so does a transport that throws. The scrub: for `splits`, words that contain `invalid layout` in
-    any case, or the stored string's first 16 characters, answer 502 `tmux refused the saved
-    arrangement` instead, because tmux echoes a string it refuses and a 300-character cut still
-    holds a long prefix of it. It is the one scrub for both transports, made on a box's words
-    before they are cut and on the Host Shell's already cut `error`. After a 200 `{ ok: true,
-    what }`: `statusPoller.probeOne(box.id)` for a box, `statusPoller.refreshAgents(localBoxId)`
-    for the Host Shell, a failure swallowed.
+    runs, and so does a transport that throws. The scrub: for `splits`, words that contain
+    `invalid layout` in any case, or the stored string's first 16 characters, answer 502 `tmux
+    refused the saved arrangement` instead, because tmux echoes a string it refuses and a
+    300-character cut still holds a long prefix of it. It is the one scrub for both transports,
+    made on a box's words before they are cut and on the Host Shell's already cut `error`. After a
+    200 `{ ok: true, what }`, off the chain: `statusPoller.probeOne(box.id)` for a box,
+    `statusPoller.refreshAgents(localBoxId)` for the Host Shell, a failure swallowed.
+  - The chain: a create decides from a read and then writes, so two creates of one box in flight
+    together would both read the same window and both add its missing panes (a restore run twice
+    at once leaves more panes than saved, and its count check then stops only the saved
+    arrangement). Two tabs on one layout, a reload during a slow create, or two slots whose
+    sessions share one window object (a grouped `<name>-N` duplicate) do that. So the read, the
+    checks that depend on it, the second setup gate and the write run on a private chain per box:
+    a `Map` from the box id (`localBoxId` for the Host Shell) to the tail of its creates, and a
+    second press reads after the first one's write and answers 409 `nothing to create`. The
+    refusals before the read answer at once, off the chain; the tail never rejects, so a create
+    that rejects does not stop the next; the entry is dropped when the create that settles is
+    still the box's tail; creates of different boxes run side by side. A chain rather than
+    `concurrency.js`'s `mapWithConcurrency` (it bounds one batch and does not order calls that
+    arrive apart) or `singleFlight.js` (it would hand one create's answer to the other caller).
   Test: `test/layoutActions.test.js` (a real layout store and the real Host Shell actions over
   recording transports: every refusal in the order above, each with no write, the pairs where
-  two refusals could apply, the scripts against the builders' own output, the scrub on both
-  transports with a string over 300 characters).
+  two refusals could apply, a setup job that starts during the read, two creates of one pane
+  started together (one write, one 200 and one 409), two slots on one box and session (the second
+  reads after the first one's write), creates of different boxes and of the Host Shell in flight
+  together, a create that rejects on the chain, the scripts against the builders' own output, the
+  scrub on both transports with a string over 300 characters, and an echo that starts past the
+  cut).

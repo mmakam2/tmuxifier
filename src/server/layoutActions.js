@@ -12,12 +12,30 @@ import { SESSION_NAME_RE } from './sshCommand.js';
 // `create` is the only way a saved layout causes a command on a box. Its request carries ids
 // only: the session name, the window number and the arrangement string all come from the stored
 // record, and the window id a restore targets comes from a read made just before it. Nothing here
-// writes `box.sessionName`, and nothing runs while the box's setup job runs.
+// writes `box.sessionName`. A box's setup gate is tested before a create reads the box and again
+// immediately before it writes, so a setup job that starts during the read is still caught; one
+// that starts while the script runs is not.
+//
+// A create decides from a read and then writes, so two creates of one box must never interleave:
+// both would read the same window, both would add the missing panes, and the window would end up
+// with more panes than saved and no saved arrangement (the restore's count check stops only the
+// final select-layout, after the extra splits). Two tabs on one layout, a reload during a slow
+// create, or two slots whose sessions share one window object (a grouped `<name>-N` duplicate)
+// all do that. So creates of one box run one after another on a small private chain: a Map from
+// the box id (localBoxId for the Host Shell) to the tail of that box's creates, holding the read,
+// the checks that depend on it, the second setup gate and the write. A second press then reads
+// after the first one's write and finds nothing to create. The refusals that need no read answer
+// at once, off the chain, and so does the refresh after a 200; a create that rejects does not stop
+// the next one; the entry is dropped when the create that settles is still the box's tail;
+// creates of different boxes run side by side. A chain and not concurrency.js's
+// mapWithConcurrency (that bounds one batch, it does not order calls that arrive apart) nor
+// singleFlight.js (that would hand one create's answer to the other caller).
 //
 // One private function, `readBox`, is the only place a read is run, and the rows it returns are
 // asked about only through `layoutRead.js`'s `sessionWindows`, `windowAt` and `frontWindow`. A
 // window name can forge rows (read that file's header), so a session whose rows contradict each
 // other counts as a read that failed: a capture leaves the pane unread, a create answers 502.
+// `readTimeoutMs` bounds a box's read; the Host Shell's `readLayout()` keeps its own fixed bound.
 //
 // The arrangement string never goes into an answer, also not through tmux's own words: tmux
 // echoes a string it refuses (`invalid layout: <the whole string>`, measured on tmux 3.6), and a
@@ -132,6 +150,47 @@ export function createLayoutActions({ boxStore, layoutStore, boxActions, localSh
     return { panes: out, unread };
   }
 
+  const chains = new Map(); // box id, or localBoxId -> the tail of that box's creates
+
+  // Runs `job` once every earlier create of the same box has settled, and returns its promise.
+  // The tail kept in the map never rejects, so a create that rejects does not stop the next one.
+  function onChain(key, job) {
+    const run = (chains.get(key) ?? Promise.resolve()).then(job);
+    const tail = run.then(() => {}, () => {});
+    chains.set(key, tail);
+    tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
+    return run;
+  }
+
+  // The part of a create that runs on the box's chain (`box` null is the Host Shell): the read,
+  // the checks that depend on it, the setup gate once more, and the one script.
+  async function readAndWrite(box, what, session, pane) {
+    const read = await readBox(box, [session]);
+    const live = read.ok ? sessionWindows(read.rows, session) : null;
+    if (live === null) return refuse(502, 'box did not answer');
+    if (what === 'session') {
+      if (live.length > 0) return refuse(409, 'nothing to create');
+    } else if (live.length === 0) {
+      return refuse(409, 'session first');
+    }
+    let row = null;
+    if (what === 'window' && (!pane.window || windowAt(read.rows, session, pane.window.index))) {
+      return refuse(409, 'nothing to create');
+    }
+    if (what === 'splits') {
+      if (!pane.window || !pane.splits) return refuse(409, 'nothing to create');
+      row = windowAt(read.rows, session, pane.window.index);
+      if (!row) return refuse(409, 'window first');
+      if (row.panes >= pane.splits.panes) return refuse(409, 'nothing to create');
+    }
+    // A setup job can have started while the box was read.
+    if (box !== null && setupManager?.currentForBox(box.id)?.status === 'running') return refuse(409, 'box setup is still running');
+
+    const res = await write(box, what, session, pane, row);
+    if (!res.ok) return refuse(502, failureWords(what, res.words, pane.splits?.layout ?? ''));
+    return { status: 200, body: { ok: true, what } };
+  }
+
   // The checks run top to bottom; the first that applies answers. Read the module's entry in
   // docs/architecture/boxes-ssh-tmux.md for the table.
   async function create(layoutId, slot, what) {
@@ -151,33 +210,14 @@ export function createLayoutActions({ boxStore, layoutStore, boxActions, localSh
     const session = local ? localSession : pane.session;
     if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) return refuse(400, 'invalid layout');
 
-    const read = await readBox(box, [session]);
-    const live = read.ok ? sessionWindows(read.rows, session) : null;
-    if (live === null) return refuse(502, 'box did not answer');
-    if (what === 'session') {
-      if (live.length > 0) return refuse(409, 'nothing to create');
-    } else if (live.length === 0) {
-      return refuse(409, 'session first');
-    }
-    let row = null;
-    if (what === 'window' && (!pane.window || windowAt(read.rows, session, pane.window.index))) {
-      return refuse(409, 'nothing to create');
-    }
-    if (what === 'splits') {
-      if (!pane.window || !pane.splits) return refuse(409, 'nothing to create');
-      row = windowAt(read.rows, session, pane.window.index);
-      if (!row) return refuse(409, 'window first');
-      if (row.panes >= pane.splits.panes) return refuse(409, 'nothing to create');
-    }
-
-    const res = await write(box, what, session, pane, row);
-    if (!res.ok) return refuse(502, failureWords(what, res.words, pane.splits?.layout ?? ''));
-    // Best-effort: the box has changed whatever the poller says next.
+    const answer = await onChain(local ? localBoxId : box.id, () => readAndWrite(box, what, session, pane));
+    if (answer.status !== 200) return answer;
+    // Off the chain, best-effort: the box has changed whatever the poller says next.
     try {
       if (local) await statusPoller?.refreshAgents?.(localBoxId);
       else await statusPoller?.probeOne?.(box.id);
     } catch { /* the next sweep will catch up */ }
-    return { status: 200, body: { ok: true, what } };
+    return answer;
   }
 
   return { capture, create };
