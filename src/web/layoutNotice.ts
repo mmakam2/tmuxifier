@@ -7,7 +7,9 @@
 // what the key does and when a notice ends; this builds the parts and keeps the popover's rules:
 //   - the chip opens and closes it (`aria-expanded`). Escape closes it only while the focus is on
 //     the chip or in the popover, and gives the focus back to the chip: the one key listener is on
-//     this notice's own element, so a key typed in a terminal never reaches it;
+//     this notice's own element, so a key typed in a terminal never reaches it. The popover takes
+//     the focus (`tabindex="-1"`: never by Tab), so a press on its sentence leaves the focus in it
+//     and Escape from there closes it;
 //   - a press outside it closes it and still reaches what was pressed: the listener is a
 //     `pointerdown` in the capture phase, which sees a part that stops its own clicks (the session
 //     picker does) and never stops or prevents the event. Focus moving out of it closes it too,
@@ -16,8 +18,10 @@
 //     header (style.css), absolutely placed above the terminal, so neither a notice nor its popover
 //     resizes a terminal, and while it is closed it covers nothing. Nothing moves the focus into
 //     it: the operator's own click or key does;
-//   - the key is disabled from its press until the promise `onKey` returns settles, and a press
-//     while that promise is out, or after `destroy()`, does nothing.
+//   - the key is disabled from its press until the promise `onKey` returns settles, and while the
+//     caller says this notice's create is out (`pending`, then `setPending`): a view built again
+//     while a press of the one before it is out draws its key disabled. A press while either holds,
+//     or after `destroy()`, does nothing, also one that gets past the disabled state.
 // Pinned by test/e2e/layouts.spec.ts (the notice tests).
 import { noticeChip, noticeKey, noticeSentence, type Notice } from './layoutsView';
 
@@ -25,9 +29,18 @@ export interface LayoutNoticeActions {
   /** What the key does. Without it, or for a notice whose `noticeKey` is null, no key is drawn. */
   onKey?: () => Promise<void>;
   onDismiss(): void;
+  /** Whether this notice's create is already out, from a press of a view this one replaces. */
+  pending?: boolean;
 }
 
-export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): { el: HTMLElement; destroy(): void } {
+export interface LayoutNoticeView {
+  el: HTMLElement;
+  /** Whether this notice's create is out: the key is disabled while it is. */
+  setPending(out: boolean): void;
+  destroy(): void;
+}
+
+export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): LayoutNoticeView {
   const el = document.createElement('span');
   el.className = 'pane-notice-wrap';
 
@@ -44,6 +57,7 @@ export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): { el
   pop.className = 'pane-notice-pop';
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', noticeChip(n));
+  pop.tabIndex = -1;
   pop.hidden = true;
 
   const text = document.createElement('p');
@@ -59,25 +73,30 @@ export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): { el
 
   let alive = true;
   let open = false;
+  // `out`: this view's own press is out; `pending`: the caller's word that a press is out.
   let out = false;
+  let pending = actions.pending === true;
+  let key: HTMLButtonElement | null = null;
+  const paintKey = () => { if (key && alive) key.disabled = out || pending; };
 
   const keys = document.createElement('div');
   keys.className = 'pane-notice-keys';
   const spec = noticeKey(n);
   if (spec && actions.onKey) {
     const onKey = actions.onKey;
-    const key = document.createElement('button');
+    key = document.createElement('button');
     key.type = 'button';
     key.className = 'pane-notice-key';
     key.textContent = spec.label;
+    paintKey();
     key.addEventListener('click', () => {
-      if (!alive || out) return;
+      if (!alive || out || pending) return;
       out = true;
-      key.disabled = true;
+      paintKey();
       // A rejection is the caller's to report (it has, by then): the key only comes back.
       void onKey().catch(() => {}).finally(() => {
         out = false;
-        if (alive) key.disabled = false;
+        paintKey();
       });
     });
     keys.append(key);
@@ -122,5 +141,9 @@ export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): { el
     alive = false;
     close(false);
   };
-  return { el, destroy };
+  const setPending = (p: boolean) => {
+    pending = p;
+    paintKey();
+  };
+  return { el, setPending, destroy };
 }

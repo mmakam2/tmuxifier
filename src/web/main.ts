@@ -64,7 +64,7 @@ import { previewText } from './ansiStrip';
 import { layoutsApi, type Layout, type LayoutPane } from './layouts';
 import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, liveOfLocal, liveOfStatus, noticeKey, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, shownSessions, stageMatches, WORKER_SESSION_RE, type Notice, type PreviousStage } from './layoutsView';
 import { openLayoutsManager, type LayoutsHooks, type PreviousCard } from './layoutsModal';
-import { buildLayoutNotice } from './layoutNotice';
+import { buildLayoutNotice, type LayoutNoticeView } from './layoutNotice';
 
 const app = document.getElementById('app')!;
 // Reconcile whatever theme-boot.js stamped pre-paint: applyTheme normalizes
@@ -191,7 +191,10 @@ const layoutCapTimers = new Set<ReturnType<typeof setTimeout>>();
 // memory only. `noticeViews` is what each header's notice slot holds, and for which entry.
 interface PaneNotice { notice: Notice; layoutId: string; slot: string; saved: LayoutPane }
 const paneNotices = new Map<string, PaneNotice>();
-const noticeViews = new Map<string, { entry: PaneNotice; slot: HTMLElement; view: ReturnType<typeof buildLayoutNotice> }>();
+const noticeViews = new Map<string, { entry: PaneNotice; slot: HTMLElement; view: LayoutNoticeView }>();
+// The notices whose key's create is out (pressNoticeKey). Kept here, not in a view: a repaint
+// builds every header again, and the view it builds for one of these draws its key disabled.
+const noticePressing = new Set<PaneNotice>();
 // The agent switcher (agentSwitcher.ts). Its document listeners live for the
 // page's lifetime, so it is created once (renderDashboard re-runs on re-login).
 // agentMru is the per-browser most-recently-used order of (box, agent pane)
@@ -3482,9 +3485,22 @@ function clearPaneNotices(): void {
   syncPaneNotices();
 }
 
+// The manager replaced the stage of `layoutId`, deleted it or found it gone (layoutsModal.ts): what
+// a select of it left on the stage no longer describes it. A notice holds the pane as the select
+// read it, and its key's create reads the stored layout, so after a replace the key would act on
+// another box, session or window than the chip names, and after a delete every press would be
+// refused. Its notices end, and its checks still out (dropLayoutCheck), which would raise one from
+// the same read. A rename changes neither and is not reported here.
+function endLayoutNotices(layoutId: string): void {
+  for (const [iid, check] of [...layoutChecks]) if (check.layoutId === layoutId) dropLayoutCheck(iid);
+  for (const [iid, e] of [...paneNotices]) if (e.layoutId === layoutId) paneNotices.delete(iid);
+  syncPaneNotices();
+}
+
 // Each header's notice slot shows its pane's notice (layoutNotice.ts). A view is kept while its
 // header and its entry are the ones it was built for, else destroyed (its document listener with
-// it) and, for an entry that stands, built again in the header there is now.
+// it) and, for an entry that stands, built again in the header there is now: with its key disabled
+// while that entry's create is out.
 function syncPaneNotices(): void {
   for (const [iid, m] of [...noticeViews]) {
     if (paneHeaders.get(iid)?.noticeSlot === m.slot && paneNotices.get(iid) === m.entry) continue;
@@ -3498,6 +3514,7 @@ function syncPaneNotices(): void {
     const view = buildLayoutNotice(entry.notice, {
       ...(noticeKey(entry.notice) ? { onKey: () => pressNoticeKey(iid, entry) } : {}),
       onDismiss: () => { if (paneNotices.get(iid) === entry) setPaneNotice(iid, null); },
+      pending: noticePressing.has(entry),
     });
     header.noticeSlot.replaceChildren(view.el);
     noticeViews.set(iid, { entry, slot: header.noticeSlot, view });
@@ -3513,19 +3530,27 @@ function syncPaneNotices(): void {
 // window in front and raises the next notice, if something else is missing. Nothing here reads the
 // box, judges or sends a window route. An answer for a notice that is no longer the pane's
 // (dismissed, replaced, cleared, the pane gone), or that comes after a sign-out, does nothing more.
+// One create per notice at a time: while it is out the notice is in noticePressing, a press does
+// nothing, and a view built meanwhile draws its key disabled until the answer.
 async function pressNoticeKey(iid: string, entry: PaneNotice): Promise<void> {
   const key = noticeKey(entry.notice);
-  if (!key || paneNotices.get(iid) !== entry) return;
+  if (!key || paneNotices.get(iid) !== entry || noticePressing.has(entry)) return;
   const epoch = layoutEpoch;
+  let made = true;
+  noticePressing.add(entry);
   try {
     await layoutsApi.create(entry.layoutId, entry.slot, key.what);
   } catch (e: any) {
     if (!(statusOf(e) === 409 && e?.message === 'nothing to create')) {
+      made = false;
       if (epoch === layoutEpoch) showToast(e?.message || 'create failed', 'error');
-      return;
     }
+  } finally {
+    noticePressing.delete(entry);
+    const shown = noticeViews.get(iid);
+    if (shown?.entry === entry) shown.view.setPending(false);
   }
-  if (epoch !== layoutEpoch || paneNotices.get(iid) !== entry || !panesOf(stageRoot).includes(iid)) return;
+  if (!made || epoch !== layoutEpoch || paneNotices.get(iid) !== entry || !panesOf(stageRoot).includes(iid)) return;
   setPaneNotice(iid, null);
   // Before the switch's repaint, as a select makes its checks before its own: what that repaint
   // reports in front is not yet the saved window.
@@ -3680,6 +3705,7 @@ function layoutsHooks(): LayoutsHooks {
     previous: previousCard,
     onSelect: applyLayout,
     onSelectPrevious: applyPrevious,
+    onLayoutChanged: endLayoutNotices,
     toast: showToast,
   };
 }

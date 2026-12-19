@@ -13,7 +13,9 @@
 // write; a select fetches it again and acts on that id's record from the fresh list, so a layout
 // another browser deleted or changed is never brought back from a stale copy. While a select or a
 // write is out, the keys that would start a second one are disabled. Nothing here writes to the
-// stage or to a box: a select is `hooks.onSelect(record)`, after the window has closed.
+// stage or to a box: a select is `hooks.onSelect(record)`, after the window has closed, and a
+// replaced stage or a layout deleted or found gone is `hooks.onLayoutChanged(id)` (a rename is not),
+// which ends the notices a select of it left in the panes' headers.
 //
 // Layout names, box labels, sessions and window names are text another browser or a box wrote:
 // every one is set with `textContent` (or as an attribute value), never as markup. Pinned end to
@@ -44,6 +46,9 @@ export interface LayoutsHooks {
   onSelect(layout: Layout): void;
   /** Brings the Previous stage back. */
   onSelectPrevious(): void;
+  /** The layout's stage was replaced, or the layout was deleted or found gone (a rename is not
+   *  reported): what a select of it left on the stage no longer describes it. */
+  onLayoutChanged(id: string): void;
   /** Says something once the manager has closed and its status line is gone. */
   toast(message: string, kind?: 'info' | 'error'): void;
 }
@@ -375,12 +380,14 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     setBusy(true);
     try {
       const saved = await layoutsApi.update(layout.id, patch);
+      if (patch.stage) hooks.onLayoutChanged(layout.id);
       editing = null;
       const listed = await reload();
       if (saved.unread.length > 0 && (listed || closed)) report(unreadLine(unreadNames(saved.layout, saved.unread)));
       keepFocus([...grid.querySelectorAll<HTMLElement>('.layout-card')].find((c) => c.dataset.layoutId === layout.id)?.querySelector<HTMLElement>('.layout-edit'));
     } catch (e) {
       if (statusOf(e) === 404) {
+        hooks.onLayoutChanged(layout.id);
         editing = null;
         await reload();
         report(GONE, true);
@@ -399,8 +406,10 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     setBusy(true);
     try {
       await layoutsApi.remove(id);
+      hooks.onLayoutChanged(id);
       await reload();
     } catch (e) {
+      if (statusOf(e) === 404) hooks.onLayoutChanged(id);
       report(messageOf(e), true);
     } finally {
       setBusy(false);

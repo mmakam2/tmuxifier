@@ -2098,6 +2098,22 @@ test('the key is disabled while its create is out, and pressing it again sends n
     await expect(n.key).toBeDisabled();
     expect(windowsOf(session)).toEqual(['0']);
 
+    // A repaint builds every header again, this notice's with it. The new view's key is drawn
+    // disabled while the create is still out, and neither a forced click nor a press that gets
+    // past its disabled state sends a second one.
+    await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    await expect(n.chip).toHaveText('window 1 gone');
+    await expect(n.pop).toBeHidden();
+    await openNotice(pane);
+    await expect(n.key).toBeDisabled();
+    await n.key.click({ force: true });
+    await n.key.evaluate((b) => { (b as HTMLButtonElement).disabled = false; (b as HTMLButtonElement).click(); });
+    await page.waitForTimeout(1000);
+    expect(arrived).toBe(1);
+    expect(creates).toHaveLength(1);
+    expect(windowsOf(session)).toEqual(['0']);
+
     release();
     await expect.poll(() => frontOf(session), { timeout: 20000 }).toBe('1');
     await expect(n.chip).toHaveCount(0, { timeout: 20000 });
@@ -2175,10 +2191,63 @@ test('a notice is cleared when another layout is selected and when its pane is p
   }
 });
 
+// A notice holds the pane as its select read it, and its key's create reads the stored layout: once
+// the manager replaces that layout's stage, or deletes it, the key would act on something else than
+// the chip names, or on nothing. A rename changes neither.
+test('a notice ends when the manager replaces its layout\'s stage or deletes it, and not on a rename', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutrep2e';
+  sessionWithWindowOne(session, 1);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane } = await saveOn(page, session, 'Kept');
+    await openManager(page);
+    await saveStage(page, 'Dropped');
+    await page.click('.pve-close');
+    onBox(`tmux kill-window -t '=${session}:1'`);
+    await selectLayout(page, 'Kept');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+
+    await openManager(page);
+    const id = (await cardNamed(page, 'Kept').getAttribute('data-layout-id'))!;
+    const card = page.locator(`.layout-card[data-layout-id="${id}"]`);
+    await card.getByRole('button', { name: 'Edit Kept' }).click();
+    await card.locator('.layout-rename').fill('Renamed');
+    await card.locator('.layout-commit').click();
+    await expect(card.locator('.layout-name')).toHaveText('Renamed');
+    await expect(n.chip).toHaveText('window 1 gone');
+
+    await card.getByRole('button', { name: 'Edit Renamed' }).click();
+    await card.locator('.layout-replace').click();
+    await card.locator('.layout-commit').click();
+    await expect(card.locator('.layout-rename')).toHaveCount(0);
+    await expect(n.chip).toHaveCount(0);
+    expect((await listLayouts(page)).find((l) => l.id === id)!.panes.p1).toMatchObject({ session, window: { index: 0 } });
+    await page.click('.pve-close');
+
+    await selectLayout(page, 'Dropped');
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    await openManager(page);
+    const del = cardNamed(page, 'Dropped').locator('.layout-del');
+    await del.click();
+    await expect(del).toHaveClass(/armed/);
+    await del.click();
+    await expect(cardNamed(page, 'Dropped')).toHaveCount(0);
+    await expect(n.chip).toHaveCount(0);
+    expect(creates).toEqual([]);
+    expect(windowsOf(session)).toEqual(['0']);
+  } finally {
+    await dropLayouts(page, ['Kept', 'Renamed', 'Dropped']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
 // The popover's rules: it never takes a key from a terminal, Escape closes it only from the chip
-// or from inside it (and gives the focus back to the chip), a press outside closes it and still
-// reaches what was pressed, nothing but the operator moves the focus into it, and no terminal is
-// resized by it.
+// or from inside it (and gives the focus back to the chip), a press inside it puts the focus in it,
+// a press outside closes it and still reaches what was pressed, nothing but the operator moves the
+// focus into it, and no terminal is resized by it.
 test('the notice popover takes nothing from the terminal and closes on Escape or a press outside', async ({ page }) => {
   test.setTimeout(120000);
   const session = 'layoutpop2e';
@@ -2213,23 +2282,175 @@ test('the notice popover takes nothing from the terminal and closes on Escape or
     await page.keyboard.press('Escape');
     await expect(n.pop).toBeHidden();
     await expect(n.chip).toBeFocused();
-    // A press on the terminal closes it and reaches the terminal, which then has the keys:
-    // an Escape typed there goes to the box and leaves the notice alone.
+    // A press on its sentence puts the focus in it, and Escape from there closes it.
+    await openNotice(pane);
+    await n.text.click();
+    await expect(n.pop).toBeVisible();
+    await expect(n.pop).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(n.pop).toBeHidden();
+    await expect(n.chip).toBeFocused();
+    // A press on the terminal closes it and reaches the terminal, which then has the keys: what is
+    // typed next appears in it.
     await openNotice(pane);
     await screen.click();
     await expect(n.pop).toBeHidden();
     await expect(textarea).toBeFocused();
     const sent = typed.length;
+    await page.keyboard.type('zq7');
+    await expect.poll(() => typed.slice(sent).join('')).toContain('zq7');
+    await expect(pane.locator('.xterm-rows')).toContainText('zq7');
+    // Open while the terminal keeps the keys (a click that moves no focus, as a button press does
+    // where buttons take no focus): an Escape typed there goes to the box and leaves it open.
+    await n.chip.evaluate((b) => (b as HTMLButtonElement).click());
+    await expect(n.pop).toBeVisible();
+    await expect(textarea).toBeFocused();
+    const esc = typed.length;
     await page.keyboard.press('Escape');
-    await expect.poll(() => typed.slice(sent)).toContain('\x1b');
+    await expect.poll(() => typed.slice(esc)).toContain('\x1b');
+    await expect(n.pop).toBeVisible();
+    await expect(n.chip).toHaveAttribute('aria-expanded', 'true');
+    // Nor from the page with the focus on nothing.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(textarea).not.toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(n.pop).toBeVisible();
+    await expect(n.chip).toHaveAttribute('aria-expanded', 'true');
     await expect(n.chip).toHaveText('window 1 gone');
-    await expect(n.pop).toBeHidden();
     expect(await screen.boundingBox()).toEqual(before);
   } finally {
     await dropLayouts(page, ['Popover']);
     try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
   }
 });
+
+// The parts of a pane's header, each as its left and right edges from the pane's left edge and its
+// width (to a tenth of a pixel), with the pane's width; null for a part the header does not have or
+// does not draw (a hidden one has no box).
+type Edge = { left: number; right: number; width: number };
+async function headerBoxes(pane: Locator) {
+  return pane.evaluate((el) => {
+    const p = el.getBoundingClientRect();
+    const r = (v: number) => Math.round(v * 10) / 10;
+    const one = (sel: string) => {
+      const n = el.querySelector(`.pane-header ${sel}`);
+      if (!n || n.getClientRects().length === 0) return null;
+      const b = n.getBoundingClientRect();
+      return { left: r(b.left - p.left), right: r(b.right - p.left), width: r(b.width) };
+    };
+    // Whether the chip is drawn: inside its slot, not on the slot's hidden second line.
+    const chip = el.querySelector('.pane-header .pane-notice');
+    const slot = el.querySelector('.pane-header .pane-notice-slot');
+    let chipDrawn: boolean | null = null;
+    if (chip && slot) {
+      const c = chip.getBoundingClientRect();
+      const s = slot.getBoundingClientRect();
+      chipDrawn = c.top >= s.top - 0.5 && c.bottom <= s.bottom + 0.5 && c.left >= s.left - 0.5 && c.right <= s.right + 0.5;
+    }
+    return {
+      pane: r(p.width), dot: one('.dot'), title: one('.pane-title'), picker: one('.session-picker'),
+      trigger: one('.session-picker-trigger'), chip: one('.pane-notice'), agent: one('.pane-chip'),
+      voice: one('.pane-voice-slot'), refresh: one('.pane-refresh'), undock: one('.pane-undock'), chipDrawn,
+    };
+  });
+}
+
+// Every part of a header outside its pane, and every two that overlap, as words.
+function clashes(b: Awaited<ReturnType<typeof headerBoxes>>): string[] {
+  const parts = Object.entries({ dot: b.dot, trigger: b.trigger, chip: b.chip, agent: b.agent, voice: b.voice, refresh: b.refresh, undock: b.undock })
+    .filter((e): e is [string, Edge] => e[1] !== null && e[1].width > 0);
+  const out: string[] = [];
+  for (const [name, e] of parts) if (e.left < 0 || e.right > b.pane) out.push(`${name} outside the pane`);
+  for (let i = 0; i < parts.length; i++) {
+    for (let j = i + 1; j < parts.length; j++) {
+      const [an, a] = parts[i];
+      const [cn, c] = parts[j];
+      if (a.left < c.right && c.left < a.right) out.push(`${an} on ${cn}`);
+    }
+  }
+  return out;
+}
+
+// Two panes of one box side by side at 900 wide, each about 270 px, both on the box's own session:
+// the second has the notice of a 22-character session that ended. The chip is the first thing in
+// its header to give way: it is drawn cut with an ellipsis (its title keeps the whole text), the dot
+// keeps its size, and the chip, the picker's trigger and the keys stay inside the pane, clear of one
+// another, with or without an agent chip beside them. The first pane's header is the same with the
+// notice up and once it is dismissed, and the second's, without its notice, measures as the first.
+for (const withAgent of [false, true]) {
+  test(`a long notice in a narrow pane gives way first${withAgent ? ', beside an agent chip' : ''}`, async ({ page }) => {
+    test.setTimeout(150000);
+    const long = 'layout-narrow-e2e-0001';
+    expect(long).toHaveLength(22);
+    let agents: AgentPaneLayout | null = null;
+    if (withAgent) {
+      agents = buildAgentPanes(configured);
+      writePaneMarker(configured, agents.one.pane, 'ready', now(), 'stop');
+    }
+    const ready = (pane: Locator) => expect(pane.locator('.xterm-rows')).toContainText(/[#$%>]|AGENT_WINDOW_ONE/, { timeout: 15000 });
+    onBox(`tmux kill-session -t '=${long}' 2>/dev/null; tmux new-session -d -s '${long}'`);
+    await page.setViewportSize({ width: 900, height: 800 });
+    await login(page);
+    try {
+      const panes = page.locator('.stage-pane');
+      await page.locator('.box .name', { hasText: 'localhost' }).click();
+      await expect(panes).toHaveCount(1);
+      await ready(panes.nth(0));
+      await page.locator('.box', { has: page.locator('.name', { hasText: 'localhost' }) }).locator('.dock').click();
+      await expect(panes).toHaveCount(2, { timeout: 10000 });
+      await ready(panes.nth(1));
+      if (!onSession(long).test((await currentRow(panes.nth(1)).getAttribute('data-key')) ?? '')) await pickSession(panes.nth(1), long);
+      await openManager(page);
+      await saveStage(page, 'Narrow');
+      await page.click('.pve-close');
+      expect((await listLayouts(page)).find((l) => l.name === 'Narrow')!.panes.p2).toMatchObject({ session: long });
+      await page.click('#home');
+      await expect(panes).toHaveCount(0);
+      onBox(`tmux kill-session -t '=${long}'`);
+
+      await selectLayout(page, 'Narrow');
+      await expect(panes).toHaveCount(2);
+      const plain = panes.nth(0);
+      const noticed = panes.nth(1);
+      const n = noticeOf(noticed);
+      await expect(n.chip).toHaveText(`${long} gone`, { timeout: 20000 });
+      await expect(plain.locator('.pane-notice')).toHaveCount(0);
+      await expect(currentRow(noticed)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
+      await expect(currentRow(plain)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
+      if (withAgent) {
+        // Done until this page has seen it, then idle: measured once both chips say the same.
+        for (const p of [plain, noticed]) await expect(p.locator('.pane-chip')).toHaveText(/^idle$/i, { timeout: 40000 });
+      }
+      await page.waitForTimeout(300);
+
+      const b = await headerBoxes(noticed);
+      console.log(`narrow header with its notice${withAgent ? ' and an agent chip' : ''}: ${JSON.stringify(b)}`);
+      expect(b.pane).toBeGreaterThan(255);
+      expect(b.pane).toBeLessThan(290);
+      expect(b.dot?.width ?? 0).toBeGreaterThan(0);
+      expect(b.chip?.width ?? 0).toBeGreaterThan(0);
+      expect(b.chipDrawn).toBe(true);
+      if (withAgent) expect(b.agent?.width ?? 0).toBeGreaterThan(0);
+      expect(clashes(b)).toEqual([]);
+      await expect(n.chip).toHaveAttribute('title', `${long} gone`);
+      expect(await n.chip.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+
+      const plainWith = await headerBoxes(plain);
+      console.log(`narrow header with no notice: ${JSON.stringify(plainWith)}`);
+      await openNotice(noticed);
+      await n.dismiss.click();
+      await expect(noticed.locator('.pane-notice')).toHaveCount(0);
+      await page.waitForTimeout(300);
+      expect(await headerBoxes(plain)).toEqual(plainWith);
+      expect(await headerBoxes(noticed)).toEqual(plainWith);
+    } finally {
+      await dropLayouts(page, ['Narrow']);
+      try { onBox(`tmux kill-session -t '=${long}' 2>/dev/null`); } catch { /* gone */ }
+      try { onBox(`tmux kill-session -t '=${configured}-2' 2>/dev/null`); } catch { /* none */ }
+      if (agents) resetAgentPanes(agents, configured);
+    }
+  });
+}
 
 // After a key's create the pane is judged again, so the next missing thing is the next notice:
 // one press each for the session, its window and the window's splits.

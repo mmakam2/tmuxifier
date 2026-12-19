@@ -399,12 +399,20 @@ soft glow around it, no offset ring, and keep their raised-key fill.
   fill + colored text) or dark (chassis + putty).
 - **Header notice** (a selected layout could not bring something back): a lit chip in the
   action colour beside the pane's agent chip, Safety Orange text on a 10% orange wash as the
-  done chip is, in its own case because it names a session, cut short with an ellipsis before
-  it would push the header's keys out. Pressing it opens a small popover under it, hung from the
-  right edge of the header's keys and never wider than the header: overlay lift on panel, one
-  sentence in bone at body size, one commit key that creates the missing thing (none for a
-  worker's session) and an icon-key dismiss. The popover sits above the terminal and covers
-  nothing while closed; it never resizes a terminal.
+  done chip is, in its own case because it names a session. It is the first thing in its header
+  to give way: as the pane narrows the chip is cut with an ellipsis (its whole text stays in its
+  title and its popover) down to a stub of about one letter and the ellipsis, then the label gives
+  way as it always has (and goes in a header of 225px or less), then the stub, which is not drawn
+  at all once it has no room for its ellipsis, never as a sliver. The status dot, the session
+  picker and the header's keys never shrink, and nothing overlaps them at any width where a
+  header without a notice keeps them clear; in a header of 400px or less the chip's side padding
+  drops to 4px so the stub draws its ellipsis whole, and its focus ring is drawn inside it. A
+  header without a notice lays out exactly as it did.
+  Pressing the chip opens a small popover under it, hung from the right edge of the header's keys
+  and never wider than the header: overlay lift on panel, one sentence in bone at body size, one
+  commit key that creates the missing thing (none for a worker's session; the Layouts manager's
+  Save key in a smaller cap, the same paint) and an icon-key dismiss. The popover sits above the
+  terminal and covers nothing while closed; it never resizes a terminal.
 - **Screens** (terminal, logs, provision output, script editor): Screen Well glass recessed
   behind a bezel; content glows slightly (no text-shadow on body sizes — glow reserved for
   display-scale readouts).

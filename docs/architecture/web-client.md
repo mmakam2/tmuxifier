@@ -37,7 +37,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
   session/window targets, which carry no agent state: that belongs to a pane, and a row is a
   session or a window; `targets: null` in phone mode; besides the voice and lifecycle slots its
-  header has `noticeSlot`, the first of its actions, where `main.ts` mounts a layout's notice),
+  header has `noticeSlot`, the first of its actions, where `main.ts` mounts a layout's notice,
+  the first thing in the header to give way when it is too narrow),
   `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
   never rebuilds while a row is armed or while the create row's name field is open: a refresh
   that arrives meanwhile is held and applied after; the field's keys stop at the field, so the
@@ -155,7 +156,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (`arming.ts`). The list is fetched on open and after every write. A select fetches it again and
   hands the record of that id from the fresh list to `hooks.onSelect`, after the window has closed;
   an id the fresh list lacks, or an edit answered 404, reads `That layout no longer exists.` with the
-  fresh list shown. While a select or a write is out the keys that would start another are
+  fresh list shown. A Save that replaced the stage, a delete, and an edit or a delete answered 404
+  call `hooks.onLayoutChanged(id)` (a rename alone does not): the stage ends that layout's notices.
+  While a select or a write is out the keys that would start another are
   disabled. The window opens in the name field when the stage has panes, else on the first card's
   select key; Escape and ✕ close it and hand the focus back to `#layouts`. The key is hidden at
   phone width. Names, labels, sessions and window names are set with `textContent` only. Pinned by
@@ -243,24 +246,44 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   is gone. A notice is cleared when its pane leaves the stage or shows another session than the one
   it was raised on (the prune in `repaintStage`), when a session or window is picked in that pane's
   dropdown (`selectTarget`, `createPaneSession`), when another layout or the Previous stage is
-  selected, by its dismiss, and by `teardownWorkspace`. `layoutNotice.ts` is the DOM half
-  (`buildLayoutNotice(notice, { onKey, onDismiss })`): a chip (`button.pane-notice`, `noticeChip`)
+  selected, by its dismiss, by `teardownWorkspace`, and when the manager replaces the stage of its
+  layout or deletes it or finds it gone (the `onLayoutChanged` hook, `endLayoutNotices`, which also
+  drops that layout's checks still out; a rename is not reported): a notice holds the pane as its
+  select read it while the create reads the stored layout. `layoutNotice.ts` is the DOM half
+  (`buildLayoutNotice(notice, { onKey, onDismiss, pending })`, a view with `setPending` and
+  `destroy`): a chip (`button.pane-notice`, `noticeChip`)
   that opens a popover (`.pane-notice-pop[role="dialog"]`: `noticeSentence`, the key from
   `noticeKey` and a dismiss), every word by `textContent`. Escape closes it only while the focus is
-  on the chip or in it, and gives the focus back to the chip; a `pointerdown` outside closes it
-  (capture phase, never stopped); nothing moves the focus into it, and it is absolutely placed, so
-  no terminal is covered while it is closed or resized ever. The key is disabled until its promise
-  settles. `pressNoticeKey` sends `layoutsApi.create(layoutId, slot, what)` and nothing else: a 409
+  on the chip or in it (one listener on the notice's own element), and gives the focus back to the
+  chip; the popover is focusable but not tabbable (`tabindex="-1"`), so a press on its sentence
+  leaves the focus in it; a `pointerdown` outside closes it (capture phase, never stopped); nothing
+  moves the focus into it, and it is absolutely placed, so no terminal is covered while it is
+  closed or resized ever. The key is disabled until its promise settles and while `noticePressing`
+  (in `main.ts`, by entry) holds the notice: a repaint rebuilds every header, and the view it
+  builds for a notice whose create is out draws its key disabled until the answer
+  (`setPending(false)`). `pressNoticeKey` does nothing for a notice in `noticePressing`, else adds
+  it, sends `layoutsApi.create(layoutId, slot, what)` and nothing else, and takes it out when the
+  answer comes: a 409
   `nothing to create` counts as done, any other refusal is an error toast and the notice stays. Once
   done, for a notice still the pane's and a pane still docked, the notice is cleared, the pane gets a
   new check (`addLayoutCheck`, then `switchPaneSession` to the saved session for a `session`
   notice, a cap pass and `readForLayout`), and the machinery above reads the box, judges, puts the
   window in front and raises the next notice: a pane missing its session, its window and its splits
   takes three presses. No worker's session gets a key. An answer after a sign-out (`layoutEpoch`)
-  does nothing. Pinned by `test/e2e/layouts.spec.ts` (the notice tests: each of the three keys, a
-  key pressed after the thing came back, a worker's session, the key held while its create is out,
-  the clears, dismiss and reload, the popover's Escape and outside press with the terminal's keys
-  and size untouched, three presses).
+  does nothing. In `style.css` the chip is the first thing in its header to give way: every rule is
+  scoped to `.pane-header:has(.pane-notice)`, so a header without a notice lays out as before. The
+  identity grows first (`flex: 1000 1 0%`, up to `max-content`), the notice slot takes what is left
+  up to the chip's text, with a 24px stub as its basis and no floor; the slot is one chip high and
+  wraps, so a chip that no longer fits its 18px basis drops to the hidden second line rather than
+  show as a sliver. The dot, the picker (floor: its trigger, not 13ch) and the keys never shrink,
+  the title breaks anywhere so that its floor is one letter, and in a header of 225px or less it
+  goes. Pinned by `test/e2e/layouts.spec.ts` (the notice tests: each of the three
+  keys, a key pressed after the thing came back, a worker's session, the key held while its create
+  is out and across a header rebuild, the clears, the manager's replace and delete (and a rename
+  that keeps it), dismiss and reload, the popover's Escape from the chip, its key and its sentence,
+  never from a terminal or from nothing, and its outside press with the terminal's keys and size
+  untouched, a 22-character notice in a pane about 270px wide with and without an agent chip, by
+  bounding boxes, three presses).
   The Previous stage is what a select or a click on the logo (`#home`) replaced, so a select is
   never a one-way door. `keepPrevious(before, back)` writes it, from the docked panes and their overrides
   (`dockedOverrides`, what `persistStage` writes too), to `sessionStorage` under
