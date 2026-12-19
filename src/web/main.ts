@@ -25,7 +25,7 @@ import { browserHostSudoDeps, createHostSudoPrompt } from './hostSudoPrompt';
 import { partitionJobs, jobLamp, jobReadout, jobClock, runningCount } from './fleetJobs';
 import { createInteractiveLauncher } from './interactiveLauncher';
 import { closeAllModals, registerModal } from './modalRegistry';
-import { el, openModal, makeRadio, modalOpen, paintAgentName, syncTabSelection, wireTabStrip } from './dom';
+import { el, openModal, makeRadio, modalOpen, onModalClosed, paintAgentName, syncTabSelection, wireTabStrip } from './dom';
 import { freshBoxFrom } from './freshBox';
 import { armReduce, ARM_MS, IDLE as ARM_IDLE, type ArmState } from './arming';
 import { createSetupJobPoller } from './setupPoller';
@@ -1942,6 +1942,21 @@ function touchBarShown(): boolean {
   return !!bar && getComputedStyle(bar).display !== 'none';
 }
 
+// A stage repaint while a modal was open gave the focused pane's terminal no focus (repaintStage).
+// Before that rule the repaint took the focus out of the modal into the terminal, and a close that
+// found its opener gone (a header or a sidebar row the repaint drew again) left it there. So a
+// close that leaves the focus nowhere, with no modal left, gives the terminal its focus then; a
+// close whose focus went somewhere (its opener, a modal under it) forgets the held focus, as that
+// close took the focus from the terminal before.
+let stageFocusHeld = false;
+onModalClosed((open) => {
+  const active = document.activeElement;
+  if (active && active !== document.body) { stageFocusHeld = false; return; }
+  if (open > 0 || !stageFocusHeld) return;
+  stageFocusHeld = false;
+  if (focusedPaneId) tabs.get(focusedPaneId)?.term.focus();
+});
+
 function repaintStage() {
   destroyPaneHeaders(); // their pickers' document listeners would outlive the DOM otherwise; headerFor re-registers survivors
   destroyPaneLifecycles(); // their pollers and arm timers would outlive the DOM otherwise
@@ -2014,7 +2029,12 @@ function repaintStage() {
   refitActiveTerminals();
   highlightStage();
   persistStage();
-  if (focusedPaneId) tabs.get(focusedPaneId)?.term.focus();
+  // Never from behind an open modal: what the operator is typing there, and the Enter after it,
+  // would go to the box. The focus is held for the close instead (onModalClosed below).
+  if (focusedPaneId) {
+    if (modalOpen()) stageFocusHeld = true;
+    else tabs.get(focusedPaneId)?.term.focus();
+  }
   filterAndPaint(); // dock-button visibility and row highlights track the layout
   syncPhoneSwitch();
   reportSeen(); // a pane that just came on screen showing `done` is now seen

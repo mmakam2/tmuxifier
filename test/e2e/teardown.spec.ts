@@ -71,6 +71,36 @@ test('an expired session preserves the persisted split and stops polling', async
   await expect(page.locator('.stage-pane')).toHaveCount(2, { timeout: 20000 });
 });
 
+// A modal mounted in #app is not in modalRegistry (it dies with #app), so the expiry re-render
+// takes its backdrop out of the page without its close(). What is no longer in the page is no
+// modal that is open: after the next login the pane-focus chord moves the focus again, where a
+// backdrop still counted would keep it inert (and every other `modalOpen()` reader with it) until
+// a reload. The Host Shell's ✎ dialog is one of those modals; its Save is the request that 401s.
+test('a modal the expiry re-render took away leaves the pane-focus chord working after the next login', async ({ page }) => {
+  await login(page);
+  await page.locator('.box .name', { hasText: 'localhost' }).click();
+  await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+  await expect(page.locator('.stage-pane')).toHaveCount(2);
+
+  await page.click('.local-edit');
+  const dialog = page.locator('.modal-backdrop form.modal', { has: page.locator('h2', { hasText: 'Local shell' }) });
+  await expect(dialog).toBeVisible();
+  await expireSession(page);
+  await dialog.locator('button[type="submit"]').click();
+  await expect(page.locator('#pw')).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('.modal-backdrop')).toHaveCount(0);
+
+  await page.fill('#pw', 'e2e');
+  await page.click('button:has-text("Unlock")');
+  const panes = page.locator('.stage-pane');
+  await expect(panes).toHaveCount(2, { timeout: 20000 });
+  await panes.nth(0).click();
+  await expect(panes.nth(0)).toHaveClass(/focused/);
+  await page.keyboard.press('Control+Shift+ArrowRight');
+  await expect(panes.nth(1)).toHaveClass(/focused/);
+  await expect(panes.nth(0)).not.toHaveClass(/focused/);
+});
+
 // C2. The four settings-tab fetch layers (proxmox, netbox, passkeys, voice) each
 // hand-rolled their own throw-on-not-ok pair and never reached api.ts's 401 seam,
 // so an expired session hit them and the app went on believing it was signed in:

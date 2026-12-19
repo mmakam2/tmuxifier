@@ -17,7 +17,12 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   expired session or a log-out always shows the page and cannot loop through the provider;
   `SIGNED_OUT_KEY` is the localStorage flag a log-out sets and a login clears), `api.ts`, `http.ts`
   (shared fetch helpers + the `onUnauthorized` seam), `dom.ts` (builders, `openModal` — its
-  `closeOnEscape` and `closeOnBackdrop` can each be turned off — and `makeRadio`), `modalRegistry.ts` (body-mounted modals register `close()` for logout teardown),
+  `closeOnEscape` and `closeOnBackdrop` can each be turned off — and `makeRadio`; `modalOpen()`
+  counts only the backdrops still in the page and drops from its stack one that left without its
+  `close()`, as a modal mounted in `#app` does when a logout or an expired session re-renders it,
+  so it cannot stay true with no modal on screen; `onModalClosed` tells `main.ts` after each close
+  how many are still open), `modalRegistry.ts` (body-mounted modals register `close()` for logout
+  teardown),
   `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters).
 - **Terminal** — `terminal.ts` (pane handle with `input(d)`/`appCursor()`, the `transformInput`
   seam; `wireTouchGestures` turns drags into wheels and, on mouse-tracking panes, swallows taps and
@@ -32,7 +37,13 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   v3 serialization with per-pane session overrides; v1/v2 migrate by appending `#1`;
   `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`, which
   the pane-focus chord walks: Ctrl+Shift+Arrow, a document capture listener in `main.ts`, inert
-  while a modal or the agent switcher is open, so in a modal's text field it stays a word selection),
+  while a modal or the agent switcher is open, so in a modal's text field it stays a word selection;
+  `repaintStage` in `main.ts` puts the focus in the focused pane's terminal, never while a modal is
+  open: it holds it instead, and a close that leaves no modal open and the focus nowhere, its
+  opener drawn again by the repaint, gives it to that terminal, as the repaint used to before the
+  close; a close whose focus lands somewhere forgets it; pinned by `test/e2e/layouts.spec.ts`,
+  the keys typed in the manager's name field through a repaint and Edit Box closed after one, and
+  by `test/e2e/teardown.spec.ts`, the chord after an expiry re-rendered a modal away),
   `paneHeader.ts` (view-model: chip precedence pane-state > connection > agent; the agent chip is
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
   session/window targets, which carry no agent state: that belongs to a pane, and a row is a

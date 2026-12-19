@@ -29,9 +29,31 @@ function focusables(root: HTMLElement): HTMLElement[] {
 // stacked modal (disk modal over the Proxmox hub) closed BOTH on one press.
 const openBackdrops: HTMLElement[] = [];
 
-// Whether any openModal backdrop is up: the agent switcher's hotkey is inert then.
+// The backdrops of the stack still in the page. One can leave it without its
+// close(): a logout or an expired session re-renders #app, and a modal mounted
+// there is not in modalRegistry (it dies with #app). It is dropped from the
+// stack here, so it never counts as open again, whichever modal forgot to
+// register and whatever else replaces a mount point.
+function liveBackdrops(): HTMLElement[] {
+  for (let i = openBackdrops.length - 1; i >= 0; i--) {
+    if (!openBackdrops[i].isConnected) openBackdrops.splice(i, 1);
+  }
+  return openBackdrops;
+}
+
+// Whether any openModal backdrop is up in the page: the agent switcher's hotkey
+// and the pane-focus chord are inert then, and a stage repaint focuses no
+// terminal (main.ts).
 export function modalOpen(): boolean {
-  return openBackdrops.length > 0;
+  return liveBackdrops().length > 0;
+}
+
+// Told after every close, with how many modals are still open: main.ts gives a
+// terminal back the focus a stage repaint held off while a modal was up, when
+// the close left the focus nowhere.
+let onClosed: ((open: number) => void) | null = null;
+export function onModalClosed(fn: ((open: number) => void) | null): void {
+  onClosed = fn;
 }
 
 // Shared modal scaffold — the backdrop, the genuine-backdrop-click guard, the
@@ -69,9 +91,11 @@ export function openModal({ modal, mount = document.body, onClose, closeOnEscape
     // Hand focus back to the opener (skipped when it left the DOM, e.g. a
     // logout re-render replaced the dashboard under this modal).
     if (restoreTo && document.contains(restoreTo)) restoreTo.focus();
+    onClosed?.(liveBackdrops().length);
   };
   function onKey(e: KeyboardEvent) {
-    if (closeOnEscape && e.key === 'Escape' && openBackdrops[openBackdrops.length - 1] === backdrop) close();
+    const live = liveBackdrops();
+    if (closeOnEscape && e.key === 'Escape' && live[live.length - 1] === backdrop) close();
   }
   document.addEventListener('keydown', onKey);
   let pressedOnBackdrop = false;

@@ -532,6 +532,102 @@ test('the pane-focus chord is inert while the manager is open, and the keys stay
   expect(typed.filter((d) => d === 'c')).toEqual([]);
 });
 
+// The page's status reads say db-primary's guest is stopped from `stop()` on, so the next one the
+// page applies flips that pane to its stopped panel: a derived state changes, and the stage repaints
+// once. The fixture has no Proxmox host, so the flag is the only part of the answer changed.
+async function stopBoxInStatus(page: Page, boxId: string) {
+  let stopped = false;
+  await page.route('**/api/status*', async (route) => {
+    if (!stopped) { await route.continue(); return; }
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, Record<string, unknown>>;
+    if (body[boxId]) body[boxId] = { ...body[boxId], proxmoxState: 'stopped' };
+    await route.fulfill({ response: res, json: body });
+  });
+  return { stop() { stopped = true; } };
+}
+
+// Keystroke frames that carry typed letters, not a terminal's own replies to a query.
+const letters = (typed: string[]) => typed.filter((d) => /^[a-z ]+$/.test(d));
+
+test('a stage repaint under the manager leaves the focus and every key typed in its name field', async ({ page }) => {
+  test.setTimeout(120000);
+  const typed = termInput(page);
+  await login(page);
+  const dbId = await boxIdOf(page, 'db-primary');
+  try {
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+    const local = paneOf(page, 'localhost');
+    const db = paneOf(page, 'db-primary');
+    await promptIn(local);
+    await promptIn(db);
+    await local.click();
+    await expect(local).toHaveClass(/focused/);
+    const status = await stopBoxInStatus(page, dbId);
+
+    await openManager(page);
+    const field = page.getByLabel('Layout name');
+    await expect(field).toBeFocused();
+    status.stop();
+    await page.keyboard.type('before');
+    // The repaint: the next status the page applies puts db-primary's pane on its stopped panel.
+    await expect(db.locator('.stopped-box-state')).toBeVisible({ timeout: 45000 });
+    await page.keyboard.type(' after');
+    await expect(field).toHaveValue('before after');
+    await expect(field).toBeFocused();
+    await expect(local.locator('.xterm-helper-textarea')).not.toBeFocused();
+    // Long enough for a frame a terminal sent to have been seen: no terminal had a letter.
+    await page.waitForTimeout(500);
+    expect(letters(typed)).toEqual([]);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
+
+// Edit Box opened from a box row's ✎, which the repaint draws again (the sidebar rows are rebuilt on
+// every repaint): the opener the window would give the focus back to is gone when it closes, and the
+// terminal the repaint did not focus gets it, as it had it before the repaint held off.
+test('a window whose opener a repaint replaced gives the focus to the terminal when it closes', async ({ page }) => {
+  test.setTimeout(120000);
+  const typed = termInput(page);
+  await login(page);
+  const dbId = await boxIdOf(page, 'db-primary');
+  try {
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+    const local = paneOf(page, 'localhost');
+    const db = paneOf(page, 'db-primary');
+    await promptIn(local);
+    await promptIn(db);
+    await local.click();
+    await expect(local).toHaveClass(/focused/);
+    const status = await stopBoxInStatus(page, dbId);
+
+    const opener = page.getByRole('button', { name: 'Edit localhost', exact: true });
+    await opener.click();
+    const dialog = page.locator('.modal-backdrop .modal');
+    await expect(dialog).toBeVisible();
+    const inDialog = () => page.evaluate(() => !!document.activeElement?.closest('.modal-backdrop'));
+    expect(await inDialog()).toBe(true);
+    // The ✎ that opened it, marked so its leaving the page can be seen.
+    await opener.evaluate((b) => { (b as HTMLElement).dataset.e2eOpener = '1'; });
+    status.stop();
+    await expect(db.locator('.stopped-box-state')).toBeVisible({ timeout: 45000 });
+    await expect(page.locator('[data-e2e-opener]')).toHaveCount(0);
+    expect(await inDialog()).toBe(true);
+    await expect(local.locator('.xterm-helper-textarea')).not.toBeFocused();
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(local.locator('.xterm-helper-textarea')).toBeFocused();
+    await page.waitForTimeout(500);
+    expect(letters(typed)).toEqual([]);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
+
 test('an edit Save of a layout deleted elsewhere is reported and the list reloads', async ({ page }) => {
   await login(page);
   try {
