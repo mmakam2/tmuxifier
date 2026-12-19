@@ -10,7 +10,8 @@ TypeScript + xterm.js, bundled by Vite. Vitest runs `environment: 'node'` with n
 are split into a pure half (unit-tested) and a DOM half (Playwright).
 
 - **Shell & plumbing** — `main.ts` (boot, login incl. passkey, workspace, stage, provision panel,
-  setup-job viewer; `loadUiSettings()` at boot and after each login path), `loginRoute.ts` (pure: `decideLogin`
+  setup-job viewer; `loadUiSettings()` at boot and after each login path; `applyLayout`, a saved
+  layout's select, under Layouts below), `loginRoute.ts` (pure: `decideLogin`
   answers `redirect` or `page`; it goes straight to the provider only in OIDC mode with exactly
   one provider, on a fresh boot, with no `?login`, no `?error` and no signed-out flag, so an
   expired session or a log-out always shows the page and cannot loop through the provider;
@@ -109,6 +110,32 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   leaves it out of its counts). `agoText`, `unreadLine` and `droppedLine` word the rest. None reads a
   clock: `nowMs` is passed in. Every string is shown with `textContent`, and a name is returned as
   written. The words and the rules are pinned by `test/layoutsView.test.js`.
+  `layoutsModal.ts` is the DOM half, `openLayoutsManager(hooks)`: the manager the sidebar's
+  `#layouts` key opens (`openModal` on `document.body`, registered with `modalRegistry.ts`), a save
+  row (`.layouts-name` and `.layouts-save-key`, the view's one commit key, disabled while the stage
+  or the name is empty; Enter in the field saves), a `role="status"` line for errors and the
+  `unreadLine` of a save, and a grid of `.layout-card`s in the server's order, two a row and one
+  once the modal is under 560px wide. A card's `.layout-pick` wraps the name, the chips (`ON STAGE`
+  when `hooks.matches`, `N BOX(ES) GONE`), the `previewOf` preview (cells in proportion, a hatched
+  cell for a box that is gone, tmux's splits as dashed lines) and the `cardOf` meta; it is disabled,
+  with a title saying why, when no box of the layout is left. ✎ turns the card into a form (rename,
+  `Replace with current stage`, which redraws the preview from the stage and writes nothing, Cancel,
+  Save, which sends only what the form changed); ✕ arms on the first press and deletes on the second
+  (`arming.ts`). The list is fetched on open and after every write. A select fetches it again and
+  hands the record of that id from the fresh list to `hooks.onSelect`, after the window has closed;
+  an id the fresh list lacks, or an edit answered 404, reads `That layout no longer exists.` with the
+  fresh list shown. While a select or a write is out the keys that would start another are
+  disabled. The window opens in the name field when the stage has panes, else on the first card's
+  select key; Escape and ✕ close it and hand the focus back to `#layouts`. The key is hidden at
+  phone width. Names, labels, sessions and window names are set with `textContent` only. Pinned by
+  `test/e2e/layouts.spec.ts`. In `main.ts`, `applyLayout(layout)` carries a select out: it runs
+  `planSelect` (the known boxes include `LOCAL_BOX`), toasts and stops when no box is left, closes
+  the docked panes that leave the stage with a release (as the agent switcher's occupant), closes
+  the terminal of a pane that must change session, sets each pane's session as a pane-local
+  override (none for the box's own session or the Host Shell), and repaints once; a layout with
+  boxes gone ends with a `droppedLine` toast. It never writes a box or calls a create route: what
+  it sends a box is what opening a pane sends. `layoutsHooks()` gives the manager the stage
+  (`draftOfStage`, `stageMatches` over `paneAgentSession`).
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
   `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;

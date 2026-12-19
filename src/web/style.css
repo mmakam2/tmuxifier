@@ -1970,14 +1970,21 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 }
 
 /* --- Fleet cluster: the function keys ------------------------------------- */
-/* Four keys in a 2×2 block, each a real keycap with travel. Fleet Command is
-   the mode key: engaged, it lights amber — the machine is armed, not yet
+/* Five keys in a two-column block, each a real keycap with travel. Fleet Command
+   is the mode key: engaged, it lights amber — the machine is armed, not yet
    committed (committing is the orange RUN below). */
 .fleet-actions { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 1fr; gap: 6px; }
-/* With the Proxmox key hidden (no PVE host profile) three keys remain: Events
-   becomes the wide bottom key so no empty socket shows in the keypad. (The
-   Messages key is not one of these: it is an icon key in the brand row.) */
-.fleet-actions:has(> #proxmox[hidden]) > #events { grid-column: 1 / -1; }
+/* With the Proxmox key shown Layouts is the fifth key and becomes the wide
+   bottom key; with it hidden (no PVE host profile) the four left fill a 2×2
+   block. So no empty socket shows in the keypad. (The Messages key is not one
+   of these: it is an icon key in the brand row.) */
+.fleet-actions:has(> #proxmox:not([hidden])) > #layouts { grid-column: 1 / -1; }
+/* A phone has no Layouts key (the manager is a desktop surface), so there three
+   keys remain without Proxmox and Events becomes the wide one. */
+@media (max-width: 720px) {
+  #layouts { display: none; }
+  .fleet-actions:has(> #proxmox[hidden]) > #events { grid-column: 1 / -1; }
+}
 .fleet-actions button {
   position: relative;
   overflow: hidden;
@@ -2451,6 +2458,86 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 .toast.show { opacity: 1; translate: -50% 0; }
 .toast-error { border-color: color-mix(in srgb, var(--lamp-crit) 55%, transparent); color: var(--crit-soft); }
 @media (prefers-reduced-motion: reduce) { .toast { transition: opacity .2s ease; translate: -50% 0; } }
+
+/* --- Layouts manager (layoutsModal.ts) ------------------------------------ */
+/* A hub over the stage: the save row, the status line, and the grid of cards,
+   which is the one part that scrolls inside a window bounded to the viewport.
+   The head reuses the Proxmox hub's (.pve-head, .pve-close). */
+.modal.layouts-modal { width: min(760px, 92vw); max-height: 86vh; container: layouts / inline-size; }
+.layouts-save { display: flex; gap: 8px; align-items: stretch; }
+.layouts-name, .layout-rename { flex: 1 1 auto; min-width: 0; padding: 9px 10px; border-radius: 6px; border: 1px solid var(--border); border-top-color: var(--seam); background: var(--screen); box-shadow: var(--recess); color: var(--text); font-family: var(--face); font-size: 14px; }
+.layouts-name::placeholder { color: var(--dim); }
+.layouts-name:focus, .layout-rename:focus { outline: none; border-color: color-mix(in srgb, var(--accent) 45%, transparent); box-shadow: var(--recess), 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent); }
+/* The view's one commit key; disabled is unpainted, a function key with a dim legend. */
+.layouts-save-key {
+  flex: 0 0 auto; padding: 0 18px; border-radius: 6px;
+  border: 1px solid var(--commit-deep); border-bottom-color: var(--commit-edge);
+  background: linear-gradient(180deg, var(--commit-hi-2), var(--commit-mid-2));
+  color: var(--commit-ink); font-family: var(--face); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; cursor: pointer;
+  box-shadow: 0 2px 0 var(--commit-rim), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.layouts-save-key:hover:not(:disabled) { background: linear-gradient(180deg, var(--commit-hi), var(--commit-mid)); }
+.layouts-save-key:active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 0 var(--commit-rim), inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+.layouts-save-key:disabled { border-color: var(--key-border); border-bottom-color: var(--key-foot); background: var(--key-face); box-shadow: var(--key-edge); color: var(--dim); cursor: default; }
+.layouts-line { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.layouts-line.err { color: var(--crit); }
+/* Two cards a row, one once the modal is under 560px wide: the query reads the
+   container's content box, which is the modal less its 2 × 18px padding. The
+   padding/margin pair keeps the cards' focus rings inside the scroller. */
+.layouts-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 10px; padding: 4px 14px 4px 4px; margin: -4px -14px -4px -4px; }
+@container layouts (max-width: 524px) { .layouts-grid { grid-template-columns: minmax(0, 1fr); } }
+.layouts-empty { grid-column: 1 / -1; margin: 0; padding: 6px 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+/* A card is an inner part one step above the panel; the one on the stage takes
+   the Lamp-and-Beacon bar. */
+.layout-card { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: var(--r-well); background: var(--panel-2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03); }
+.layout-card.on-stage { border-color: color-mix(in srgb, var(--accent) 40%, transparent); box-shadow: inset 2px 0 0 var(--lamp-accent), inset 0 1px 0 rgba(255, 255, 255, 0.03); }
+.layout-card:has(> .layout-pick:hover:not(:disabled)) { border-color: var(--accent-deep); }
+.layout-pick { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; padding: 10px 12px; border: 0; border-radius: inherit; background: none; color: var(--text); font-family: var(--face); text-align: left; cursor: pointer; }
+.layout-pick:disabled { cursor: default; }
+/* Room on the right for the ✎ ✕ keys, which sit over the card, outside the select key. */
+.layout-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 52px; }
+.layout-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 700; color: var(--text); }
+.layout-chip { flex: 0 0 auto; padding: 1px 6px; border: 1px solid transparent; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.12em; white-space: nowrap; }
+.layout-chip.on-stage { color: var(--accent-ink); background: color-mix(in srgb, var(--lamp-accent) 14%, transparent); }
+.layout-chip.gone { border-color: var(--border); color: var(--muted); }
+.layout-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+/* The preview: the stage in miniature, recessed glass in the chassis, one cell
+   per stage pane, each cell's tmux splits as dashed lines behind its words. */
+.layout-prev { display: flex; height: 92px; padding: 3px; border: 1px solid var(--border); border-top-color: var(--seam); border-radius: 6px; background: var(--bg); box-shadow: var(--recess); }
+.layout-prev > * { flex: 1 1 0; }
+.layout-prev-split { display: flex; gap: 3px; min-width: 0; min-height: 0; }
+.layout-prev-column { flex-direction: column; }
+.layout-cell { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; min-height: 0; padding: 3px 6px; overflow: hidden; border: 1px solid var(--border); border-radius: 4px; background: var(--screen); }
+/* A box that is no longer in Tmuxifier: hatched, under the name it had. */
+.layout-cell.gone { background: repeating-linear-gradient(135deg, var(--screen) 0 5px, var(--panel-2) 5px 7px); }
+.layout-cell-title, .layout-cell-sub { position: relative; display: block; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 1.35; background: var(--screen); }
+.layout-cell-title { color: var(--text); }
+.layout-cell-sub { color: var(--muted); }
+.layout-cell-sub:empty { display: none; }
+.layout-cell.gone .layout-cell-title { color: var(--muted); }
+.layout-cell-shape { position: absolute; inset: 3px; display: flex; pointer-events: none; }
+.layout-shape, .layout-shape-pane { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; }
+.layout-shape-column { flex-direction: column; }
+.layout-cell-split { flex: 0 0 0; align-self: stretch; }
+.layout-shape-row > .layout-cell-split { border-left: 1px dashed var(--dim); }
+.layout-shape-column > .layout-cell-split { border-top: 1px dashed var(--dim); }
+/* ✎ and ✕: icon keys on 24px pads; the armed ✕ states its consequence in LED red. */
+.layout-keys { position: absolute; top: 7px; right: 7px; display: flex; gap: 2px; border-radius: 4px; background: var(--panel-2); }
+.layout-edit, .layout-del { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 5px; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--dim); font-family: var(--face); font-size: 14px; line-height: 1; white-space: nowrap; cursor: pointer; }
+.layout-edit:hover, .layout-del:hover { background: rgba(var(--wash), 0.06); color: var(--text); }
+.layout-del:hover { color: var(--crit); }
+.layout-del.armed { color: var(--crit-ink); border-color: color-mix(in srgb, var(--lamp-crit) 55%, transparent); background: color-mix(in srgb, var(--lamp-crit) 12%, transparent); font-size: 11px; font-weight: 700; }
+.layout-del:disabled { opacity: 0.45; cursor: default; }
+/* The edit form takes the card's place: name, the preview it would save, keys. */
+.layout-edit-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.layout-rename { flex: 0 0 auto; }
+.layout-edit-keys { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.layout-edit-keys button { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--key-border); border-bottom-color: var(--key-foot); background: var(--key-face); box-shadow: var(--key-edge); color: var(--muted); font-family: var(--face); font-size: 11px; cursor: pointer; }
+.layout-edit-keys button:hover:not(:disabled) { color: var(--text); }
+.layout-edit-keys button:active:not(:disabled) { transform: translateY(1px); box-shadow: var(--key-edge-down); }
+.layout-edit-keys button:disabled { opacity: 0.45; cursor: default; }
+.layout-edit-keys .layout-replace { margin-right: auto; }
+.layout-edit-keys .layout-commit { color: var(--text); }
 
 /* --- Proxmox hub: the service bay ----------------------------------------- */
 .modal.pve-hub { width: 760px; max-height: 86vh; }

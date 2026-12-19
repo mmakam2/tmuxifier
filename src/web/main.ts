@@ -61,6 +61,9 @@ import { createAgentSwitcher } from './agentSwitcher';
 import { bumpMru, focusedAgentKey, liveRows, parseMru, switcherRows, LOCAL_BOX, LOCAL_SESSION, MRU_STORAGE_KEY, type SwitcherRow } from './agentSwitcherList';
 import { planCommit } from './agentSwitcherCommit';
 import { previewText } from './ansiStrip';
+import type { Layout } from './layouts';
+import { draftOfStage, droppedLine, planSelect, stageMatches } from './layoutsView';
+import { openLayoutsManager, type LayoutsHooks } from './layoutsModal';
 
 const app = document.getElementById('app')!;
 // Reconcile whatever theme-boot.js stamped pre-paint: applyTheme normalizes
@@ -2055,7 +2058,7 @@ async function renderDashboard() {
           </div>
         </div>
         <div class="actions"><button id="add">+ Add box</button></div>
-        <div class="fleet-actions"><button id="fleet-toggle" type="button" class="fleet-toggle">Fleet Command</button><button id="fleet-jobs" type="button" class="fleet-jobs-btn" title="Fleet job history">Fleet Jobs</button><button id="proxmox" type="button" class="proxmox-btn" title="Provision Proxmox containers and VMs" hidden>Proxmox</button><button id="events" type="button" class="events-btn" title="Box health events (down/up/needs login/thresholds)">Events<span id="events-badge" class="events-badge" hidden></span></button></div>
+        <div class="fleet-actions"><button id="fleet-toggle" type="button" class="fleet-toggle">Fleet Command</button><button id="fleet-jobs" type="button" class="fleet-jobs-btn" title="Fleet job history">Fleet Jobs</button><button id="proxmox" type="button" class="proxmox-btn" title="Provision Proxmox containers and VMs" hidden>Proxmox</button><button id="events" type="button" class="events-btn" title="Box health events (down/up/needs login/thresholds)">Events<span id="events-badge" class="events-badge" hidden></span></button><button id="layouts" type="button" class="layouts-btn" title="Saved layouts of the stage">Layouts</button></div>
         <div id="fleet-bar" class="fleet-bar" hidden></div>
         <div class="search-wrap">
           <input id="search" class="search" type="text" placeholder="Search…" aria-label="Search boxes" autocomplete="off" />
@@ -2187,6 +2190,12 @@ async function renderDashboard() {
     const panel = document.getElementById('events-panel')!;
     if (panel.classList.contains('open')) closeEventsPanel();
     else openEventsPanel();
+  });
+  // Focused first, so the manager's close (Escape or its ✕) hands the focus back to this key even
+  // where a click does not focus a button.
+  app.querySelector('#layouts')!.addEventListener('click', (e) => {
+    (e.currentTarget as HTMLButtonElement).focus();
+    openLayoutsManager(layoutsHooks());
   });
   // Rendered only while agent messaging is on (agentMailEnabled, read on every
   // sign-in path before this render). An icon key in the brand row, beside
@@ -3158,10 +3167,68 @@ function dockSwitcherTarget(boxId: string, session: string) {
   repaintStage();
 }
 
+// A saved layout's select, from the Layouts manager (layoutsModal.ts): the stage becomes the
+// layout's arrangement in one repaint. layoutsView.ts's planSelect decides which pane each slot
+// takes; this only carries the plan out, and nothing here touches a box: no PATCH, no create
+// route, no command. Each pane opens on its session through the pane-local override, as a pick in
+// its dropdown does (switchPaneSession), and the attach is the one any opening pane makes.
+//   - A pane already on the wanted box and session, docked or parked, is used as it is.
+//   - A pane that must change session (`reset`) has its terminal closed first, or ensureTab would
+//     reuse it on the old one; a fresh pane id has no terminal yet and opens on the repaint.
+//   - Docked panes the layout does not take are closed with a release, as the agent switcher's
+//     occupant is: a terminal left parked keeps its session counted as attached (its agents'
+//     notifications stay suppressed) and counts against the server's per-box viewer cap.
+// The Host Shell is a known box (LOCAL_BOX), or planSelect would drop its slot.
+function applyLayout(layout: Layout): void {
+  const docked = panesOf(stageRoot);
+  const plan = planSelect({
+    layout,
+    knownBoxes: [...allBoxes.map((b) => b.id), LOCAL_BOX],
+    docked,
+    parked: [...tabs.keys()].filter((iid) => !docked.includes(iid)),
+    sessionOf: paneAgentSession,
+  });
+  if (plan.root === null) {
+    showToast(`${layout.name}: none of its boxes is in Tmuxifier any more.`, 'error');
+    return;
+  }
+  // keepPane: the stage is replaced below, so closeTab must not undock (and repaint) one by one.
+  for (const iid of plan.release) {
+    closeTab(iid, { keepPane: true, release: true });
+    paneSessions.delete(iid);
+  }
+  for (const { iid, session, reset } of Object.values(plan.assign)) {
+    if (reset && tabs.has(iid)) closeTab(iid, { keepPane: true });
+    if (isLocalPane(iid) || session === (boxFor(iid)?.sessionName || 'web')) paneSessions.delete(iid);
+    else paneSessions.set(iid, session);
+  }
+  stageRoot = plan.root;
+  focusedPaneId = plan.focusedId;
+  repaintStage();
+  if (plan.dropped.length > 0) {
+    const gone = [...new Set(plan.dropped.map((slot) => layout.panes[slot]?.boxName).filter((n): n is string => !!n))];
+    showToast(droppedLine(layout.name, gone, Object.keys(plan.assign).length, panesOf(layout.root).length));
+  }
+}
+
+// What the Layouts manager asks of the stage. The Previous stage card has no source yet.
+function layoutsHooks(): LayoutsHooks {
+  return {
+    boxes: () => allBoxes.map((b) => ({ id: b.id, label: b.label })),
+    stageDraft: () => draftOfStage(stageRoot, focusedPaneId, paneAgentSession),
+    matches: (l) => stageMatches(l, stageRoot, paneAgentSession),
+    previous: () => null,
+    onSelect: applyLayout,
+    onSelectPrevious: () => {},
+    toast: showToast,
+  };
+}
+
 // keepPane tears down the terminal but leaves the pane in the layout — used
 // when the pane is about to show a stopped/setting-up panel, or when a
 // reconnect will immediately rebuild the terminal in place.
-// `release` is only for the pane the agent switcher replaces: its socket closes
+// `release` is only for a pane that leaves the stage for good (the one the agent
+// switcher replaces, those a layout select does not take): its socket closes
 // with TERM_RELEASE_CODE so the server drops the PTY at once (see termClose.ts).
 function closeTab(id: string, opts?: { keepPane?: boolean; release?: boolean }) {
   const t = tabs.get(id);

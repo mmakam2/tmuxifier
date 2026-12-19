@@ -234,12 +234,15 @@ test('the Messages key is an icon key in the brand row, and the keypad is left t
   expect({ w: box.width, h: box.height }).toEqual({ w: gear.width, h: gear.height });
   expect(box.y).toBe(gear.y);
 
-  // The fixture has no Proxmox host, so three fleet keys remain and Events is the wide bottom
-  // key again: no empty socket where the Messages key used to sit.
+  // The fixture has no Proxmox host, so four fleet keys remain, two rows of two: Events and
+  // Layouts share the bottom row, with no empty socket where the Messages key used to sit.
   await expect(page.locator('#proxmox')).toBeHidden();
-  const pad = (await page.locator('.fleet-actions').boundingBox())!;
   const events = (await page.locator('#events').boundingBox())!;
-  expect(Math.round(events.width)).toBe(Math.round(pad.width));
+  const layouts = (await page.locator('#layouts').boundingBox())!;
+  const jobs = (await page.locator('#fleet-jobs').boundingBox())!;
+  expect(layouts.y).toBe(events.y);
+  expect(Math.round(layouts.width)).toBe(Math.round(events.width));
+  expect(Math.round(layouts.x + layouts.width)).toBe(Math.round(jobs.x + jobs.width));
 
   // It opens the drawer and lights while the drawer is open.
   const lit = () => key.evaluate((n) => getComputedStyle(n).color);
