@@ -96,7 +96,9 @@ export function sidebarSeries(series: Record<string, Sample[]>): Record<string, 
 // Settled with none, it is covered by the first series fetched after the
 // settle, whatever the select's answer was, and supersedes nothing: it names no
 // window a series could show, so it cannot speak for an earlier jump's hold.
-// Pinned by the pending-hold tests of test/agentJump.test.js.
+// Pinned by the pending-hold tests of test/agentJump.test.js (the window-less
+// one by "supersedes nothing", a pending hold never released by another
+// entry's cover by the "begun before" and "two sessions" tests).
 // Each jump is its own entry, so a second jump to the same box never releases
 // the first one's hold early, and the box is held while any entry remains.
 // But a later jump supersedes the earlier ones (their targets are behind it
@@ -108,7 +110,10 @@ export function sidebarSeries(series: Record<string, Sample[]>): Record<string, 
 // nothing, and nothing is superseded while a select is still out, since it may
 // yet move the window. Until then an earlier jump is still released on its own
 // cover, and the latest begun one is kept, since it is what speaks for them all
-// (a box that ran two selects out of their send order waits for the cap).
+// (a box that ran two selects out of their send order waits for the cap). A
+// pending entry is the exception to begin order: its select is sent once its
+// window is learned, so a jump or a pick begun after it may have run before it.
+// It is never superseded, and leaves only on its own cover or its own cap.
 //
 // fetchStarted() is called as a series fetch starts and returns its tick;
 // applied(boxId, tick, agentsOf, nowMs) as its answer is applied (boxId null:
@@ -160,20 +165,24 @@ export function createSeenHold(): SeenHold {
     if (!mine) return;
     // The supersede rule: every select settled, this series fetched after the
     // last settle, and the latest begun jump that went through covered (none
-    // went through: nothing moved, and the series covers them all). A pending
-    // entry still without a window has no cover to be checked against, so it
-    // never counts as the jump that went through.
+    // went through: nothing moved, and the series covers them all). Two rules
+    // keep a pending entry out of it: one still without a window has no cover
+    // to be checked against, so it never counts as the jump that went through;
+    // and no entry's cover releases a pending entry that is not covered itself,
+    // since its select was sent when its window was learned, not in begin order.
     let allSettled = true;
+    let pendingsCovered = true;
     let lastClock = 0;
     let latestOk: HeldJump | null = null;
     let latestId = 0;
     for (const [id, j] of mine) {
       latestId = id;
+      if (j.pending && !covered(j, tick, agents, nowMs)) pendingsCovered = false;
       if (!j.settled) { allSettled = false; continue; }
       lastClock = Math.max(lastClock, j.settled.clock);
       if (j.settled.ok && j.cover) latestOk = j;
     }
-    if (allSettled && tick > lastClock && (!latestOk || covered(latestOk, tick, agents, nowMs))) {
+    if (allSettled && pendingsCovered && tick > lastClock && (!latestOk || covered(latestOk, tick, agents, nowMs))) {
       jumps.delete(boxId);
       return;
     }

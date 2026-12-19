@@ -228,14 +228,17 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `sidebarSeries` keep only the Host Shell's `local` session, in `agents` and in `panes`, the basis of the sidebar, the
   standby board and their jumps; `createSeenHold`, fed `panePlaces`, holds a box's
   acknowledgements from before the dock until a series fetched after the select shows the pane
-  visible, `HOLD_MAX_MS` at most; a pane-header pick of a window in another session holds the same
+  visible, `HOLD_MAX_MS` at most. A pane-header pick of a window in another session holds the same
   way with a window cover (`beginWindow`: nothing of that session outside the window visible), and
-  a refused pick cancels at once; a saved layout brought back holds the box before it knows the
-  window in front (`beginPending`, then `setWindow` while unsettled, the last call standing): it
-  holds until settled or cancelled (the cap counts from a settle, so its caller must do one of the
-  two), is covered as a window pick once given a window, and by the first series fetched after its
-  settle when it never got one, and a window-less one supersedes no earlier jump; a later jump of a box supersedes its earlier ones: once every
-  select settled, the latest begun jump's cover releases them all). In `main.ts` a box's panes are `li.box-agents` child rows
+  a refused pick cancels at once. A later jump of a box supersedes its earlier ones: once every
+  select settled, the latest begun jump's cover releases them all. A saved layout brought back
+  holds the box before it knows the window in front: `beginPending`, then `setWindow` while
+  unsettled, the last call standing. It holds until settled or cancelled (the cap counts from a
+  settle, so its caller must do one of the two). Given a window it is covered as a window pick is;
+  settled without one, by the first series fetched after its settle, and then it supersedes no
+  earlier jump. Its select is sent when its window is learned, not in begin order, so no other
+  entry's cover releases it: it leaves on its own cover or its own cap, and an earlier window that
+  never comes back waits for the cap, at most `HOLD_MAX_MS` from its settle). In `main.ts` a box's panes are `li.box-agents` child rows
   (one `button.box-agent` per row of `paneRows`, repainted in place, `textContent` only; a
   stateful agent pane carries `data-state` and its chip, every other pane is `.box-agent-plain`
   with a `.box-agent-cmd` tag) after its `li.box`, the
