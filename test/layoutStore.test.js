@@ -83,7 +83,8 @@ test('normalizeStage wants one pane entry per leaf, a safe session and a plain b
 test('publicLayout carries the parsed shape and never the string', async () => {
   const pub = publicLayout(await store.addLayout(one('Morning')));
   expect(pub.panes.p1.splits).toEqual({ panes: 3, shape: { dir: 'row', sizes: [0.5025, 0.4975], children: [true, { dir: 'column', sizes: [0.5102, 0.4898], children: [true, true] }] } });
-  expect(JSON.stringify(pub)).not.toContain('21be');
+  expect(JSON.stringify(pub)).not.toContain('200x50');
+  expect(pub.panes.p1.splits).not.toHaveProperty('layout');
 });
 
 test('getLayout answers a record by id and null for anything else', async () => {
