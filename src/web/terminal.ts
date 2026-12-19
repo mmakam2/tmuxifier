@@ -161,7 +161,7 @@ function wireClipboard(term: Terminal, voice?: VoiceHotkeyTarget): void {
 // wins before xterm's own paste handler sees the event. `session` names this
 // pane's own tmux session, read per upload: duplicate panes of one box attach
 // different sessions, and the box's configured one is the wrong pane.
-function wireUploads(parent: HTMLElement, term: Terminal, boxId: string, session?: () => string | undefined): () => void {
+function wireUploads(parent: HTMLElement, term: Terminal, boxId: string, session: (() => string | undefined) | undefined, focus: () => void): () => void {
   // Batches are serialized on a promise chain so a second paste/drop while a
   // prior batch is uploading can't interleave status lines or path injections.
   let chain: Promise<void> = Promise.resolve();
@@ -192,7 +192,9 @@ function wireUploads(parent: HTMLElement, term: Terminal, boxId: string, session
       }
     }
     if (disposed) return;
-    term.focus();
+    // Asked, not taken: the batch can end under a window opened since it began (openTerminal's
+    // `mayFocus`).
+    focus();
   }
   const onPaste = (ev: ClipboardEvent) => {
     const files = filesFromDataTransfer<File>(ev.clipboardData);
@@ -496,6 +498,12 @@ export function openTerminal(
     // terminal's to create (TERM_NO_SESSION_CODE). This terminal stops there,
     // with no retry: the caller disposes it and reopens on another session.
     onSessionGone?: () => void;
+    // Asked before this terminal takes the keyboard for a job of its own that ends some time
+    // after it began: an upload's batch, a dictation's transcript. Either can end under a window
+    // opened meanwhile, and the keys typed there, Enter included, would go to the box. False
+    // leaves the focus where it is; the caller sees to what the close does (main.ts,
+    // `terminalMayFocus`). Absent = always.
+    mayFocus?: () => boolean;
   },
 ) {
   const term = new Terminal({
@@ -525,6 +533,7 @@ export function openTerminal(
     // exactly the content that needs browser-side scroll.
     scrollback: 0,
   });
+  const focusOwn = () => { if (opts?.mayFocus?.() ?? true) term.focus(); };
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(parent);
@@ -542,13 +551,13 @@ export function openTerminal(
         fallbackCopy: execCommandCopy,
       });
     },
-    focus: () => term.focus(),
+    focus: focusOwn,
     sink: opts?.voiceSink,
     session: opts?.voiceSession,
     hint: opts?.voiceHint,
   });
   wireClipboard(term, voice);
-  const offUploads = wireUploads(parent, term, boxId, opts?.voiceSession);
+  const offUploads = wireUploads(parent, term, boxId, opts?.voiceSession, focusOwn);
   const offTouchScroll = wireTouchGestures(parent, {
     // Read live per gesture, the same pattern as the bar's DECCKM-aware arrows.
     guard: () => term.modes.mouseTrackingMode !== 'none',

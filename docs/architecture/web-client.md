@@ -26,7 +26,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Terminal** — `terminal.ts` (pane handle with `input(d)`/`appCursor()`, the `transformInput`
   seam; `wireTouchGestures` turns drags into wheels and, on mouse-tracking panes, swallows taps and
   makes a ~500ms hold the click; the PTY learns sizes through xterm's own `onResize`, which also
-  covers the post-webfont refit — never add a separate `sendResize` beside `fit.fit()`),
+  covers the post-webfont refit — never add a separate `sendResize` beside `fit.fit()`; the
+  `mayFocus` option is asked before the terminal focuses itself for a job that ends some time after
+  it began, an upload's batch or a dictation's transcript, and `main.ts` answers it with
+  `terminalMayFocus`, under Stage & panes below),
   `touchGesture.ts`, `termFont.ts` (font stack; `TMUXIFIER_TERM_FONT` via `GET /api/ui-config`),
   `reconnect.ts`, `clipboard.ts` (which key copies or pastes, by the browser's platform:
   `clipboardEnvFor`; a `native-paste` key, Ctrl+V on Windows, is kept from xterm but never
@@ -37,12 +40,16 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`, which
   the pane-focus chord walks: Ctrl+Shift+Arrow, a document capture listener in `main.ts`, inert
   while a modal or the agent switcher is open, so in a modal's text field it stays a word selection;
-  `repaintStage` in `main.ts` puts the focus in the focused pane's terminal, never while a modal is
-  open: it holds it instead, and a close that leaves no modal open and the focus nowhere, its
-  opener drawn again by the repaint, gives it to that terminal, as the repaint used to before the
-  close; a close whose focus lands somewhere forgets it; pinned by `test/e2e/layouts.spec.ts`,
-  the keys typed in the manager's name field through a repaint and Edit Box closed after one, and
-  by `test/e2e/teardown.spec.ts`, the chord after an expiry re-rendered a modal away),
+  `terminalMayFocus` in `main.ts` is asked by whatever focuses a terminal with no press of the
+  operator's on it, and refuses while a modal is open, or the keys typed there would go to the box:
+  `repaintStage`, which puts the focus in the focused pane's terminal, and a terminal's own
+  `mayFocus`, for an upload or a dictation that ends under a window opened since it began. A refused
+  focus is held, and a close that leaves no modal open and the focus nowhere, its opener drawn again
+  meanwhile, gives it to the focused pane's terminal; a close whose focus lands somewhere forgets
+  it; pinned by `test/e2e/layouts.spec.ts`, the keys typed in the manager's name field through a
+  repaint and Edit Box closed after one, by `test/e2e/terminalFocus.spec.ts`, the keys typed there
+  while an upload and a dictation end, and by `test/e2e/teardown.spec.ts`, the chord after an expiry
+  re-rendered a modal away),
   `paneHeader.ts` (view-model: chip precedence pane-state > connection > agent; the agent chip is
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
   session/window targets, which carry no agent state: that belongs to a pane, and a row is a

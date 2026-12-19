@@ -1328,6 +1328,7 @@ function ensureTab(id: string) {
     session: paneSessions.get(id),
     paneOrdinal: ordinalOfInstance(id),
     onSessionGone: () => paneSessionGone(id),
+    mayFocus: terminalMayFocus,
     voiceMount,
     onConnState: (s) => { connStates.set(id, s); updatePaneHeaders(); },
     // Sticky Ctrl armed on the touch bar masks the next soft-keyboard character
@@ -1947,12 +1948,23 @@ function touchBarShown(): boolean {
   return !!bar && getComputedStyle(bar).display !== 'none';
 }
 
-// A stage repaint while a modal was open gave the focused pane's terminal no focus (repaintStage).
-// Before that rule the repaint took the focus out of the modal into the terminal, and a close that
-// found its opener gone (a header or a sidebar row the repaint drew again) left it there. So a
-// close that leaves the focus nowhere, with no modal left, gives the terminal its focus then; a
-// close whose focus went somewhere (its opener, a modal under it) forgets the held focus, as that
-// close took the focus from the terminal before.
+// No terminal takes the keyboard from behind an open modal: what the operator is typing there, and
+// the Enter after it, would go to the box. Asked by everything that focuses a terminal without the
+// operator's own press on it: a stage repaint (repaintStage), and a terminal's jobs that end some
+// time after they began, an upload and a dictation (terminal.ts, `mayFocus`). A refusal is held
+// for the close (onModalClosed below).
+function terminalMayFocus(): boolean {
+  if (!modalOpen()) return true;
+  stageFocusHeld = true;
+  return false;
+}
+
+// A focus refused while a modal was open (terminalMayFocus). Before that rule a repaint took the
+// focus out of the modal into the terminal, and a close that found its opener gone (a header or a
+// sidebar row the repaint drew again) left it there. So a close that leaves the focus nowhere,
+// with no modal left, gives the focused pane's terminal its focus then; a close whose focus went
+// somewhere (its opener, a modal under it) forgets the held focus, as that close took the focus
+// from the terminal before.
 let stageFocusHeld = false;
 onModalClosed((open) => {
   const active = document.activeElement;
@@ -2034,12 +2046,8 @@ function repaintStage() {
   refitActiveTerminals();
   highlightStage();
   persistStage();
-  // Never from behind an open modal: what the operator is typing there, and the Enter after it,
-  // would go to the box. The focus is held for the close instead (onModalClosed below).
-  if (focusedPaneId) {
-    if (modalOpen()) stageFocusHeld = true;
-    else tabs.get(focusedPaneId)?.term.focus();
-  }
+  // Never from behind an open modal (terminalMayFocus): the focus is held for the close instead.
+  if (focusedPaneId && terminalMayFocus()) tabs.get(focusedPaneId)?.term.focus();
   filterAndPaint(); // dock-button visibility and row highlights track the layout
   syncPhoneSwitch();
   reportSeen(); // a pane that just came on screen showing `done` is now seen
