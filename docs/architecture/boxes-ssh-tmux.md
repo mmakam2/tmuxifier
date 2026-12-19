@@ -201,7 +201,8 @@ a change to a module updates its entry here in the same commit.
   an exact target: `=<session>` for the read, `=<session>:<number>` for a window that does not
   exist yet, `=<session>:@<id>` for one that does. They open with `tmuxBinPreamble()`, so `set -eu`
   ends a script at its first failing command with that command's own status. The facts they rest
-  on were measured on tmux 3.6 (spec, "Measured on tmux 3.6").
+  on were measured on tmux 3.6 (`docs/superpowers/specs/2026-12-18-layout-manager-design.md`,
+  "Measured on tmux 3.6").
   - `buildReadLayoutRemote(sessions)` — 1 to 4 session names, each `SESSION_NAME_RE`. Read-only:
     `list-windows -t '=<session>' -F '__LAY__ <LAYOUT_ROW_FMT>'` for each, then
     `echo LAYOUT_READ_DONE` (`__LAY_DONE__`). The row is
@@ -219,14 +220,20 @@ a change to a module updates its entry here in the same commit.
     is single-quoted). The script writes out, `add` times, `split-window -d -t
     '=<session>:@<id>'` (a plain shell, focus unchanged, a zoomed window unzoomed) and
     `select-layout … tiled` (the next split needs room, and an 80x24 window has none left after a
-    few halvings of one pane), then `select-layout` with the saved string, which tmux scales to
-    the window's size. No loop, no `|| true`: a split that fails must never reach that last line,
-    because tmux applies a string to a window with fewer panes than it has cells, drops the extra
-    cells and exits 0.
+    few halvings of one pane). Then it counts the window's panes on the box
+    (`[ "$(… display-message -p -t '=<session>:@<id>' '#{window_panes}')" = <panes> ]`) and only
+    then applies the saved string with `select-layout`. No loop, no `|| true`: a split that fails
+    must never reach that last line, and neither must a window that is short of `panes` for
+    another reason (`add` comes from an earlier read: a pane closed since, or a new pane's shell
+    exited at once), because tmux applies a string to a window with fewer panes than it has
+    cells, drops the extra cells and exits 0, and the route would report success. The saved
+    string is scaled to the size a client, or a manual size, holds; a window nothing holds is
+    resized to the string's size until the next client attaches.
   Tests: `test/layoutBuilders.test.js` (argument rules, script text) and
-  `test/layoutTmux.integration.test.js` (a real private tmux server: the read, a number taken, a
-  prefix that is not the session, panes restored in 80x24 and at another window size, a restore
-  that stops at the split that failed).
+  `test/layoutTmux.integration.test.js` (a real private tmux server: the read, a window name with
+  a newline, a number taken, a name that only starts one session, panes restored in 80x24, at a
+  manual window size and in a window nothing holds, a restore that stops at the split that
+  failed, a restore that ends short of the saved count).
 - `layoutRead.js` — the parser of the read's answer. `parseLayoutRows(stdout)` returns
   `{ done, rows }`; `done` is true when the marker line arrived (without it the read was cut off).
   A row is `__LAY__ ` and seven `:`-separated fields, and every one is allowlisted: the session by
@@ -234,8 +241,18 @@ a change to a module updates its entry here in the same commit.
   active flag `0` or `1`, the pane count a plain decimal of at most 4 digits, the arrangement
   by `isWindowLayout`, and the name the rest of the line rejoined by `:` and passed through
   `cleanWindowName` (exported from `status.js`). A row that fails any check but the arrangement
-  drops; a row whose arrangement fails stays with `layout: null`. At most 200 rows.
-  `frontWindow(rows, session)` returns `{ window: { index, name }, splits: { panes, layout } | null }`
-  for that session's active row (`splits` is null when its arrangement failed the rule), or
-  `null` when the session has no active row. Pure, no I/O. Tests: `test/layoutBuilders.test.js`,
-  `test/layoutTmux.integration.test.js`.
+  drops; a row whose arrangement fails stays with `layout: null`. At most 200 rows for each
+  session, so a session with many windows never leaves the next one without any.
+  A window name can carry a raw newline (`new-window -n` and `new-session -n` keep it, measured
+  on tmux 3.6), so a name can be written to look like more rows, say an active window of its own.
+  tmux still prints every real row, so a forged one leaves a trace: a second active row, or a
+  window number or id twice. `sessionWindows(rows, session)` is the one way to ask for a session's
+  rows: the rows in order, `[]` for none, and `null` when they are ambiguous in any of those
+  three ways. `frontWindow(rows, session)` returns `{ window: { index, name }, splits: { panes,
+  layout } | null }` for that session's active row (`splits` is null when its arrangement failed
+  the rule), and `null` when the session has no active row or is ambiguous. `windowAt(rows,
+  session, index)` returns that session's row with that window number, and `null` when there is
+  none or the session is ambiguous: it is what turns a saved window number into an id. One
+  forged row cannot be seen: an inactive one with a fresh number and id; all it can do is name
+  an id that a script then resolves as an exact, session-qualified target. Pure, no I/O. Tests:
+  `test/layoutBuilders.test.js`, `test/layoutTmux.integration.test.js`.

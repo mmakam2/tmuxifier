@@ -230,7 +230,12 @@ the reload path and for keeping every new route to one action on one box.
    hex digits, decimal digits, `x`, `,`, `{`, `}`, `[`, `]`.
 2. After two panes were killed and two made again, `select-layout -t '=api:@0' '<that string>'`
    put the arrangement back exactly. Only the pane ids in the string differed.
-3. The same string applied to the window resized to 120x40 scaled: the proportions held.
+3. The same string applied to the window resized to 120x40 scaled: the proportions held. That
+   window had been resized with `resize-window`, which gives it a manual size. With the default
+   `window-size latest` the rule is: the arrangement scales to the size a client holds (a
+   90x30 terminal client, status line included, left the window 90x29 and the proportions held,
+   and so did a client attached during the apply), and a window nothing holds is resized to the
+   string's size (an 80x24 window with no client became 200x50) until the next client attaches.
 4. Applied to a window with **fewer** panes than the string has cells, tmux exits 0 and drops
    cells. So the route counts panes itself; tmux will not refuse.
 5. A malformed string: `invalid layout: …`, exit 1.

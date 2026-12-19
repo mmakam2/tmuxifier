@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import { buildReadLayoutRemote, buildNewWindowRemote, buildRestoreSplitsRemote, LAYOUT_READ_DONE } from '../src/server/boxActions.js';
-import { parseLayoutRows, frontWindow } from '../src/server/layoutRead.js';
+import { parseLayoutRows, frontWindow, sessionWindows, windowAt } from '../src/server/layoutRead.js';
 
 const THREE = '21be,200x50,0,0{100x50,0,0,0,99x50,101,0[99x25,101,0,1,99x24,101,26,2]}';
 
@@ -94,4 +94,65 @@ test('a restore refuses more splits than a window of that many panes can lack, a
   expect(() => buildRestoreSplitsRemote('api', '@7', { add: 2, panes: 3, layout: `${THREE}'` })).toThrow('invalid layout');
   for (const o of [undefined, null, 'x', 7]) expect(() => buildRestoreSplitsRemote('api', '@7', o)).toThrow();
   expect(() => buildRestoreSplitsRemote('api', '@7', { add: 2, panes: 3, layout: THREE })).not.toThrow();
+});
+test('the restore counts the window\'s panes on the box right before it applies the arrangement', () => {
+  const lines = buildRestoreSplitsRemote('api', '@7', { add: 2, panes: 3, layout: THREE }).split('\n');
+  const count = `[ "$("$TMUX_BIN" display-message -p -t '=api:@7' '#{window_panes}')" = 3 ]`;
+  expect(lines.filter((l) => l === count)).toHaveLength(1);
+  expect(lines.at(-2)).toBe(count);
+  expect(lines.at(-1)).toBe(`"$TMUX_BIN" select-layout -t '=api:@7' '${THREE}'`);
+  // The count is the saved one, whatever `add` is.
+  expect(buildRestoreSplitsRemote('web', '@12', { add: 1, panes: 2, layout: 'ac9d,200x50,0,0{100x50,0,0,0,99x50,101,0,1}' }).split('\n').at(-2))
+    .toBe(`[ "$("$TMUX_BIN" display-message -p -t '=web:@12' '#{window_panes}')" = 2 ]`);
+});
+
+// tmux keeps a raw newline in a window name, so a window can be named to look like more rows of
+// the answer. tmux still prints the real row of every window, so a forged row always shows up as
+// a second active row or as a window number or id seen twice.
+const ONE = 'ac9d,200x50,0,0,0';
+const TWO = 'ac9d,200x50,0,0{100x50,0,0,0,99x50,101,0,1}';
+const answer = (...rows) => [...rows, 'noise', LAYOUT_READ_DONE].join('\n');
+const FORGED = {
+  'a forged active row': answer(
+    `__LAY__ api:0:@0:0:1:${ONE}:x\n__LAY__ api:7:@7:1:2:${TWO}:fake front`,
+    `__LAY__ api:1:@1:1:1:${ONE}:real`,
+    `__LAY__ web:0:@2:1:1:${ONE}:fine`),
+  'a forged duplicate of a real window number': answer(
+    `__LAY__ api:0:@0:0:1:${ONE}:x\n__LAY__ api:1:@9:0:2:${TWO}:fake`,
+    `__LAY__ api:1:@1:1:1:${ONE}:real`,
+    `__LAY__ web:0:@2:1:1:${ONE}:fine`),
+  'a forged duplicate of a real window id': answer(
+    `__LAY__ api:0:@0:0:1:${ONE}:x\n__LAY__ api:5:@1:0:2:${TWO}:fake`,
+    `__LAY__ api:1:@1:1:1:${ONE}:real`,
+    `__LAY__ web:0:@2:1:1:${ONE}:fine`),
+};
+for (const [what, out] of Object.entries(FORGED)) {
+  test(`${what} in a window name makes that session ambiguous and no other`, () => {
+    const { rows } = parseLayoutRows(out);
+    expect(rows.some((r) => r.session === 'api' && r.name.includes('fake'))).toBe(true); // the forged row did parse
+    expect(sessionWindows(rows, 'api')).toBeNull();
+    expect(frontWindow(rows, 'api')).toBeNull();
+    for (const index of [0, 1, 5, 7]) expect(windowAt(rows, 'api', index)).toBeNull();
+    expect(sessionWindows(rows, 'web')).toHaveLength(1);
+    expect(frontWindow(rows, 'web')).toEqual({ window: { index: 0, name: 'fine' }, splits: { panes: 1, layout: ONE } });
+    expect(windowAt(rows, 'web', 0)).toMatchObject({ session: 'web', id: '@2' });
+  });
+}
+test('a session\'s windows are its rows in order, and a number resolves to its row', () => {
+  const { rows } = parseLayoutRows(answer(
+    `__LAY__ api:0:@0:0:1:${ONE}:one`, `__LAY__ web:3:@5:1:1:${ONE}:other`, `__LAY__ api:4:@3:1:2:${TWO}:two`));
+  expect(sessionWindows(rows, 'api').map((r) => r.id)).toEqual(['@0', '@3']);
+  expect(sessionWindows(rows, 'nope')).toEqual([]);
+  expect(windowAt(rows, 'api', 4)).toMatchObject({ id: '@3', name: 'two', panes: 2, layout: TWO });
+  expect(windowAt(rows, 'api', 3)).toBeNull(); // web's number, not api's
+  expect(windowAt(rows, 'api', 9)).toBeNull();
+  expect(windowAt(rows, 'nope', 0)).toBeNull();
+});
+test('the row cap counts each session on its own', () => {
+  const api = Array.from({ length: 201 }, (_, i) => `__LAY__ api:${i}:@${i}:${i === 0 ? 1 : 0}:1:${ONE}:w${i}`);
+  const web = Array.from({ length: 3 }, (_, i) => `__LAY__ web:${i}:@${1000 + i}:${i === 0 ? 1 : 0}:1:${ONE}:v${i}`);
+  const { rows } = parseLayoutRows(answer(...api, ...web));
+  expect(rows.filter((r) => r.session === 'api')).toHaveLength(200);
+  expect(rows.filter((r) => r.session === 'web').map((r) => r.index)).toEqual([0, 1, 2]);
+  expect(frontWindow(rows, 'web')).toMatchObject({ window: { index: 0, name: 'v0' } });
 });

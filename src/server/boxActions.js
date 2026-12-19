@@ -739,7 +739,8 @@ export function buildUnzoomWindowRemote(session, windowId) {
 // builders do) and throws, never rewrites, and every target is exact: `=<session>` for a read,
 // `=<session>:<number>` for a window that does not exist yet, `=<session>:@<id>` for one that
 // does (read buildSelectWindowRemote's comment for the grouped-session and prefix-match
-// reasons). The facts they rest on were measured on tmux 3.6 (spec, "Measured on tmux 3.6").
+// reasons). The facts they rest on were measured on tmux 3.6 (docs/superpowers/specs/2026-12-18-layout-manager-design.md,
+// "Measured on tmux 3.6").
 //
 // The read prints one `__LAY__ <LAYOUT_ROW_FMT>` row per window of each named session and then
 // LAYOUT_READ_DONE. A session that is not there prints nothing and must not end the script
@@ -758,8 +759,13 @@ export function buildUnzoomWindowRemote(session, windowId) {
 //   - the restore splits the window's active pane `add` times (`split-window -d`: a plain
 //     shell, focus unchanged, a zoomed window unzoomed), each split followed by
 //     `select-layout tiled`: the next split needs room, and a small window (80x24) has none
-//     left after a few halvings of one pane. The saved arrangement goes last; tmux scales it
-//     to the window's size.
+//     left after a few halvings of one pane. `add` was worked out from an earlier read, so a
+//     pane that closed since (or a new pane's shell that exited at once) leaves the window short
+//     of `panes` even though every split succeeded; the line before the last one counts the
+//     window's panes on the box and ends the script when the count is not `panes`, so the
+//     saved arrangement is never applied to a window of another shape. The saved arrangement
+//     goes last. tmux scales it to the size a client, or a manual size, holds; a window
+//     nothing holds is resized to the size in the string, until the next client attaches.
 // No shell loop: the splits are written out, so the script has the same lines whatever shell
 // the box's login runs.
 export const LAYOUT_ROW_TAG = '__LAY__';
@@ -796,6 +802,7 @@ export function buildRestoreSplitsRemote(session, windowId, opts) {
   return [
     ...tmuxBinPreamble(),
     ...Array.from({ length: add }, () => split).flat(),
+    `[ "$("$TMUX_BIN" display-message -p -t ${target} '#{window_panes}')" = ${panes} ]`,
     `"$TMUX_BIN" select-layout -t ${target} ${shSingleQuote(layout)}`,
   ].join('\n');
 }
