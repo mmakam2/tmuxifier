@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildEnsureLocalShellScript, createLocalShellActions, runLocalScriptStdin } from '../src/server/localShellActions.js';
-import { buildSelectWindowRemote, buildSelectPaneRemote } from '../src/server/boxActions.js';
+import { buildSelectWindowRemote, buildSelectPaneRemote, buildReadLayoutRemote, buildNewWindowRemote, buildRestoreSplitsRemote } from '../src/server/boxActions.js';
 import { buildAgentHooksInstallScript } from '../src/server/claudeAgentHooks.js';
 import { buildOpencodePluginInstallScript } from '../src/server/opencodeAgentPlugin.js';
 import { buildOscReporterInstallScript } from '../src/server/oscReporter.js';
@@ -485,4 +485,93 @@ test('without home transports the home actions use run and runStdin, as before',
   const sink = createLocalShellActions({ env: { HOME: '/tmp/x' }, pipe: (argv, opts) => { pipeCalls.push({ argv, opts }); return {}; } });
   sink.openAudioSink();
   expect(pipeCalls).toEqual([{ argv: ['-c', buildVoiceWriterRemote()], opts: { cmd: '/bin/sh', env: { HOME: '/tmp/x' } } }]);
+});
+
+// The layout manager's three scripts, run against the Host Shell's own one session. The builders
+// are the boxes' own (boxActions.js); what is pinned here is that the Host Shell hands them its
+// session and nothing else, bounds each run, and shapes the answer.
+test('the Host Shell reads, creates a window and restores splits in its own session only', async () => {
+  const { actions, calls } = recordingActions();
+  expect(await actions.readLayout()).toEqual({ ok: true, stdout: '' });
+  expect(await actions.newWindow({ index: 3 })).toEqual({ ok: true });
+  expect(await actions.restoreSplits({ windowId: '@2', add: 1, panes: 2, layout: 'b65d,80x24,0,0{40x24,0,0,0,39x24,41,0,1}' })).toEqual({ ok: true });
+  expect(calls[0].script).toContain("list-windows -t '=local'");
+  expect(calls[1].script).toContain("new-window -t '=local:3'");
+  expect(calls[2].script).toContain("split-window -d -t '=local:@2'");
+  expect(calls.map((c) => c.opts.timeout)).toEqual([8000, 15000, 15000]);
+});
+
+test('a failed script is an error with a bounded message, and a bad argument rejects', async () => {
+  const { actions } = recordingActions({ code: 1, stdout: '', stderr: `create window failed: index 3 in use${'x'.repeat(400)}` });
+  const r = await actions.newWindow({ index: 3 });
+  expect(r.ok).toBe(false);
+  expect(r.error.length).toBeLessThanOrEqual(300);
+  expect((await recordingActions({ code: 1, stdout: '', stderr: '' }).actions.restoreSplits({ windowId: '@2', add: 1, panes: 2, layout: 'b65d,80x24,0,0{40x24,0,0,0,39x24,41,0,1}' })).error).toBe('failed to restore splits');
+  await expect(actions.newWindow({ index: -1 })).rejects.toThrow();
+});
+
+const TWO_PANES = 'b65d,80x24,0,0{40x24,0,0,0,39x24,41,0,1}';
+
+test('the layout actions run the boxes\' own scripts over run, with the factory\'s cwd and env, and the read returns what the script printed', async () => {
+  const printed = '__LAY__ local:0:@1:1:1:b65d,80x24,0,0,0:sh\n__LAY_DONE__\n';
+  const { actions, calls } = recordingActions({ code: 0, stdout: printed, stderr: '' });
+  await expect(actions.readLayout()).resolves.toEqual({ ok: true, stdout: printed });
+  await actions.newWindow({ index: 7 });
+  await actions.restoreSplits({ windowId: '@2', add: 1, panes: 2, layout: TWO_PANES });
+  expect(calls[0].script).toBe(buildReadLayoutRemote(['local']));
+  expect(calls[1].script).toBe(buildNewWindowRemote('local', 7));
+  expect(calls[2].script).toBe(buildRestoreSplitsRemote('local', '@2', { add: 1, panes: 2, layout: TWO_PANES }));
+  for (const c of calls) expect(c.opts).toMatchObject({ cwd: '/work', env: { A: 'b' } });
+  // Nothing here creates a session or reaches another one.
+  for (const c of calls) expect(c.script).not.toMatch(/new-session|has-session|kill-|send-keys/);
+});
+
+test('the layout actions target the configured local session, exactly', async () => {
+  const { actions, calls } = recordingActions(undefined, { localSession: 'sess42' });
+  await actions.readLayout();
+  await actions.newWindow({ index: 0 });
+  await actions.restoreSplits({ windowId: '@9', add: 1, panes: 2, layout: TWO_PANES });
+  expect(calls[0].script).toContain("list-windows -t '=sess42'");
+  expect(calls[1].script).toContain("new-window -t '=sess42:0'");
+  expect(calls[2].script).toContain("split-window -d -t '=sess42:@9'");
+  expect(calls[2].script).toContain("select-layout -t '=sess42:@9' 'b65d,");
+  // A configured session name that cannot be an exact target is refused, never rewritten.
+  const odd = recordingActions(undefined, { localSession: 'my work' });
+  await expect(odd.actions.readLayout()).rejects.toThrow(/invalid session name/);
+  await expect(odd.actions.newWindow({ index: 1 })).rejects.toThrow(/invalid session name/);
+  expect(odd.calls).toEqual([]);
+});
+
+test('each layout action falls back to its own words when the script fails silently, and trims what it reports', async () => {
+  const silent = recordingActions({ code: 1, stdout: '', stderr: '' }).actions;
+  await expect(silent.readLayout()).resolves.toEqual({ ok: false, error: 'failed to read layout' });
+  await expect(silent.newWindow({ index: 3 })).resolves.toEqual({ ok: false, error: 'failed to create window' });
+  const nothing = recordingActions(() => undefined).actions;
+  await expect(nothing.readLayout()).resolves.toEqual({ ok: false, error: 'failed to read layout' });
+  await expect(nothing.restoreSplits({ windowId: '@2', add: 1, panes: 2, layout: TWO_PANES })).resolves.toEqual({ ok: false, error: 'failed to restore splits' });
+  // stderr first, trimmed; stdout when stderr is empty; both capped at 300 characters.
+  const words = recordingActions({ code: 1, stdout: 'from stdout', stderr: "  can't find window: @2\n" }).actions;
+  await expect(words.restoreSplits({ windowId: '@2', add: 1, panes: 2, layout: TWO_PANES })).resolves.toEqual({ ok: false, error: "can't find window: @2" });
+  const out = recordingActions({ code: 1, stdout: `${'y'.repeat(500)}\n`, stderr: '' }).actions;
+  await expect(out.readLayout()).resolves.toEqual({ ok: false, error: 'y'.repeat(300) });
+});
+
+test('a bad argument rejects each layout action before anything runs', async () => {
+  const { actions, calls } = recordingActions();
+  for (const index of [-1, 1.5, '3', null, undefined, 1000000]) await expect(actions.newWindow({ index }), String(index)).rejects.toThrow(/invalid window index/);
+  await expect(actions.newWindow()).rejects.toThrow(/invalid window index/);
+  for (const windowId of ['2', '@', '@2;id', 2, null]) await expect(actions.restoreSplits({ windowId, add: 1, panes: 2, layout: TWO_PANES }), String(windowId)).rejects.toThrow(/invalid window id/);
+  await expect(actions.restoreSplits({ windowId: '@2', add: 0, panes: 2, layout: TWO_PANES })).rejects.toThrow(/invalid split count/);
+  await expect(actions.restoreSplits({ windowId: '@2', add: 1, panes: 33, layout: TWO_PANES })).rejects.toThrow(/invalid pane count/);
+  await expect(actions.restoreSplits({ windowId: '@2', add: 1, panes: 2, layout: "b65d,80x24,0,0'; id" })).rejects.toThrow(/invalid layout/);
+  await expect(actions.restoreSplits()).rejects.toThrow();
+  expect(calls).toEqual([]);
+});
+
+test('the layout actions stay on run: they only talk to the tmux socket', async () => {
+  const t = transports();
+  await t.actions.readLayout();
+  await t.actions.newWindow({ index: 2 });
+  await t.actions.restoreSplits({ windowId: '@2', add: 1, panes: 2, layout: TWO_PANES });
+  expect(t.names()).toEqual(['run', 'run', 'run']);
 });

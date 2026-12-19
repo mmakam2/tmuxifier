@@ -84,8 +84,18 @@ a change to a module updates its entry here in the same commit.
   transport, triggered only by `claudeHooks === true` on `PATCH /api/local-shell`;
   `installOpencodePlugin()` likewise, only on `opencodePlugin === true`. `installOscReporter()`
   (the OSC reporter, in [setup-and-agent-stacks.md](setup-and-agent-stacks.md)) rides the same `claudeHooks === true` knob. `selectWindow({ windowId,
-  paneId? })` runs the box route's select (pane form included) against `=local` only. Two kinds
-  of transport: the actions that need only the tmux socket (`paneSnapshot`, `selectWindow`) are
+  paneId? })` runs the box route's select (pane form included) against `=local` only.
+  `readLayout()`, `newWindow({ index })` and `restoreSplits({ windowId, add, panes, layout })`
+  run the layout scripts of `boxActions.js` (see Layouts below) over the same `/bin/sh` against
+  `localSession` only: no method takes a session, so none can name another, and none creates
+  this one. `readLayout()` resolves `{ ok: true, stdout }` (the script's raw output, for
+  `layoutRead.js` to parse; timeout 8000 ms) and the other two `{ ok: true }` (timeout 15000 ms). A
+  script that fails resolves `{ ok: false, error }`: its trimmed stderr, or its stdout when
+  stderr is empty, at most 300 characters, else `failed to read layout`, `failed to create
+  window` or `failed to restore splits` (a restore whose pane count came out wrong ends with
+  nothing on stderr). An argument the builders refuse rejects before anything runs. Two kinds
+  of transport: the actions that need only the tmux socket (`paneSnapshot`, `selectWindow` and
+  the three layout actions) are
   direct children of the server, while everything that writes the service user's home
   (`ensureReady`, the hook, voice-link, OpenCode-plugin and OSC-reporter installers, the audio
   writer) goes through `homeRun`/`homeRunStdin`/`homePipe`, which default to the direct ones and
@@ -233,7 +243,9 @@ a change to a module updates its entry here in the same commit.
   `test/layoutTmux.integration.test.js` (a real private tmux server: the read, a window name with
   a newline, a number taken, a name that only starts one session, panes restored in 80x24, at a
   manual window size and in a window nothing holds, a restore that stops at the split that
-  failed, a restore that ends short of the saved count).
+  failed, a restore that ends short of the saved count). The Host Shell runs the same three
+  scripts through `localShellActions.js` (`readLayout`, `newWindow`, `restoreSplits`; its entry
+  above), with the session fixed to `localSession`; test: `test/localShellActions.test.js`.
 - `layoutRead.js` — the parser of the read's answer. `parseLayoutRows(stdout)` returns
   `{ done, rows }`; `done` is true when the marker line arrived (without it the read was cut off).
   A row is `__LAY__ ` and seven `:`-separated fields, and every one is allowlisted: the session by
