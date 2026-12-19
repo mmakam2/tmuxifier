@@ -37,7 +37,11 @@ On a fresh install (no boxes, no services) the dashboard collapses to the origin
 prompt with the `+ Add box` hint.
 
 The tmuxifier nameplate in the sidebar's top-left is the home key: clicking it returns to the
-dashboard. Docked terminals undock but keep running — clicking a box re-docks it.
+dashboard. Docked terminals undock but keep running — clicking a box re-docks it. The arrangement
+you leave is kept too, as the **Previous stage**: the first card in the Layouts manager, which puts
+the split and each pane's session back in one click. It is kept per browser tab, and only when the
+stage had a terminal on it and the browser allows the storage; see
+[Previous stage](terminal.md#previous-stage).
 
 On a phone (720px wide or narrower) the dashboard gets the whole screen under a slim top bar,
 because the sidebar collapses into a drawer behind that bar's ☰ button — which makes a phone a
