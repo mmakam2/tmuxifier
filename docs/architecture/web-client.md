@@ -164,53 +164,65 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   override (none for the box's own session or the Host Shell), and repaints once; a layout with
   boxes gone ends with a `droppedLine` toast. It never writes a box or calls a create route; beyond
   what opening a pane sends, its checks (below) read each box and run tmux `select-window` on it
-  through the window route, at most one route of a box at a time (a 409 is sent again on a later
-  pass). `layoutsHooks()` gives the manager the stage (`draftOfStage`, `stageMatches` over
-  `paneAgentSession`) and the Previous stage.
+  through the window route, at most one route of a box at a time (a refused one is sent again at
+  most every `LAYOUT_RETRY_MS`). `layoutsHooks()` gives the manager the stage (`draftOfStage`,
+  `stageMatches` over `paneAgentSession`) and the Previous stage.
   The check of each placed pane puts the window the layout was saved with back in front.
   `layoutChecks` holds one `LayoutCheck` per pane id (`layoutId`, `slot`, the saved pane, its seen
-  `hold`, `until`, `busy` while its own window route is out), made by `applyLayout` before its
-  repaint, after `clearLayoutChecks()` has ended an earlier select's, each with
+  `hold`, `until`, `busy` while its own window route is out, `retryAt`), made by `applyLayout`
+  before its repaint, after `clearLayoutChecks()` has ended an earlier select's, each with
   `seenHold.beginPending(box)`: the repaint reports as seen what the series in hand shows in front,
   which is the window each session had before the select. The cap is the stage's: `until` is
   `HOLD_MAX_MS` after the select, every check then ends unless its own route is out (its answer
   ends it), one `setTimeout` runs a pass at the cap, and a settled hold ends at most `HOLD_MAX_MS`
   after its settle. A check is judged only on a read of its box that began after the check was made
-  and after the box's last layout window route answered (`layoutUnread`, `readForLayout`): a probe
-  asked with `freshProbe.refresh(box, { fresh: true })`, which skips the freshness window and never
-  shares a probe that began earlier. A failed probe leaves the check the status in hand, and the
-  Host Shell's read is `pollHealth()`, the server's history, which can predate the select.
+  and after the box's last layout window route answered, and that applied a status (`layoutUnread`,
+  `readForLayout`): a probe asked with `freshProbe.refresh(box, { fresh: true })`, which skips the
+  freshness window, never shares a probe that began earlier, and says whether it landed. A probe
+  that failed leaves its checks unread; they read again `LAYOUT_RETRY_MS` (5 s) later, until their
+  cap. The Host Shell's read is `pollHealth()`, the server's history, which can predate the select
+  and always counts as read.
   `layoutRoutesOut` names the boxes a layout window route is out on, whoever sent it and whether
   or not its check is still in the map; such a box is busy for every check of it, and no read of it
   is asked for until the route answers. Every answer, a late one included, takes the box off; then
   the box's remaining checks wait for a read again and one is asked for, except after a 409 of a
-  check before its cap, whose read the next pass asks for (`layoutReadWanted`) so setup is not
-  asked at network speed. `runLayoutChecks()` passes run at the cap, when such a read answers,
-  where a status is applied (`pollStatusOnce`, the probe's callback, `liveRefresh`) and where a
-  series is applied (`pollHealth`, `liveRefresh`), and take the checks in the order they were made.
-  A pass judges a pane with `judgePane` against `liveOfStatus(latestStatus[box])` or, for the Host
-  Shell, `liveOfLocal(placesOf(LOCAL_BOX))` (every pane, agent or not), and every way out ends the
-  hold exactly once: the pane no longer docked or on another session, the time up (also while it
-  waits behind another check's route or for a read), a verdict with no select (its notice goes to
-  `raiseLayoutNotice`, which shows nothing yet), a failed route, a 409 at or after the cap or a
-  thrown error cancel it; a select gives the hold its window (`setWindow`, always before the
-  settle), sends `POST /api/boxes/:id/window` (the Host Shell's `/api/local-shell/window`) with no
-  pane id, and on success settles it and polls (`pollStatusAfter`, whose series the settled hold
-  waits for). A check is dropped, with its hold cancelled, by a pick in its pane's dropdown
-  (`selectTarget`, `createPaneSession`), by a window pick in any pane or a jump (`jumpToTarget`:
-  a sidebar row, a board card, the switcher) to its box and session (`dropLayoutChecksShowing`:
-  the operator's latest act wins), when `repaintStage` finds its pane undocked or replaced, by the
-  next select, by `applyPrevious` and by `teardownWorkspace`. A route answer that arrives after its
-  check was dropped touches no check and no hold; after a teardown (`layoutEpoch`) it does nothing
-  at all. Pinned by `test/e2e/layouts.spec.ts`: the saved window back in front, with only the probe
-  and the window select posted; a finished turn in the window left stays `done`, also when the
-  first series after the select still shows that window in front; a check waits for its box's
-  fresh read when a stale status is applied first; two panes of one box get one select at a time,
-  in reading order, and a failed select of one lets the other go on at once; a second select while
-  the first's route is out waits for that route, reads the box after it, and ends in its own
-  window with no seen report of the window it leaves; a late answer of a dropped check leaves the
-  pane's newer check to bring its window back; a jump while a check waits for its read keeps the
-  jump's window in front.
+  check before its cap. That check (`retryAt`) is neither read for nor sent for by any pass for
+  `LAYOUT_RETRY_MS`, and one timer (`retryLayoutRead`) then reads the box for it and the box's
+  other checks, so a box under setup is asked at most once every 5 s, whatever starts a pass.
+  `runLayoutChecks()` passes run at the cap, when such a read answers, where a status is applied
+  (`pollStatusOnce`, the probe's callback, `liveRefresh`) and where a series is applied
+  (`pollHealth`, `liveRefresh`), and take the checks in the order they were made. A pass judges a
+  pane with `judgePane` against `liveOfStatus(latestStatus[box])` or, for the Host Shell,
+  `liveOfLocal(placesOf(LOCAL_BOX))` (every pane, agent or not), and every way out ends the hold
+  exactly once: the pane no longer docked or on another session, the time up (also while it waits
+  behind another check's route, for a read or for its retry), a verdict with no select (its notice
+  goes to `raiseLayoutNotice`, which shows nothing yet), a failed route, a 409 at or after the cap
+  or a thrown error cancel it; a select gives the hold its window (`setWindow`, always before the
+  route goes out), sends `POST /api/boxes/:id/window` (the Host Shell's `/api/local-shell/window`)
+  with no pane id, and on success settles it and polls (`pollStatusAfter`, whose series the
+  settled hold waits for). Every dropper goes through `dropLayoutCheck`: a pick in its pane's
+  dropdown (`selectTarget`, `createPaneSession`), a window pick in any pane or a jump
+  (`jumpToTarget`: a sidebar row, a board card, the switcher) to its box and session
+  (`dropLayoutChecksShowing`), `repaintStage` finding its pane undocked or replaced, the next
+  select, `applyPrevious` and `teardownWorkspace`. A dropped check leaves the map and is never
+  judged or sent again; its hold is cancelled, unless its own route is out. A sent route cannot be
+  recalled and may already have moved the window, so that check is detached (`layoutDetached`):
+  its hold stays pending until the route answers, and the answer settles it (success) or cancels
+  it, touching no check. So the operator's act wins over every check that has not sent its route;
+  over one that has, the window that ends in front is whichever select tmux ran last, and the hold
+  lasts until it is covered or until its cap after the answer. A teardown cancels every hold, a
+  detached one's too, and an answer after it (`layoutEpoch`) does nothing at all. Pinned by
+  `test/e2e/layouts.spec.ts`: the saved window back in front, with only the probe and the window
+  select posted; a finished turn in the window left stays `done`, also when the first series after
+  the select still shows that window in front; a check waits for its box's fresh read when a stale
+  status is applied first, and reads again after the retry wait when that read fails; two panes of
+  one box get one select at a time, in reading order, and a failed select of one lets the other go
+  on at once; a second select while the first's route is out waits for that route, reads the box
+  after it, and ends in its own window with no seen report of the window it leaves; a late answer
+  of a dropped check leaves the pane's newer check to bring its window back; a jump while a check
+  waits for its read keeps the jump's window in front; a check dropped while its route is out
+  keeps its hold until the route answers; two boxes refused with 409 together get at most two
+  window selects each in 8 s, and their windows come back once the boxes stop refusing.
   The Previous stage is what a select or a click on the logo (`#home`) replaced, so a select is
   never a one-way door. `keepPrevious(before, back)` writes it, from the docked panes and their overrides
   (`dockedOverrides`, what `persistStage` writes too), to `sessionStorage` under
@@ -366,9 +378,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   stateful agent pane carries `data-state` and its chip, every other pane is `.box-agent-plain`
   with a `.box-agent-cmd` tag) after its `li.box`, the
   Host Shell's in `ul.local-agents`; a row or board card calls `jumpToAgent` → `jumpToTarget`
-  (first ending the layout checks of the panes on that box and session, then seen hold, dock on
-  the session, `POST …/window` with `paneId`, then `pollStatusAfter`, a poll whose series fetch
-  starts after the settle; a pane already focused only docks), and
+  (first ending the layout checks of the panes on that box and session, a check whose route is
+  out keeping its hold until that route answers; then seen hold, dock on the session,
+  `POST …/window` with `paneId`, then `pollStatusAfter`, a poll whose series fetch starts after the
+  settle; a pane already focused only docks), and
   `reportSeen` posts one `agent-seen` per `visibleDone` pane and marker ts. The attention strip
   counts panes; its segments are independent toggles (a set of states, empty = no filter), and the
   filter keeps a box with any pane in any selected state.

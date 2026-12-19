@@ -161,7 +161,7 @@ test('a fresh refresh begins after a failed probe in flight too', async () => {
   await Promise.resolve();
   expect(h.calls).toEqual(['b1', 'b1']);
   h.pending[1].resolve();
-  await expect(b).resolves.toBeUndefined();
+  await expect(b).resolves.toBe(true);
 });
 
 // Two fresh callers while a probe is in flight: the probe waiting to begin has begun after both
@@ -216,4 +216,37 @@ test('a fresh refresh still honours waitMs, without cancelling its probe', async
   await Promise.resolve();
   expect(h.calls).toEqual(['b1', 'b1']);
   h.pending[1].resolve();
+});
+
+// A fresh caller judges on its read only if that read applied something, so the fresh path says
+// whether its own probe landed: true, or false for a failed probe or a wait the cap cut short. A
+// failure of a probe it did not take (the one in flight before it) says nothing about its own.
+test('a fresh refresh resolves true when its own probe landed and false when it failed', async () => {
+  const h = harness();
+  const ok = h.fp.refresh('b1', { fresh: true });
+  h.pending[0].resolve();
+  await expect(ok).resolves.toBe(true);
+  const failed = h.fp.refresh('b1', { fresh: true });
+  h.pending[1].reject(new Error('unreachable'));
+  await expect(failed).resolves.toBe(false);
+  h.tick(5000);
+  const before = h.fp.refresh('b1');
+  const after = h.fp.refresh('b1', { fresh: true });
+  h.pending[2].reject(new Error('unreachable'));
+  await before;
+  await Promise.resolve();
+  h.pending[3].resolve();
+  await expect(after).resolves.toBe(true);
+});
+
+test('a fresh refresh cut short by waitMs resolves false, and a plain one still resolves nothing', async () => {
+  const h = harness();
+  await expect(h.fp.refresh('b1', { fresh: true, waitMs: 5 })).resolves.toBe(false);
+  h.pending[0].resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  h.tick(5000);
+  const plain = h.fp.refresh('b1');
+  h.pending[1].resolve();
+  await expect(plain).resolves.toBeUndefined();
 });

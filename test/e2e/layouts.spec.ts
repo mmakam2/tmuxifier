@@ -1239,7 +1239,6 @@ test('a late answer of a dropped check leaves the newer check of its pane to bri
     await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
     await expect.poll(() => windowPosts.length, { timeout: 20000 }).toBe(1);
     expect(windowPosts[0]).toEqual({ session, windowId: idle });
-    await page.waitForTimeout(3500); // past the fresh read's own 3 s, as for any probe
     probesHeld = true;
     await openManager(page);
     await cardNamed(page, 'Front').locator('.layout-pick').click();
@@ -1287,12 +1286,11 @@ test('a jump while a check waits for its read keeps the jump\'s window in front'
     await openManager(page);
     await saveStage(page, 'Jump');
     await page.click('.pve-close');
-    // `idle` in front, and the page has it; past the fresh read's own 3 s, the select makes one.
+    // `idle` in front, and the page has it.
     onBox(`tmux select-window -t '=${session}:${idle}'`);
     await expect(current).toHaveAttribute('data-key', `w:${session}:${idle}`, { timeout: 15000 });
     const row = page.locator(`li.box-agents[data-agents-for="${localId}"] button.box-agent[data-pane="${one.pane}"]`);
     await expect(row).toBeVisible({ timeout: 30000 });
-    await page.waitForTimeout(3500);
 
     const windowPosts: Record<string, unknown>[] = [];
     page.on('request', (r) => {
@@ -1358,11 +1356,10 @@ test('a check waits for a read made after the select, never judging the status i
     await saveStage(page, 'Read');
     await page.click('.pve-close');
     // The box's status with `front` in front. Then `api` in front on the box, and the page learns
-    // it; past the fresh read's own 3 s (freshProbe's freshMs), the select makes one.
+    // it. The select's read is a probe of its own whenever it is made (`fresh`).
     const stale = (await (await page.request.get('/api/status')).json()) as Record<string, unknown>;
     onBox(`tmux select-window -t '=${session}:${one.windowId}'`);
     await expect(current).toHaveAttribute('data-key', `w:${session}:${one.windowId}`, { timeout: 15000 });
-    await page.waitForTimeout(3500);
 
     let staleOn = false;
     let staleServed = 0;
@@ -1454,5 +1451,274 @@ test('a failed select of one pane lets the box\'s other pane go on at once', asy
     for (const s of [a, b, `${configured}-2`]) {
       try { onBox(`tmux kill-session -t '=${s}' 2>/dev/null`); } catch { /* gone */ }
     }
+  }
+});
+
+// A box whose setup is running refuses a window select with 409. The refused check is not looked at
+// again for LAYOUT_RETRY_MS (5 s), whatever pass comes in between, so two boxes refused together
+// never keep each other's retries going: each box's probe is slowed by a different amount here,
+// and over 8 s each box gets at most two window selects. The holds stay on meanwhile, so nothing
+// in the windows being left is reported seen, and once the boxes stop refusing, each saved window
+// comes back.
+test('a refused select waits before it retries, also on two boxes refused together', async ({ page }) => {
+  test.setTimeout(180000);
+  const sessions = ['layoutra2e', 'layoutrb2e'];
+  const fixtures: (AgentPaneLayout | null)[] = [null, null];
+  const seen: { pane: string; ts: number }[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && /\/agent-seen$/.test(r.url())) seen.push(r.postDataJSON());
+  });
+  try {
+    for (const [i, s] of sessions.entries()) fixtures[i] = buildAgentPanes(s);
+    const [fa, fb] = fixtures as AgentPaneLayout[];
+    const inFront = (s: string) => onBox(`tmux display-message -p -t '=${s}:' '#{window_id}'`).trim();
+    onBox(`tmux select-window -t '=${sessions[0]}:${fa.twoA.windowId}'`);
+    onBox(`tmux select-window -t '=${sessions[1]}:${fb.twoA.windowId}'`);
+    await login(page);
+    const localId = await boxIdOf(page, 'localhost');
+    const dbId = await boxIdOf(page, 'db-primary');
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    const left = paneOf(page, 'localhost');
+    const right = paneOf(page, 'db-primary');
+    await promptIn(left);
+    await promptIn(right);
+    await pickSession(left, sessions[0]);
+    await pickSession(right, sessions[1]);
+    await expect(left.locator('.session-picker .session-picker-row.current')).toHaveAttribute('data-key', `w:${sessions[0]}:${fa.twoA.windowId}`, { timeout: 15000 });
+    await expect(right.locator('.session-picker .session-picker-row.current')).toHaveAttribute('data-key', `w:${sessions[1]}:${fb.twoA.windowId}`, { timeout: 15000 });
+    await openManager(page);
+    await saveStage(page, 'Setup');
+    await page.click('.pve-close');
+    // Off the stage, `api` in front in both sessions, and its turn done.
+    await page.click('#home');
+    await expect(page.locator('.stage-pane')).toHaveCount(0);
+    const t0 = now();
+    for (const [i, f] of [fa, fb].entries()) {
+      onBox(`tmux select-window -t '=${sessions[i]}:${f.one.windowId}'`);
+      writePaneMarker(sessions[i], f.one.pane, 'ready', t0, 'stop');
+    }
+    const rowOf = (box: string, p: string) => page.locator(`li.box-agents[data-agents-for="${box}"] button.box-agent[data-pane="${p}"]`);
+    await expect(rowOf(localId, fa.one.pane)).toHaveAttribute('data-state', 'done', { timeout: 45000 });
+    await expect(rowOf(dbId, fb.one.pane)).toHaveAttribute('data-state', 'done', { timeout: 45000 });
+    await page.bringToFront();
+    expect(await page.evaluate(() => document.hasFocus())).toBe(true);
+
+    const boxOf = (url: string) => decodeURIComponent(new URL(url).pathname.split('/')[3] ?? '');
+    const posts: Record<string, number> = { [localId]: 0, [dbId]: 0 };
+    let refusing = true;
+    await page.route('**/api/boxes/*/window', async (route) => {
+      const id = boxOf(route.request().url());
+      posts[id] = (posts[id] ?? 0) + 1;
+      if (!refusing) { await route.continue(); return; }
+      await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'box setup is still running' }) });
+    });
+    const delay: Record<string, number> = { [localId]: 300, [dbId]: 450 };
+    await page.route('**/api/boxes/*/probe', async (route) => {
+      const res = await route.fetch();
+      await new Promise((r) => setTimeout(r, delay[boxOf(route.request().url())] ?? 0));
+      await route.fulfill({ response: res });
+    });
+    await openManager(page);
+    await cardNamed(page, 'Setup').locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    await expect.poll(() => posts[localId] > 0 && posts[dbId] > 0, { timeout: 20000 }).toBe(true);
+    await page.waitForTimeout(8000);
+    const counted = { ...posts };
+    expect(counted[localId]).toBeLessThanOrEqual(2);
+    expect(counted[dbId]).toBeLessThanOrEqual(2);
+    expect(seen.filter((p) => p.pane === fa.one.pane || p.pane === fb.one.pane)).toEqual([]);
+    refusing = false;
+    await expect.poll(() => inFront(sessions[0]), { timeout: 20000 }).toBe(fa.twoA.windowId);
+    await expect.poll(() => inFront(sessions[1]), { timeout: 20000 }).toBe(fb.twoA.windowId);
+    await page.waitForTimeout(3000);
+    expect(seen.filter((p) => p.pane === fa.one.pane || p.pane === fb.one.pane)).toEqual([]);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await dropLayouts(page, ['Setup']);
+    for (const [i, s] of sessions.entries()) {
+      resetAgentPanes(fixtures[i], s);
+      try { onBox(`tmux kill-session -t '=${s}'`); } catch { /* gone */ }
+    }
+  }
+});
+
+// A window route already sent cannot be recalled: dropping its check, here by a jump to the pane
+// the page's series says is focused (which only docks and holds nothing of its own), leaves the
+// check's seen hold on until the route answers. The route runs on the box and its answer is held;
+// until then the page is served the series from before the select, which still shows `api` in
+// front with its turn done. That turn is never reported seen, while the answer is held or after.
+test('a check dropped while its route is out keeps its seen hold until the route answers', async ({ page }) => {
+  test.setTimeout(180000);
+  const session = 'layoutkeep2e';
+  let fixture: AgentPaneLayout | null = null;
+  const seen: { pane: string; ts: number }[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && /\/agent-seen$/.test(r.url())) seen.push(r.postDataJSON());
+  });
+  try {
+    fixture = buildAgentPanes(session);
+    const { one, twoA, twoB } = fixture;
+    const inFront = () => onBox(`tmux display-message -p -t '=${session}:' '#{window_id}'`).trim();
+    onBox(`tmux select-window -t '=${session}:${twoA.windowId}'`);
+    await login(page);
+    const localId = await boxIdOf(page, 'localhost');
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    const pane = paneOf(page, 'localhost');
+    const current = pane.locator('.session-picker .session-picker-row.current');
+    await promptIn(pane);
+    await pickSession(pane, session);
+    await expect(current).toHaveAttribute('data-key', `w:${session}:${twoA.windowId}`, { timeout: 15000 });
+    await openManager(page);
+    await saveStage(page, 'Keep');
+    await page.click('.pve-close');
+    // Off the stage, `api` in front, and its turn done.
+    await page.click('#home');
+    await expect(page.locator('.stage-pane')).toHaveCount(0);
+    onBox(`tmux select-window -t '=${session}:${one.windowId}'`);
+    const t0 = now();
+    writePaneMarker(session, one.pane, 'ready', t0, 'stop');
+    const row = page.locator(`li.box-agents[data-agents-for="${localId}"] button.box-agent[data-pane="${one.pane}"]`);
+    await expect(row).toHaveAttribute('data-state', 'done', { timeout: 45000 });
+    type Series = Record<string, { agents?: Record<string, { state?: string; visible?: boolean }> }[]>;
+    const stale = (await (await page.request.get('/api/health/series')).json()) as Series;
+    expect(stale[localId]?.at(-1)?.agents?.[one.pane]).toMatchObject({ state: 'done', visible: true });
+    await page.bringToFront();
+    expect(await page.evaluate(() => document.hasFocus())).toBe(true);
+    expect(seen).toEqual([]);
+
+    let serveStale = false;
+    let staleServed = 0;
+    await page.route('**/api/health/series*', async (route) => {
+      if (!serveStale) { await route.continue(); return; }
+      staleServed += 1;
+      const box = new URL(route.request().url()).searchParams.get('box');
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(box ? { [box]: stale[box] ?? [] } : stale) });
+    });
+    let ran = false;
+    let answered = false;
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    await page.route('**/api/boxes/*/window', async (route) => {
+      if ('paneId' in (route.request().postDataJSON() as object)) { await route.continue(); return; }
+      const res = await route.fetch();
+      ran = true;
+      await held;
+      await route.fulfill({ response: res });
+      answered = true;
+    });
+    serveStale = true;
+    await openManager(page);
+    await cardNamed(page, 'Keep').locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await expect.poll(() => ran, { timeout: 20000 }).toBe(true);
+    expect(inFront()).toBe(twoA.windowId);
+    // The jump: `api`'s row, whose pane the series in hand says is focused, so it only docks. Then a
+    // marker change on the box has the page apply a series (the stale one) and report what it shows.
+    await row.click();
+    const servedBefore = staleServed;
+    writePaneMarker(session, twoB.pane, 'working', now(), 'prompt');
+    await expect.poll(() => staleServed, { timeout: 30000 }).toBeGreaterThan(servedBefore);
+    await page.waitForTimeout(2000);
+    expect(seen.filter((p) => p.pane === one.pane)).toEqual([]);
+    serveStale = false;
+    release();
+    await expect.poll(() => answered, { timeout: 20000 }).toBe(true);
+    await page.waitForTimeout(5000);
+    expect(seen.filter((p) => p.pane === one.pane)).toEqual([]);
+    // The route had run: its window is the one in front.
+    expect(inFront()).toBe(twoA.windowId);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await dropLayouts(page, ['Keep']);
+    resetAgentPanes(fixture, session);
+    try { onBox(`tmux kill-session -t '=${session}'`); } catch { /* gone */ }
+  }
+});
+
+// A read that applied no status is no read: the checks it was for wait LAYOUT_RETRY_MS and read
+// the box again, never judging the status in hand, which predates the route that just ran. Here
+// the first select's route runs on the box and is answered 502 by the test after the second
+// select, the probe asked after that answer is answered 502 too, and the status reads the page
+// makes meanwhile are served the status from before the first route.
+test('a read that fails is made again after the retry wait, never judged on the status in hand', async ({ page }) => {
+  test.setTimeout(180000);
+  const session = 'layoutfail2e';
+  let fixture: AgentPaneLayout | null = null;
+  try {
+    fixture = buildAgentPanes(session);
+    const { one, twoA } = fixture;
+    const inFront = () => onBox(`tmux display-message -p -t '=${session}:' '#{window_id}'`).trim();
+    await login(page);
+    const localId = await boxIdOf(page, 'localhost');
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    const pane = paneOf(page, 'localhost');
+    const current = pane.locator('.session-picker .session-picker-row.current');
+    await promptIn(pane);
+    await pickSession(pane, session);
+    // "First" is saved with `front` in front, "Second" with `api`, which is in front.
+    onBox(`tmux select-window -t '=${session}:${twoA.windowId}'`);
+    await expect(current).toHaveAttribute('data-key', `w:${session}:${twoA.windowId}`, { timeout: 15000 });
+    await openManager(page);
+    await saveStage(page, 'First');
+    await page.click('.pve-close');
+    onBox(`tmux select-window -t '=${session}:${one.windowId}'`);
+    await expect(current).toHaveAttribute('data-key', `w:${session}:${one.windowId}`, { timeout: 15000 });
+    await openManager(page);
+    await saveStage(page, 'Second');
+    await page.click('.pve-close');
+    const stale = (await (await page.request.get('/api/status')).json()) as Record<string, unknown>;
+
+    const windowPosts: unknown[] = [];
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((r) => { releaseFirst = r; });
+    let firstAnswered = false;
+    let staleOn = false;
+    await page.route('**/api/boxes/*/window', async (route) => {
+      const first = windowPosts.length === 0;
+      windowPosts.push(route.request().postDataJSON());
+      if (!first) { await route.continue(); return; }
+      await firstHeld;
+      await route.fetch(); // it runs on the box
+      await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'window select failed' }) });
+      firstAnswered = true;
+    });
+    let failedProbes = 0;
+    await page.route(`**/api/boxes/${encodeURIComponent(localId)}/probe`, async (route) => {
+      if (!firstAnswered || failedProbes > 0) { await route.continue(); return; }
+      failedProbes += 1;
+      await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'probe failed' }) });
+    });
+    await page.route('**/api/status*', async (route) => {
+      if (!staleOn) { await route.continue(); return; }
+      const box = new URL(route.request().url()).searchParams.get('box');
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(box ? { [box]: stale[box] } : stale) });
+    });
+    await openManager(page);
+    await cardNamed(page, 'First').locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect.poll(() => windowPosts.length, { timeout: 20000 }).toBe(1);
+    staleOn = true;
+    await openManager(page);
+    await cardNamed(page, 'Second').locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    releaseFirst();
+    await expect.poll(() => failedProbes, { timeout: 20000 }).toBe(1);
+    const failedAt = Date.now();
+    expect(inFront()).toBe(twoA.windowId);
+    await page.waitForTimeout(1500);
+    staleOn = false;
+    await expect.poll(inFront, { timeout: 20000 }).toBe(one.windowId);
+    expect(Date.now() - failedAt).toBeGreaterThanOrEqual(4000);
+    expect(windowPosts).toEqual([{ session, windowId: twoA.windowId }, { session, windowId: one.windowId }]);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await dropLayouts(page, ['First', 'Second']);
+    resetAgentPanes(fixture, session);
+    try { onBox(`tmux kill-session -t '=${session}'`); } catch { /* gone */ }
   }
 });
