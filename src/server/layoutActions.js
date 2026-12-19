@@ -2,16 +2,20 @@ import { buildReadLayoutRemote, buildNewWindowRemote, buildRestoreSplitsRemote, 
 import { parseLayoutRows, sessionWindows, windowAt, frontWindow } from './layoutRead.js';
 import { isWorkerSession } from './agentWorkerRules.js';
 import { SESSION_NAME_RE } from './sshCommand.js';
+import { isStamp } from './layoutStore.js';
 
 // What a saved layout does on the boxes, between the layout routes and the boxes. Two actions:
 //   - `capture(panes)`, when a layout is saved: reads, for each pane, which tmux window is in
 //     front of its session and how that window is split, so the store can keep them;
-//   - `create(layoutId, slot, what)`, on one explicit click: runs exactly one script that makes
-//     one missing thing (the session, the window or the window's splits) for one pane of a saved
-//     layout.
-// `create` is the only way a saved layout causes a command on a box. Its request carries ids
-// only: the session name, the window number and the arrangement string all come from the stored
-// record, and the window id a restore targets comes from a read made just before it. Nothing here
+//   - `create(layoutId, slot, what, stamp)`, on one explicit click: runs exactly one script that
+//     makes one missing thing (the session, the window or the window's splits) for one pane of a
+//     saved layout.
+// `create` is the only way a saved layout causes a command on a box. Its request carries ids, a
+// lookup key and a stamp: the session name, the window number and the arrangement string all come
+// from the stored record, and the window id a restore targets comes from a read made just before
+// it. The stamp is the layout's `updatedAt` as the browser last read it (`isStamp`, exact): it is
+// compared with the record and never built into anything, so a key whose label was read from a
+// layout since replaced in another tab answers 409 `layout changed` and runs nothing. Nothing here
 // writes `box.sessionName`. A box's setup gate is tested before a create reads the box and again
 // immediately before it writes, so a setup job that starts during the read is still caught; one
 // that starts while the script runs is not.
@@ -25,7 +29,10 @@ import { SESSION_NAME_RE } from './sshCommand.js';
 // the box id (localBoxId for the Host Shell) to the tail of that box's creates, holding the read,
 // the checks that depend on it, the second setup gate and the write. A second press then reads
 // after the first one's write and finds nothing to create. The refusals that need no read answer
-// at once, off the chain, and so does the refresh after a 200; a create that rejects does not stop
+// at once, off the chain, and are made again, from the layout, the pane and the box read again,
+// when the create's turn comes (`admit`): a create can wait there many seconds, and a box removed
+// or re-addressed meanwhile must get nothing at its old address. The refresh after a 200 runs off
+// the chain too; a create that rejects does not stop
 // the next one; the entry is dropped when the create that settles is still the box's tail;
 // creates of different boxes run side by side. A chain and not concurrency.js's
 // mapWithConcurrency (that bounds one batch, it does not order calls that arrive apart) nor
@@ -191,31 +198,54 @@ export function createLayoutActions({ boxStore, layoutStore, boxActions, localSh
     return { status: 200, body: { ok: true, what } };
   }
 
-  // The checks run top to bottom; the first that applies answers. Read the module's entry in
-  // docs/architecture/boxes-ssh-tmux.md for the table.
-  async function create(layoutId, slot, what) {
-    if (!LAYOUT_CREATE_KINDS.includes(what)) return refuse(400, 'unknown action');
+  // What a create stands on, read now from the stores: the layout (whose `updatedAt` must still
+  // be `stamp`), the pane, the box and the session name, with every refusal that needs no read.
+  // `{ refused }` with the answer, or `{ pane, box, local, session }` (`box` null for the Host
+  // Shell). Run before the chain and again when the create's turn comes.
+  async function admit(layoutId, slot, what, stamp) {
     const layout = await layoutStore.getLayout(layoutId);
-    if (!layout) return refuse(404, 'layout not found');
+    if (!layout) return { refused: refuse(404, 'layout not found') };
+    if (layout.updatedAt !== stamp) return { refused: refuse(409, 'layout changed') };
     const pane = typeof slot === 'string' && Object.hasOwn(layout.panes, slot) ? layout.panes[slot] : null;
-    if (!pane) return refuse(404, 'pane not found');
+    if (!pane) return { refused: refuse(404, 'pane not found') };
     const local = pane.box === localBoxId;
     const box = local ? null : await boxStore.getBox(pane.box);
-    if (!local && !box) return refuse(409, 'box is no longer in Tmuxifier');
-    if (!local && setupManager?.currentForBox(box.id)?.status === 'running') return refuse(409, 'box setup is still running');
-    if (what === 'session' && local) return refuse(400, 'the Host Shell session is not created here');
-    if (what === 'session' && isWorkerSession(pane.session)) return refuse(400, 'a worker session is started by the worker starter');
+    if (!local && !box) return { refused: refuse(409, 'box is no longer in Tmuxifier') };
+    if (!local && setupManager?.currentForBox(box.id)?.status === 'running') return { refused: refuse(409, 'box setup is still running') };
+    if (what === 'session' && local) return { refused: refuse(400, 'the Host Shell session is not created here') };
+    if (what === 'session' && isWorkerSession(pane.session)) return { refused: refuse(400, 'a worker session is started by the worker starter') };
     // Tested once more before anything is built from it: buildEnsureSessionRemote rewrites a bad
     // name where the read and the other builders throw.
     const session = local ? localSession : pane.session;
-    if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) return refuse(400, 'invalid layout');
+    if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) return { refused: refuse(400, 'invalid layout') };
+    return { pane, box, local, session };
+  }
 
-    const answer = await onChain(local ? localBoxId : box.id, () => readAndWrite(box, what, session, pane));
+  // The checks run top to bottom; the first that applies answers. Read the module's entry in
+  // docs/architecture/boxes-ssh-tmux.md for the table. `stamp` is the layout's `updatedAt` as the
+  // browser last read it: compared, never built into anything.
+  async function create(layoutId, slot, what, stamp) {
+    if (!LAYOUT_CREATE_KINDS.includes(what)) return refuse(400, 'unknown action');
+    if (!isStamp(stamp)) return refuse(400, 'invalid stamp');
+    const before = await admit(layoutId, slot, what, stamp);
+    if (before.refused) return before.refused;
+    const key = before.local ? localBoxId : before.box.id;
+
+    const answer = await onChain(key, async () => {
+      // The turn can come many seconds later, behind other creates of the box: the box may have
+      // been removed or re-addressed and the layout replaced meanwhile. Only what is read now is
+      // used. A record now on another chain (two updates in one millisecond share a stamp) is
+      // refused rather than run off its own box's chain.
+      const now = await admit(layoutId, slot, what, stamp);
+      if (now.refused) return now.refused;
+      if ((now.local ? localBoxId : now.box.id) !== key) return refuse(409, 'layout changed');
+      return readAndWrite(now.box, what, now.session, now.pane);
+    });
     if (answer.status !== 200) return answer;
     // Off the chain, best-effort: the box has changed whatever the poller says next.
     try {
-      if (local) await statusPoller?.refreshAgents?.(localBoxId);
-      else await statusPoller?.probeOne?.(box.id);
+      if (before.local) await statusPoller?.refreshAgents?.(localBoxId);
+      else await statusPoller?.probeOne?.(key);
     } catch { /* the next sweep will catch up */ }
     return answer;
   }

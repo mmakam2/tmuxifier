@@ -199,7 +199,11 @@ a change to a module updates its entry here in the same commit.
   characters after trimming, no control, bidi-override or isolate characters, unique with case
   ignored. `precheck({ name, exceptId, adding })` makes those checks in order (present, length,
   characters, clash, then the cap when `adding`) and returns the trimmed name, and `addLayout` and
-  `updateLayout` make them again inside the queue. Every failure is an `Error` with a `status`:
+  `updateLayout` make them again inside the queue. An `updateLayout` that would change nothing (no
+  `stage`, and no name or the stored one) returns the record as it is and writes nothing, so its
+  `updatedAt` stays. `isStamp` (exported, and what `layoutActions.js` tests a create's stamp
+  with) takes only a string that `toISOString` would write, exactly; a record whose `createdAt`
+  or `updatedAt` is not one is not a layout. Every failure is an `Error` with a `status`:
   400 `layout name is required`, `layout name must be at most 48 characters`, `layout name has
   characters that cannot be used`, `invalid layout`; 409 `a layout named "<name>" already exists`,
   `at most 50 layouts`; 404 `layout not found`. `normalizeStage` is the validator for what a
@@ -289,19 +293,32 @@ a change to a module updates its entry here in the same commit.
     leave `window` and `splits` `null` and list the slot in `unread`; a window whose arrangement
     fails the rule keeps its `window` with `splits: null` and is not unread. Resolves
     `{ panes, unread }`.
-  - `create(layoutId, slot, what)`, on one click, resolves `{ status, body }` and runs at most
-    one script. The request carries ids only: the session name, the window number and the
-    arrangement come from the stored record, and the window id a restore targets from a read made
-    just before it. The first check that applies answers, in this order: `what` not one of
-    `LAYOUT_CREATE_KINDS` (`session`, `window`, `splits`) 400 `unknown action`; no such layout 404
-    `layout not found`; no such slot (an own key of the record) 404 `pane not found`; a box no
+  - `create(layoutId, slot, what, stamp)`, on one click, resolves `{ status, body }` and runs at
+    most one script. The request carries ids, a lookup key and a stamp: the session name, the
+    window number and the arrangement come from the stored record, and the window id a restore
+    targets from a read made just before it. `stamp` is the layout's `updatedAt` as the browser
+    last read it; it is compared with the record and never built into anything. The first check
+    that applies answers, in this order: `what` not one of `LAYOUT_CREATE_KINDS` (`session`,
+    `window`, `splits`) 400 `unknown action`; a `stamp` that fails `isStamp` (`layoutStore.js`: a
+    string `toISOString` would write, exactly) 400 `invalid stamp`; no such layout 404 `layout not
+    found`; a `stamp` that is not the record's `updatedAt` 409 `layout changed` (the layout was
+    replaced or renamed since the browser read it, so a key's label may no longer name what the
+    record would create); no such slot (an own key of the record) 404 `pane not found`; a box no
     longer in the store 409 `box is no longer in Tmuxifier`; that box's setup job `running` 409
     `box setup is still running` (the Host Shell has none); `session` for the Host Shell 400 `the
     Host Shell session is not created here`, for a worker's name (`isWorkerSession`) 400 `a
     worker session is started by the worker starter`. Every check so far is made before the box
     is read. Then the stored name is tested against `SESSION_NAME_RE` once more (the real store
     never hands out a bad one; `buildEnsureSessionRemote` would rewrite it), 400 `invalid
-    layout`. Everything after this runs on the box's chain (below). The read: failed or
+    layout`. Everything after this runs on the box's chain (below), and starts by reading the
+    layout, the pane and the box again and making every check from `layout not found` to
+    `invalid layout` once more on those records (`admit`): the turn can come many seconds later,
+    behind earlier creates of the box, and only what is read then is used, so a box removed
+    meanwhile gets nothing (409 `box is no longer in Tmuxifier`), a box re-addressed is read and
+    written at its new address with its new startup command, and a layout replaced meanwhile is
+    409 `layout changed`. A record read then whose pane is on another box than the chain the
+    create waited on (two updates within one millisecond would share a stamp) is 409 `layout
+    changed` too. The read: failed or
     ambiguous, 502 `box did not answer`; `session` whose session has rows, 409 `nothing to
     create`; `window` or `splits` whose session has none, 409 `session first`; `window` with no
     window recorded or a window at that number (`windowAt`), 409 `nothing to create`; `splits`
@@ -330,14 +347,17 @@ a change to a module updates its entry here in the same commit.
     checks that depend on it, the second setup gate and the write run on a private chain per box:
     a `Map` from the box id (`localBoxId` for the Host Shell) to the tail of its creates, and a
     second press reads after the first one's write and answers 409 `nothing to create`. The
-    refusals before the read answer at once, off the chain; the tail never rejects, so a create
+    refusals before the read answer at once, off the chain, and are made again on it; the tail
+    never rejects, so a create
     that rejects does not stop the next; the entry is dropped when the create that settles is
     still the box's tail; creates of different boxes run side by side. A chain rather than
     `concurrency.js`'s `mapWithConcurrency` (it bounds one batch and does not order calls that
     arrive apart) or `singleFlight.js` (it would hand one create's answer to the other caller).
   Test: `test/layoutActions.test.js` (a real layout store and the real Host Shell actions over
   recording transports: every refusal in the order above, each with no write, the pairs where
-  two refusals could apply, a setup job that starts during the read, two creates of one pane
+  two refusals could apply, the stamp's 400 and 409 with nothing looked up or read, a box
+  removed, a box re-addressed, a layout renamed and a setup started while a create waits for its
+  turn, a record of the same stamp whose pane changed, a setup job that starts during the read, two creates of one pane
   started together (one write, one 200 and one 409), two slots on one box and session (the second
   reads after the first one's write), creates of different boxes and of the Host Shell in flight
   together, a create that rejects on the chain, the scripts against the builders' own output, the

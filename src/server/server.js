@@ -1902,7 +1902,8 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   // name, the cap, the tree) comes before that read. The stored record and what `capture` returns
   // both hold tmux's arrangement string, so neither is ever sent: every layout in an answer is
   // `publicLayout` of what the store returned, and `unread` is the only part of a capture that
-  // goes out. A create request carries ids only (the layout, the slot, and `what`, a lookup key);
+  // goes out. A create request carries ids (the layout, the slot), `what` (a lookup key) and
+  // `stamp` (the layout's `updatedAt` as the browser read it, only compared with the record);
   // `layoutActions.create` decides its status and body. Both dependencies or neither: without them
   // every route answers 503, after the login check. Pinned by test/layoutRoutes.test.js.
   const layoutsOff = (reply) => reply.code(503).send({ error: 'layouts unavailable' });
@@ -1961,9 +1962,9 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   });
   app.post('/api/layouts/:id/panes/:slot/create', { preHandler: requireAuth }, async (req, reply) => {
     if (!layoutStore || !layoutActions) return layoutsOff(reply);
-    const { what } = req.body || {};
+    const { what, stamp } = req.body || {};
     try {
-      const answer = await layoutActions.create(req.params.id, req.params.slot, what);
+      const answer = await layoutActions.create(req.params.id, req.params.slot, what, stamp);
       return reply.code(answer.status).send(answer.body);
     } catch (e) {
       return layoutFailed(reply, e);

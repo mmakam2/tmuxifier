@@ -127,7 +127,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `previewOf` the tree a preview draws (a cell's title is the live label, the saved name for a box that
   is gone, `Host Shell`; its second line is `api › 2 logs`, `api › 2`, `api`, or the window alone for
   the Host Shell; a slot with no pane in the layout is a `gone` cell with no words, and `cardOf`
-  leaves it out of its counts). `agoText`, `unreadLine` and `droppedLine` word the rest. The Previous
+  leaves it out of its counts). `agoText`, `unreadLine`, `droppedLine` and `layoutChangedLine` (a
+  key refused because its layout was rewritten since the select) word the rest, and `sameStage`
+  compares two records' trees and panes, keys in any order. The Previous
   stage is the last five: `encodePrevious(payload, before, back)` wraps what `serialize` wrote for the
   stage with the name of the layout that replaced it (`null` for the logo) and, as a flag of its own
   and never a value of `before`, `back: true` when going back to the Previous stage replaced it;
@@ -170,6 +172,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   an id the fresh list lacks, or an edit answered 404, reads `That layout no longer exists.` with the
   fresh list shown. A Save that replaced the stage, a delete, and an edit or a delete answered 404
   call `hooks.onLayoutChanged(id)` (a rename alone does not): the stage ends that layout's notices.
+  A Save that renamed alone calls `hooks.onLayoutRenamed(listed, answer)` instead.
   While a select or a write is out the keys that would start another are
   disabled. The window opens in the name field when the stage has panes, else on the first card's
   select key; Escape and ✕ close it and hand the focus back to `#layouts`. The key is hidden at
@@ -185,7 +188,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   most every `LAYOUT_RETRY_MS`). `layoutsHooks()` gives the manager the stage (`draftOfStage`,
   `stageMatches` over `paneAgentSession`) and the Previous stage.
   The check of each placed pane puts the window the layout was saved with back in front.
-  `layoutChecks` holds one `LayoutCheck` per pane id (`layoutId`, `slot`, the saved pane, its seen
+  `layoutChecks` holds one `LayoutCheck` per pane id (`layoutId`, the layout's `name` and `stamp`,
+  its `updatedAt` as the select read it, `slot`, the saved pane, its seen
   `hold`, `until`, `busy` while its own window route is out, `retryAt`, and `notice`, what its
   verdict found missing beside the window its route is out for), made by `addLayoutCheck`: by
   `applyLayout` before its repaint, after `clearLayoutChecks()` has ended an earlier select's, and
@@ -261,7 +265,13 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   selected, by its dismiss, by `teardownWorkspace`, and when the manager replaces the stage of its
   layout or deletes it or finds it gone (the `onLayoutChanged` hook, `endLayoutNotices`, which also
   drops that layout's checks still out; a rename is not reported): a notice holds the pane as its
-  select read it while the create reads the stored layout. `layoutNotice.ts` is the DOM half
+  select read it while the create reads the stored layout. A notice holds the layout's id, `name`
+  and `stamp` from the check that raised it. A rename saved in this tab's manager calls
+  `hooks.onLayoutRenamed(before, after)` (`restampLayout`): when `sameStage` finds the answer's
+  stage is the one the manager listed, every check and notice of that layout that holds the listed
+  record's `updatedAt` takes the answer's stamp and name, so its key keeps working; one that holds
+  an older stamp keeps it, and an answer whose stage changed in between ends the layout's notices
+  as a replace does. `layoutNotice.ts` is the DOM half
   (`buildLayoutNotice(notice, { onKey, onDismiss, pending })`, a view with `mount(slot)`,
   `setPending` and `destroy`; `syncPaneNotices` mounts it in the header's `noticeSlot`): a chip
   (`button.pane-notice`, `noticeChip`, which is also its `title` and its
@@ -275,9 +285,12 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (in `main.ts`, by entry) holds the notice: a repaint rebuilds every header, and the view it
   builds for a notice whose create is out draws its key disabled until the answer
   (`setPending(false)`). `pressNoticeKey` does nothing for a notice in `noticePressing`, else adds
-  it, sends `layoutsApi.create(layoutId, slot, what)` and nothing else, and takes it out when the
-  answer comes: a 409
-  `nothing to create` counts as done, any other refusal is an error toast and the notice stays. Once
+  it, sends `layoutsApi.create(layoutId, slot, what, stamp)` and nothing else, and takes it out when
+  the answer comes: a 409 `nothing to create` counts as done; a 409 `layout changed` (the layout was
+  rewritten since the select read it: a replace in another tab, or a rename that did not go through
+  this tab's manager) creates nothing, ends every notice and check of that layout
+  (`endLayoutNotices`) and shows `layoutChangedLine(name)` as an error toast, and nothing is
+  retried; any other refusal is an error toast and the notice stays. Once
   done, for a notice still the pane's and a pane still docked, the notice is cleared, the pane gets a
   new check (`addLayoutCheck`, then `switchPaneSession` to the saved session for a `session`
   notice, a cap pass and `readForLayout`), and the machinery above reads the box, judges, puts the

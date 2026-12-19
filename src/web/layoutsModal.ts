@@ -15,7 +15,9 @@
 // write is out, the keys that would start a second one are disabled. Nothing here writes to the
 // stage or to a box: a select is `hooks.onSelect(record)`, after the window has closed, and a
 // replaced stage or a layout deleted or found gone is `hooks.onLayoutChanged(id)` (a rename is not),
-// which ends the notices a select of it left in the panes' headers.
+// which ends the notices a select of it left in the panes' headers. A rename alone is
+// `hooks.onLayoutRenamed(listed, answer)`: its answer has a new `updatedAt`, which those notices'
+// keys must carry from then on.
 //
 // Layout names, box labels, sessions and window names are text another browser or a box wrote:
 // every one is set with `textContent` (or as an attribute value), never as markup. Pinned end to
@@ -49,6 +51,10 @@ export interface LayoutsHooks {
   /** The layout's stage was replaced, or the layout was deleted or found gone (a rename is not
    *  reported): what a select of it left on the stage no longer describes it. */
   onLayoutChanged(id: string): void;
+  /** A rename alone was saved: `before` is the record the manager listed, `after` the answer. The
+   *  stamp moved, so what holds `before`'s stamp takes `after`'s (or ends, if the stage changed
+   *  meanwhile). */
+  onLayoutRenamed(before: Layout, after: Layout): void;
   /** Says something once the manager has closed and its status line is gone. */
   toast(message: string, kind?: 'info' | 'error'): void;
 }
@@ -381,6 +387,7 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     try {
       const saved = await layoutsApi.update(layout.id, patch);
       if (patch.stage) hooks.onLayoutChanged(layout.id);
+      else hooks.onLayoutRenamed(layout, saved.layout);
       editing = null;
       const listed = await reload();
       if (saved.unread.length > 0 && (listed || closed)) report(unreadLine(unreadNames(saved.layout, saved.unread)));

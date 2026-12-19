@@ -52,10 +52,12 @@ export const layoutsApi = {
   remove(id: string) {
     return jsonFetch<{ ok: boolean }>(`/api/layouts/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
-  create(id: string, slot: string, what: LayoutCreateKind) {
+  /** `stamp` is the layout's `updatedAt` as this tab read it: the server only compares it, and
+   *  answers 409 `layout changed` when the layout was rewritten since. */
+  create(id: string, slot: string, what: LayoutCreateKind, stamp: string) {
     return jsonFetch<{ ok: boolean; what: LayoutCreateKind }>(
       `/api/layouts/${encodeURIComponent(id)}/panes/${encodeURIComponent(slot)}/create`,
-      jsonBody('POST', { what }),
+      jsonBody('POST', { what, stamp }),
     );
   },
 };

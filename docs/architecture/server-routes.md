@@ -55,15 +55,20 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `PATCH /api/layouts/:id` `{ name?, stage?: { root, focused, panes } }` answers 200 `{ layout,
   unread }`: 404 `layout not found` first, then the name (a layout's own name, in any case, is not
   taken), then for a `stage` the same stage check and read, then the write; a rename alone reads
-  no box and answers `unread: []`. `DELETE /api/layouts/:id` answers 200 `{ ok: true }`, also for
-  an id that is already gone. `POST /api/layouts/:id/panes/:slot/create` `{ what }` answers with the
+  no box and answers `unread: []`. A PATCH that would change nothing (neither key, or the stored
+  name and no `stage`) answers 200 with the record as it is: nothing is written and its
+  `updatedAt` stays. `DELETE /api/layouts/:id` answers 200 `{ ok: true }`, also for an id that is
+  already gone. `POST /api/layouts/:id/panes/:slot/create` `{ what, stamp }` answers with the
   status and body `layoutActions.create` resolves, as they are (the order of its refusals is its
-  entry's). Every refusal that needs no box is made before any box is read. The body decides only
+  entry's): `stamp` is the layout's `updatedAt` as the browser last read it, required and exact
+  (400 `invalid stamp` when it is missing or is not a string `toISOString` would write), and a
+  stamp that is not the record's is 409 `layout changed`, with nothing run on the box. Every
+  refusal that needs no box is made before any box is read. The body decides only
   the tree, the focused slot and each pane's box and session: the window and splits stored are
   what the read said, never what the body claims, and a pane the read could not place is saved
-  without them and listed in `unread` by slot. The create request carries ids only (the layout,
-  the slot, and `what` as a lookup key): the session, the window number and the arrangement come
-  from the stored record. Every layout in an answer is `publicLayout` of the store's record, so
+  without them and listed in `unread` by slot. The create request carries ids (the layout, the
+  slot), `what` as a lookup key and the stamp, which is only compared: the session, the window
+  number and the arrangement come from the stored record. Every layout in an answer is `publicLayout` of the store's record, so
   tmux's arrangement string is never in one. Any other error is its `status`, else 400, with its
   message. Browser session only: absent from `DEVICE_ALLOWED_ROUTES` (a device token is 403
   `browser session required`) and from the MCP `ROUTES` table. Without `layoutStore` or

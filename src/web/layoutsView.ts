@@ -16,8 +16,11 @@
 //                 front, and the notice of what is missing (its session, its window, some of its panes).
 //   notice*       the words of a notice, in one place: the chip, the sentence and the key that creates it.
 //   cardOf        the manager's card for a layout and previewOf the tree its preview draws.
-//   agoText, unreadLine, droppedLine   the remaining words: a stamp's age, the boxes a save could not
-//                 read, the boxes a select found gone.
+//   agoText, unreadLine, droppedLine, layoutChangedLine   the remaining words: a stamp's age, the
+//                 boxes a save could not read, the boxes a select found gone, a key refused because
+//                 its layout was rewritten since it was selected.
+//   sameStage     whether two records of one layout hold the same stage (a rename's answer against
+//                 the record the manager listed).
 //   *Previous     the Previous stage: what a select or the logo replaced, as this tab keeps it
 //                 (main.ts reads and writes it), read back as untrusted text; sameArrangement, over
 //                 the sessions each pane shows (shownSessions), says whether it is the stage
@@ -396,6 +399,27 @@ export function unreadLine(names: string[]): string {
 export function droppedLine(layoutName: string, goneNames: string[], opened: number, total: number): string {
   const verb = goneNames.length === 1 ? 'is' : 'are';
   return `${layoutName}: ${goneNames.join(', ')} ${verb} no longer in Tmuxifier. ${opened} of ${total} panes opened.`;
+}
+
+/** A notice's key refused with 409 `layout changed`: the layout was rewritten since this tab read
+ *  it, so its notices are ended and nothing was created. */
+export function layoutChangedLine(layoutName: string): string {
+  return `${layoutName} was changed since it was selected. Select it again.`;
+}
+
+/** Whether `a` and `b` hold the same stage: the same tree (ratios included) and the same panes, every
+ *  value compared, keys in any order. The name, the stamps and the focused slot are not compared. */
+export function sameStage(a: Pick<Layout, 'root' | 'panes'>, b: Pick<Layout, 'root' | 'panes'>): boolean {
+  const same = (x: unknown, y: unknown): boolean => {
+    if (x === y) return true;
+    if (typeof x !== 'object' || typeof y !== 'object' || x === null || y === null) return false;
+    if (Array.isArray(x) !== Array.isArray(y)) return false;
+    const kx = Object.keys(x);
+    const ky = Object.keys(y);
+    return kx.length === ky.length
+      && kx.every((k) => Object.hasOwn(y, k) && same((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
+  };
+  return same(a.root, b.root) && same(a.panes, b.panes);
 }
 
 /** The `sessionStorage` key of the Previous stage: one per browser tab, never sent to the server. */

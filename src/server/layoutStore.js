@@ -104,7 +104,14 @@ function cleanSplits(splits, window) {
   return isWindowLayout(splits.layout, splits.panes) ? { panes: splits.panes, layout: splits.layout } : null;
 }
 
-const isStamp = (v) => typeof v === 'string' && v.length <= 40 && !Number.isNaN(Date.parse(v));
+// A stamp is what `toISOString` wrote, exactly: it must read back to the same string. A create
+// compares the stamp a browser holds with the record's `updatedAt` (layoutActions.js), so two
+// spellings of one moment must not both pass.
+export function isStamp(v) {
+  if (typeof v !== 'string' || v.length > 40) return false;
+  const t = Date.parse(v);
+  return !Number.isNaN(t) && new Date(t).toISOString() === v;
+}
 
 // The one place a record is decided, for a record about to be written and for one just read.
 // Returns a new object holding only the known keys, or null when `raw` is not a layout. Never
@@ -207,7 +214,9 @@ export function createLayoutStore({ dataDir }) {
       });
     },
     // Either key may be absent. `stage` is `{ root, focused, panes }` with captured panes and
-    // replaces the whole stage.
+    // replaces the whole stage. An update that changes nothing (no stage, and no name or the
+    // stored one) answers the record as it is: no write, so its `updatedAt` is not moved and a
+    // browser holding that stamp keeps a working create.
     async updateLayout(id, patch) {
       const { name, stage } = patch || {};
       return serialize(async () => {
@@ -215,6 +224,7 @@ export function createLayoutStore({ dataDir }) {
         const index = layouts.findIndex((l) => l.id === id);
         if (index === -1) throw fail(404, 'layout not found');
         const clean = checkName(layouts, { name, exceptId: id });
+        if (stage === undefined && (clean === undefined || clean === layouts[index].name)) return layouts[index];
         const next = { ...layouts[index], updatedAt: new Date().toISOString() };
         if (clean !== undefined) next.name = clean;
         if (stage !== undefined) {

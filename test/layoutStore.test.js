@@ -2,7 +2,7 @@ import { test, expect, beforeEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createLayoutStore, normalizeStage, publicLayout, MAX_LAYOUTS } from '../src/server/layoutStore.js';
+import { createLayoutStore, normalizeStage, publicLayout, isStamp, MAX_LAYOUTS } from '../src/server/layoutStore.js';
 
 const THREE = '21be,200x50,0,0{100x50,0,0,0,99x50,101,0[99x25,101,0,1,99x24,101,26,2]}';
 const pane = (over = {}) => ({ box: 'b1', boxName: 'web01', session: 'api', window: { index: 2, name: 'logs' }, splits: { panes: 3, layout: THREE }, ...over });
@@ -51,6 +51,45 @@ test('update renames, replaces the stage, or both; an unknown id is 404; remove 
   await store.removeLayout('ly-nope');
   await store.removeLayout(rec.id);
   expect(await store.listLayouts()).toEqual([]);
+});
+
+// A create compares the stamp a browser holds with the record's, so a stamp is one exact string:
+// what `toISOString` wrote, which reads back to itself. Anything else that Date.parse takes is not.
+test('a stamp is an ISO string that reads back to itself, and a record whose stamp is not is left out', async () => {
+  const now = new Date().toISOString();
+  expect(isStamp(now)).toBe(true);
+  expect(isStamp(new Date(0).toISOString())).toBe(true);
+  for (const bad of ['2026-12-19', '2026-12-19T10:00:00Z', '2026-12-19T10:00:00.000+00:00', 'Sat, 19 Dec 2026 10:00:00 GMT', ` ${now}`, `${now}x`, '', 'not a date', 0, null, undefined, [now]]) {
+    expect(isStamp(bad), String(bad)).toBe(false);
+  }
+  const rec = await store.addLayout(one('Morning'));
+  const file = path.join(dir, 'layouts.json');
+  const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+  raw.layouts.push({ ...raw.layouts[0], id: 'ly-day', name: 'Day', updatedAt: '2026-12-19' });
+  raw.layouts.push({ ...raw.layouts[0], id: 'ly-made', name: 'Made', createdAt: 'Sat, 19 Dec 2026 10:00:00 GMT' });
+  await fs.writeFile(file, JSON.stringify(raw));
+  expect((await createLayoutStore({ dataDir: dir }).listLayouts()).map((l) => l.id)).toEqual([rec.id]);
+});
+
+// An update that would change nothing answers the record as it is: no write, so no new `updatedAt`
+// (a browser holding the stamp keeps a working key). The record the store refuses, below, stays in
+// the file until a write, so the file's text shows whether one happened.
+test('an update that changes nothing writes nothing and keeps the stamp; a change in case is a rename', async () => {
+  const rec = await store.addLayout(one('Morning'));
+  const file = path.join(dir, 'layouts.json');
+  const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+  raw.layouts.push({ id: 'ly-bad', name: 'Bad', root: 'web01#1', focused: 'p1', panes: {} });
+  await fs.writeFile(file, JSON.stringify(raw));
+  const before = await fs.readFile(file, 'utf8');
+  for (const patch of [{}, undefined, { name: 'Morning' }, { name: '  Morning ' }, { name: undefined, stage: undefined }]) {
+    expect(await store.updateLayout(rec.id, patch), JSON.stringify(patch)).toEqual(rec);
+    expect(await fs.readFile(file, 'utf8')).toBe(before);
+  }
+  await expect(store.updateLayout('ly-nope', {})).rejects.toMatchObject({ status: 404, message: 'layout not found' });
+  const recased = await store.updateLayout(rec.id, { name: 'morning' });
+  expect(recased).toMatchObject({ id: rec.id, name: 'morning', panes: rec.panes });
+  // Written: the next write drops the record the store refuses from the file.
+  expect(JSON.parse(await fs.readFile(file, 'utf8')).layouts.map((l) => l.id)).toEqual([rec.id]);
 });
 
 test('the list is in name order with case ignored', async () => {

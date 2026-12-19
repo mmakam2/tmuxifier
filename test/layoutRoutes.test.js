@@ -122,7 +122,7 @@ test('a device token is refused on every layout route', async () => {
     ['POST', '/api/layouts', { ...morning(), name: 'Phone' }],
     ['PATCH', `/api/layouts/${saved.id}`, { name: 'Phone', stage: { root: 'p1', focused: 'p1', panes: { p1: { box: boxId, session: 'web' } } } }],
     ['DELETE', `/api/layouts/${saved.id}`],
-    ['POST', `/api/layouts/${saved.id}/panes/p1/create`, { what: 'window' }],
+    ['POST', `/api/layouts/${saved.id}/panes/p1/create`, { what: 'window', stamp: saved.updatedAt }],
   ]) {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
     expect(res.statusCode, `${method} ${url}`).toBe(403);
@@ -306,7 +306,8 @@ test('PATCH renames without reading a box, replaces the stage by reading again, 
 test('DELETE removes it, and create passes the action\'s status and body through', async () => {
   const saved = (await post('/api/layouts', morning())).json().layout;
   calls.length = 0;
-  const create = (layoutId, slot, payload) => post(`/api/layouts/${layoutId}/panes/${slot}/create`, payload);
+  const stamp = saved.updatedAt;
+  const create = (layoutId, slot, payload) => post(`/api/layouts/${layoutId}/panes/${slot}/create`, { stamp, ...payload });
 
   // The box's window 2 now has one pane of the three saved. Whatever else the body says, the
   // script is built from the stored record and the read made just before it.
@@ -340,6 +341,38 @@ test('DELETE removes it, and create passes the action\'s status and body through
   const afterDelete = await create(saved.id, 'p1', { what: 'window' });
   expect(afterDelete.statusCode).toBe(404);
   expect(afterDelete.json()).toEqual({ error: 'layout not found' });
+  expect(calls).toEqual([]);
+});
+
+// The stamp is compared with the stored record and is never an argument of a builder: a body
+// whose stamp is not exactly a stamp is refused before the layout is looked up, and one that is a
+// stamp but not the record's is refused before the box is read.
+test('a create\'s stamp is required and exact, and a stale one is 409 with nothing run', async () => {
+  const saved = (await post('/api/layouts', morning())).json().layout;
+  live[boxId] = [row('api', 0, '@1', 1, 1, 'b25d,200x50,0,0,1', 'shell')];
+  calls.length = 0;
+  const url = `/api/layouts/${saved.id}/panes/p1/create`;
+  for (const stamp of [undefined, "$(tmux kill-server)", `${saved.updatedAt}'; reboot; '`, saved.updatedAt.replace('Z', '+00:00'), 42, [saved.updatedAt]]) {
+    const res = await post(url, { what: 'window', ...(stamp === undefined ? {} : { stamp }) });
+    expect([res.statusCode, res.json()], String(stamp)).toEqual([400, { error: 'invalid stamp' }]);
+  }
+  expect(calls).toEqual([]);
+  const stale = await post(url, { what: 'window', stamp: new Date(0).toISOString() });
+  expect([stale.statusCode, stale.json()]).toEqual([409, { error: 'layout changed' }]);
+  expect(calls).toEqual([]);
+  const made = await post(url, { what: 'window', stamp: saved.updatedAt });
+  expect([made.statusCode, made.json()]).toEqual([200, { ok: true, what: 'window' }]);
+  expect(writes()).toHaveLength(1);
+  expect(JSON.stringify(calls)).not.toContain(saved.updatedAt);
+  // A rename moves the stamp; a PATCH that changes nothing does not.
+  const same = await patch(`/api/layouts/${saved.id}`, { name: 'Morning' });
+  expect([same.statusCode, same.json().layout.updatedAt]).toEqual([200, saved.updatedAt]);
+  await new Promise((resolve) => { setTimeout(resolve, 2); });
+  const renamed = (await patch(`/api/layouts/${saved.id}`, { name: 'Evening' })).json().layout;
+  expect(renamed.updatedAt).not.toBe(saved.updatedAt);
+  calls.length = 0;
+  const old = await post(url, { what: 'window', stamp: saved.updatedAt });
+  expect([old.statusCode, old.json()]).toEqual([409, { error: 'layout changed' }]);
   expect(calls).toEqual([]);
 });
 

@@ -62,7 +62,7 @@ import { bumpMru, focusedAgentKey, liveRows, parseMru, switcherRows, LOCAL_BOX, 
 import { planCommit } from './agentSwitcherCommit';
 import { previewText } from './ansiStrip';
 import { layoutsApi, type Layout, type LayoutPane } from './layouts';
-import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, liveOfLocal, liveOfStatus, noticeKey, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, shownSessions, stageMatches, WORKER_SESSION_RE, type Notice, type PreviousStage } from './layoutsView';
+import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, layoutChangedLine, liveOfLocal, liveOfStatus, noticeKey, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, sameStage, shownSessions, stageMatches, WORKER_SESSION_RE, type Notice, type PreviousStage } from './layoutsView';
 import { openLayoutsManager, type LayoutsHooks, type PreviousCard } from './layoutsModal';
 import { buildLayoutNotice, type LayoutNoticeView } from './layoutNotice';
 
@@ -166,8 +166,12 @@ const seenHold = createSeenHold();
 // found missing beside the window it sends for; before `retryAt` (a 409, or a
 // read that applied nothing) nothing reads for it or sends for it. A check
 // waiting for a read of its box that began after it was made, and after the
-// box's last layout window route answered, is also in layoutUnread.
-interface LayoutCheck { layoutId: string; slot: string; saved: LayoutPane; hold: number; until: number; busy: boolean; retryAt: number; notice: Notice | null }
+// box's last layout window route answered, is also in layoutUnread. `name` and
+// `stamp` are the layout's name and `updatedAt` as the select read them: a key's
+// create carries the stamp (pressNoticeKey), and a rename in this tab's manager
+// moves both (restampLayout).
+interface LayoutOf { layoutId: string; name: string; stamp: string }
+interface LayoutCheck extends LayoutOf { slot: string; saved: LayoutPane; hold: number; until: number; busy: boolean; retryAt: number; notice: Notice | null }
 const layoutChecks = new Map<string, LayoutCheck>();
 const layoutUnread = new Set<LayoutCheck>();
 // How long a check waits after a 409 (setup running) or a read that applied
@@ -187,9 +191,10 @@ let layoutEpoch = 0;
 // after they were made.
 const layoutCapTimers = new Set<ReturnType<typeof setTimeout>>();
 // The notice each docked pane shows for what its layout check found missing (layoutNotice.ts),
-// by pane id: the notice, and the layout, slot and saved pane its key creates for. This window's
-// memory only. `noticeViews` is what each header's notice slot holds, and for which entry.
-interface PaneNotice { notice: Notice; layoutId: string; slot: string; saved: LayoutPane }
+// by pane id: the notice, and the layout (its id, name and stamp, from the check that raised it),
+// slot and saved pane its key creates for. This window's memory only. `noticeViews` is what each
+// header's notice slot holds, and for which entry.
+interface PaneNotice extends LayoutOf { notice: Notice; slot: string; saved: LayoutPane }
 const paneNotices = new Map<string, PaneNotice>();
 const noticeViews = new Map<string, { entry: PaneNotice; slot: HTMLElement; view: LayoutNoticeView }>();
 // The notices whose key's create is out (pressNoticeKey). Kept here, not in a view: a repaint
@@ -3457,8 +3462,8 @@ function clearLayoutChecks(): void {
 // its box (before any repaint it is made for), waiting for a fresh read, ending HOLD_MAX_MS from
 // now unless its own route is out then. The caller asks for the read (readForLayout) and the pass
 // at the cap (armLayoutCap).
-function addLayoutCheck(iid: string, layoutId: string, slot: string, saved: LayoutPane): LayoutCheck {
-  const check: LayoutCheck = { layoutId, slot, saved, hold: seenHold.beginPending(boxOfInstance(iid)), until: Date.now() + HOLD_MAX_MS, busy: false, retryAt: 0, notice: null };
+function addLayoutCheck(iid: string, of: LayoutOf, slot: string, saved: LayoutPane): LayoutCheck {
+  const check: LayoutCheck = { layoutId: of.layoutId, name: of.name, stamp: of.stamp, slot, saved, hold: seenHold.beginPending(boxOfInstance(iid)), until: Date.now() + HOLD_MAX_MS, busy: false, retryAt: 0, notice: null };
   layoutChecks.set(iid, check);
   layoutUnread.add(check);
   return check;
@@ -3484,7 +3489,7 @@ function raiseLayoutNotice(iid: string, check: LayoutCheck, notice: Notice): voi
     setPaneNotice(iid, null);
     return;
   }
-  setPaneNotice(iid, { notice, layoutId: check.layoutId, slot: check.slot, saved: check.saved });
+  setPaneNotice(iid, { notice, layoutId: check.layoutId, name: check.name, stamp: check.stamp, slot: check.slot, saved: check.saved });
   if (notice.kind === 'session' && paneSessions.get(iid) === notice.session) {
     paneSessions.delete(iid);
     closeTab(iid, { keepPane: true });
@@ -3517,6 +3522,23 @@ function endLayoutNotices(layoutId: string): void {
   syncPaneNotices();
 }
 
+// The manager saved a rename alone (layoutsModal.ts): `before` is the record it listed, `after` the
+// answer, with a new `updatedAt`. A key's create carries the stamp its notice holds, and the server
+// refuses one that is not the record's (409 `layout changed`), so the checks and notices that hold
+// `before`'s stamp take `after`'s, and its name, and their keys keep working. One that holds an
+// older stamp was read from a layout rewritten since: it keeps it, and its key is refused. When the
+// answer's stage is not the one the manager listed (another tab replaced it in between), the
+// layout's notices end instead, as on a replace here. A rename made in another tab or browser moves
+// the stamp without this, and the next press of a key is refused once.
+function restampLayout(before: Layout, after: Layout): void {
+  if (!sameStage(before, after)) { endLayoutNotices(after.id); return; }
+  for (const held of [...layoutChecks.values(), ...paneNotices.values()]) {
+    if (held.layoutId !== after.id || held.stamp !== before.updatedAt) continue;
+    held.stamp = after.updatedAt;
+    held.name = after.name;
+  }
+}
+
 // Each header's notice slot shows its pane's notice (layoutNotice.ts). A view is kept while its
 // header and its entry are the ones it was built for, else destroyed (its document listener and the
 // observers that fit its header with it) and, for an entry that stands, built again in the header
@@ -3542,8 +3564,11 @@ function syncPaneNotices(): void {
 }
 
 // A notice's key: the layout's create route makes the one missing thing on the box. The request
-// names the layout, the slot and what to create; the server reads the box and decides. A 409
-// `nothing to create` is done too (it is back already); any other refusal is a toast, and the
+// names the layout, the slot and what to create, and carries the layout's stamp as the select read
+// it; the server reads the box and decides. A 409 `nothing to create` is done too (it is back
+// already). A 409 `layout changed` says the layout was rewritten since (in another tab, or renamed
+// there): nothing was created, every notice and check of that layout ends (endLayoutNotices), and
+// one line says to select it again; nothing is retried. Any other refusal is a toast, and the
 // notice stays. Once done the notice goes, the pane of a session notice is put on the session the
 // key made (pane-local, as a pick in its dropdown is), and the pane gets a new check, made as
 // applyLayout makes one: the select's own machinery reads the box, judges the pane, puts its
@@ -3557,24 +3582,27 @@ async function pressNoticeKey(iid: string, entry: PaneNotice): Promise<void> {
   if (!key || paneNotices.get(iid) !== entry || noticePressing.has(entry)) return;
   const epoch = layoutEpoch;
   let made = true;
+  let changed = false;
   noticePressing.add(entry);
   try {
-    await layoutsApi.create(entry.layoutId, entry.slot, key.what);
+    await layoutsApi.create(entry.layoutId, entry.slot, key.what, entry.stamp);
   } catch (e: any) {
     if (!(statusOf(e) === 409 && e?.message === 'nothing to create')) {
       made = false;
-      if (epoch === layoutEpoch) showToast(e?.message || 'create failed', 'error');
+      changed = statusOf(e) === 409 && e?.message === 'layout changed';
+      if (epoch === layoutEpoch) showToast(changed ? layoutChangedLine(entry.name) : (e?.message || 'create failed'), 'error');
     }
   } finally {
     noticePressing.delete(entry);
     const shown = noticeViews.get(iid);
     if (shown?.entry === entry) shown.view.setPending(false);
   }
+  if (changed && epoch === layoutEpoch) endLayoutNotices(entry.layoutId);
   if (!made || epoch !== layoutEpoch || paneNotices.get(iid) !== entry || !panesOf(stageRoot).includes(iid)) return;
   setPaneNotice(iid, null);
   // Before the switch's repaint, as a select makes its checks before its own: what that repaint
   // reports in front is not yet the saved window.
-  addLayoutCheck(iid, entry.layoutId, entry.slot, entry.saved);
+  addLayoutCheck(iid, entry, entry.slot, entry.saved);
   if (entry.notice.kind === 'session') switchPaneSession(iid, entry.saved.session);
   armLayoutCap();
   readForLayout(boxOfInstance(iid));
@@ -3635,7 +3663,7 @@ function applyLayout(layout: Layout): void {
   for (const slot of panesOf(layout.root)) {
     const a = plan.assign[slot];
     if (!a) continue;
-    addLayoutCheck(a.iid, layout.id, slot, layout.panes[slot]);
+    addLayoutCheck(a.iid, { layoutId: layout.id, name: layout.name, stamp: layout.updatedAt }, slot, layout.panes[slot]);
     made.push(a.iid);
   }
   repaintStage();
@@ -3726,6 +3754,7 @@ function layoutsHooks(): LayoutsHooks {
     onSelect: applyLayout,
     onSelectPrevious: applyPrevious,
     onLayoutChanged: endLayoutNotices,
+    onLayoutRenamed: restampLayout,
     toast: showToast,
   };
 }

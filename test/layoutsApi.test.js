@@ -52,19 +52,19 @@ test('remove deletes the layout\'s own path and sends no body', async () => {
   expect(calls[0].opts).toEqual({ method: 'DELETE' });
 });
 
-test('create posts the kind to the slot\'s path, and carries no session, window or arrangement', async () => {
+test('create posts the kind and the layout\'s stamp to the slot\'s path, and carries no session, window or arrangement', async () => {
   const calls = stub({ ok: true, what: 'window' });
-  await expect(layoutsApi.create('ly-1', 'p2', 'window')).resolves.toEqual({ ok: true, what: 'window' });
+  await expect(layoutsApi.create('ly-1', 'p2', 'window', '2026-12-19T10:00:00.000Z')).resolves.toEqual({ ok: true, what: 'window' });
   expect(calls[0].url).toBe('/api/layouts/ly-1/panes/p2/create');
   expect(calls[0].opts.method).toBe('POST');
-  expect(JSON.parse(calls[0].opts.body)).toEqual({ what: 'window' });
+  expect(JSON.parse(calls[0].opts.body)).toEqual({ what: 'window', stamp: '2026-12-19T10:00:00.000Z' });
 });
 
 test('an id and a slot are encoded into the path, so neither can add a segment or a query', async () => {
   const calls = stub({ ok: true });
   await layoutsApi.remove('a/b?c');
   await layoutsApi.update('a/b?c', { name: 'x' });
-  await layoutsApi.create('a/b?c', '../p1#', 'session');
+  await layoutsApi.create('a/b?c', '../p1#', 'session', '2026-12-19T10:00:00.000Z');
   expect(calls.map((c) => c.url)).toEqual([
     '/api/layouts/a%2Fb%3Fc',
     '/api/layouts/a%2Fb%3Fc',

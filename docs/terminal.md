@@ -259,6 +259,11 @@ The rules around them:
   layout records and only if it is still missing: one pressed after the thing came back is
   accepted as done. A box whose setup is running refuses it; that and any other refusal come back as
   a message, and the notice stays.
+- **A key acts only on the layout as it was selected.** If the layout was replaced, or renamed, in
+  another tab or browser since you selected it, a key creates nothing: its notices end and a
+  message says `Ops was changed since it was selected. Select it again.` Select it again to judge
+  the panes against the layout as it is now. A rename made in this window's manager does not do
+  this.
 - **No key for a worker's session.** A session named like a worker's (`worker-<project>-<n>`)
   belongs to the [worker starter](boxes-and-setup.md#agent-workers) and a layout never makes one.
   Its notice reads `worker-api-1 has ended. This pane is on web.` and has no key.
@@ -266,8 +271,9 @@ The rules around them:
   session notice.
 - **A notice lives in this browser window's memory.** It ends when you dismiss it, after a reload,
   when its pane is undocked, replaced or put on another session, when you pick a session or window
-  in the pane's dropdown, when you select another layout or the Previous stage, and when you
-  replace or delete its layout in the manager (a rename does not end it).
+  in the pane's dropdown, when you select another layout or the Previous stage, when you
+  replace or delete its layout in the manager (a rename does not end it), and when a key finds
+  the layout changed elsewhere (above).
 - **In a narrow pane the notice is a small ! marker** in the chip's own lit paint. Its tooltip is
   the chip's text, and pressing it opens the same popover. The header makes room by giving up, in
   this order, the chip's text (to the marker), the box name, the status dot and the state chip,

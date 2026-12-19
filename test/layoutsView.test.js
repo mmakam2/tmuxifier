@@ -2,7 +2,7 @@ import { test, expect } from 'vitest';
 import {
   draftOfStage, stageMatches, planSelect, SLOTS,
   WORKER_SESSION_RE, liveOfStatus, liveOfLocal, judgePane, noticeChip, noticeSentence, noticeKey,
-  cardOf, previewOf, agoText, unreadLine, droppedLine,
+  cardOf, previewOf, agoText, unreadLine, droppedLine, layoutChangedLine, sameStage,
   PREVIOUS_STAGE_KEY, encodePrevious, decodePrevious, sameArrangement, previousMeta,
   shownSessions, PREVIOUS_STAGE_MAX, LAYOUT_NAME_MAX,
 } from '../src/web/layoutsView.ts';
@@ -686,4 +686,30 @@ test('a stored value too long, too deep or too large for a stage is nothing, and
 test('the layout name limit is the server\'s', async () => {
   const { MAX_LAYOUT_NAME } = await import('../src/server/layoutStore.js');
   expect(LAYOUT_NAME_MAX).toBe(MAX_LAYOUT_NAME);
+});
+
+// A key refused with 409 `layout changed`: the layout was rewritten since this tab read it (a
+// replace in another tab, or a rename that did not go through this tab's manager).
+test('layoutChangedLine names the layout and says to select it again, the name as it was written', () => {
+  expect(layoutChangedLine('Morning')).toBe('Morning was changed since it was selected. Select it again.');
+  const odd = '  <b>x</b> & "y"  ';
+  expect(layoutChangedLine(odd)).toBe(`${odd} was changed since it was selected. Select it again.`);
+});
+
+// Whether a rename's answer still holds the stage the manager listed: only then may the notices of
+// the layout take the answer's stamp. Key order does not matter (a record read back from the file
+// can list its keys in another order); any value of the tree or of a pane does.
+test('sameStage compares the tree and every pane, and nothing else', () => {
+  const tree = { orientation: 'row', children: ['p1', 'p2'], ratios: [0.5, 0.5] };
+  const a = { id: 'ly-1', name: 'A', createdAt: 't0', updatedAt: 't1', root: tree, focused: 'p1', panes: { p1: { ...SAVED }, p2: { ...SAVED, session: 'web' } } };
+  const reordered = { panes: { p2: { session: 'web', ...SAVED, ...{ session: 'web' } }, p1: Object.fromEntries(Object.entries(SAVED).reverse()) }, root: { ratios: [0.5, 0.5], children: ['p1', 'p2'], orientation: 'row' } };
+  expect(sameStage(a, { ...a, name: 'B', updatedAt: 't2' })).toBe(true);
+  expect(sameStage(a, { ...a, ...reordered })).toBe(true);
+  expect(sameStage(a, { ...a, focused: 'p2' })).toBe(true);
+  expect(sameStage(a, { ...a, root: { ...tree, ratios: [0.4, 0.6] } })).toBe(false);
+  expect(sameStage(a, { ...a, root: 'p1', panes: { p1: { ...SAVED } } })).toBe(false);
+  expect(sameStage(a, { ...a, panes: { ...a.panes, p2: { ...SAVED, session: 'api' } } })).toBe(false);
+  expect(sameStage(a, { ...a, panes: { ...a.panes, p1: { ...SAVED, window: { index: 9, name: 'x' } } } })).toBe(false);
+  expect(sameStage(a, { ...a, panes: { ...a.panes, p1: { ...SAVED, splits: null } } })).toBe(false);
+  expect(sameStage(a, { ...a, panes: { ...a.panes, p3: { ...SAVED } } })).toBe(false);
 });
