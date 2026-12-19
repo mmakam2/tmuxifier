@@ -630,3 +630,19 @@ test('two arrangements differ by a leaf, its place, its orientation or a session
   expect(sameArrangement(a, { ...a, sessions: { 'b#1': 'logs', 'z#1': 'api' } })).toBe(true);
   expect(sameArrangement({ root: null, sessions: {} }, { root: null, sessions: {} })).toBe(false);
 });
+test('a Previous stage kept by going back says so, by a flag of its own and never by a name', () => {
+  // The words: the flag picks the third wording, whatever `before` holds.
+  expect(previousMeta(1, null, true)).toBe('1 pane · before going back');
+  expect(previousMeta(2, 'Morning', true)).toBe('2 panes · before going back');
+  expect(previousMeta(2, 'Morning', false)).toBe('2 panes · before Morning');
+  // The round trip: kept by going back reads `back: true`; kept otherwise has no `back` at all.
+  const stage = serialize('a#1', 'a#1', {});
+  expect(JSON.parse(encodePrevious(stage, null, true)).back).toBe(true);
+  expect(decodePrevious(encodePrevious(stage, null, true), ['a'])).toEqual({ root: 'a#1', focusedId: 'a#1', sessions: {}, before: null, back: true });
+  expect(decodePrevious(encodePrevious(stage, 'Morning'), ['a'])).not.toHaveProperty('back');
+  expect(decodePrevious(encodePrevious(stage, 'Morning', false), ['a'])).not.toHaveProperty('back');
+  // Anything but `true` stored reads as absent, and the rest of the value is read as ever.
+  for (const back of [false, 'true', 1, null, {}, [true]]) {
+    expect(decodePrevious(JSON.stringify({ stage, before: null, back }), ['a'])).toEqual({ root: 'a#1', focusedId: 'a#1', sessions: {}, before: null });
+  }
+});

@@ -610,7 +610,8 @@ test('selecting a layout keeps what it replaced, and selecting Previous stage sw
     await openManager(page);
     await expect(prev.locator('.layout-cell')).toHaveCount(1);
     await expect(prev.locator('.layout-cell-title')).toHaveText(['localhost']);
-    await expect(prev.locator('.layout-meta')).toHaveText('1 pane · before the dashboard');
+    // What going back replaced says so, never "the dashboard": no logo was involved.
+    await expect(prev.locator('.layout-meta')).toHaveText('1 pane · before going back');
     await expect(cardNamed(page, 'Solo').locator('.layout-chip.on-stage')).toHaveCount(0);
 
     // Once more: one pane, and the pane that left the stage is closed with a release, not parked.
@@ -624,7 +625,7 @@ test('selecting a layout keeps what it replaced, and selecting Previous stage sw
     await expect(page.locator('.stage-parking .term')).toHaveCount(0);
     await expect.poll(() => leaving.closed).toBe(true);
     await openManager(page);
-    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before the dashboard');
+    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before going back');
   } finally {
     await dropLayouts(page, ['Solo']);
   }

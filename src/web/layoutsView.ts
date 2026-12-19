@@ -401,12 +401,14 @@ export function droppedLine(layoutName: string, goneNames: string[], opened: num
 export const PREVIOUS_STAGE_KEY = 'tmuxifier.previousStage';
 
 /** A Previous stage as read back: the stage's tree of pane ids, its focus, each pane's session
- *  override, and the name of the layout that replaced it (null for the logo). */
-export interface PreviousStage { root: PaneNode; focusedId: string | null; sessions: Record<string, string>; before: string | null }
+ *  override, the name of the layout that replaced it (null for the logo), and `back: true` when it
+ *  was replaced by going back to the Previous stage (absent otherwise). */
+export interface PreviousStage { root: PaneNode; focusedId: string | null; sessions: Record<string, string>; before: string | null; back?: true }
 
-/** What is kept: `payload` is what stageLayout's `serialize` wrote for the stage. */
-export function encodePrevious(payload: string, before: string | null): string {
-  return JSON.stringify({ stage: payload, before });
+/** What is kept: `payload` is what stageLayout's `serialize` wrote for the stage. `back` is a flag of
+ *  its own, never a value of `before`, so no layout's name can pass for it. */
+export function encodePrevious(payload: string, before: string | null, back = false): string {
+  return JSON.stringify(back ? { stage: payload, before, back: true } : { stage: payload, before });
 }
 
 /**
@@ -416,7 +418,7 @@ export function encodePrevious(payload: string, before: string | null): string {
  * moves to a pane left), every leaf must be a pane id as the stage names one (`${box}#${n}`, each
  * once), and a session is kept only for a pane in the tree and only when it is a name the stage
  * takes as an override (`isSwitchableSession`, as the boot restore checks). `before` is shown as
- * text, cut to the layout name limit.
+ * text, cut to the layout name limit. `back` is there only when the stored value is exactly `true`.
  */
 export function decodePrevious(raw: string | null, knownBoxes: string[]): PreviousStage | null {
   if (!raw) return null;
@@ -430,7 +432,7 @@ export function decodePrevious(raw: string | null, knownBoxes: string[]): Previo
   } catch {
     return null;
   }
-  const { stage: payload, before } = kept as { stage: string; before?: unknown };
+  const { stage: payload, before, back } = kept as { stage: string; before?: unknown; back?: unknown };
   if (before !== null && typeof before !== 'string') return null;
   if ((stage as { v?: unknown } | null)?.v !== 3) return null;
   const restored = restore(payload, knownBoxes);
@@ -440,7 +442,9 @@ export function decodePrevious(raw: string | null, knownBoxes: string[]): Previo
   if (leaves.some((iid) => iid !== instanceId(boxOfInstance(iid), ordinalOfInstance(iid)))) return null;
   const sessions: Record<string, string> = {};
   for (const [iid, name] of Object.entries(restored.sessions)) if (isSwitchableSession(name)) sessions[iid] = name;
-  return { root: restored.root, focusedId: restored.focusedId, sessions, before: before === null ? null : before.slice(0, LAYOUT_NAME_MAX) };
+  const prev: PreviousStage = { root: restored.root, focusedId: restored.focusedId, sessions, before: before === null ? null : before.slice(0, LAYOUT_NAME_MAX) };
+  if (back === true) prev.back = true;
+  return prev;
 }
 
 /**
@@ -460,7 +464,9 @@ export function sameArrangement(a: { root: PaneNode | null; sessions: Record<str
   return same(a.root, b.root);
 }
 
-/** The Previous stage card's meta line: its panes, and what replaced it. */
-export function previousMeta(paneCount: number, before: string | null): string {
-  return `${counted(paneCount, 'pane', 'panes')} · before ${before ?? 'the dashboard'}`;
+/** The Previous stage card's meta line: its panes, and what replaced it: going back to the Previous
+ *  stage (`back`), the layout of that name, or the logo (`before` null). */
+export function previousMeta(paneCount: number, before: string | null, back = false): string {
+  const what = back ? 'going back' : before ?? 'the dashboard';
+  return `${counted(paneCount, 'pane', 'panes')} · before ${what}`;
 }

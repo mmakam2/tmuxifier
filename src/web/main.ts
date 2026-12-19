@@ -3225,12 +3225,13 @@ function applyLayout(layout: Layout): void {
 
 // The Previous stage (layoutsView.ts): the stage a select or the logo is about to replace, kept in
 // this tab's sessionStorage, so a reload keeps it and another tab has its own; never sent to the
-// server. Nothing for an empty stage. Storage can be full or blocked: that loses the card, never
-// the select or the logo click that called this.
-function keepPrevious(before: string | null): void {
+// server. Nothing for an empty stage. `before` is the name of the layout that replaces it (null
+// for the logo), `back` says the Previous stage card's select replaces it. Storage can be full or
+// blocked: that loses the card, never the select or the logo click that called this.
+function keepPrevious(before: string | null, back = false): void {
   if (stageRoot == null) return;
   try {
-    sessionStorage.setItem(PREVIOUS_STAGE_KEY, encodePrevious(serialize(stageRoot, focusedPaneId, dockedOverrides()), before));
+    sessionStorage.setItem(PREVIOUS_STAGE_KEY, encodePrevious(serialize(stageRoot, focusedPaneId, dockedOverrides()), before, back));
   } catch { /* storage full or blocked */ }
 }
 
@@ -3250,7 +3251,7 @@ function readPrevious(): PreviousStage | null {
 function applyPrevious(): void {
   const prev = readPrevious();
   if (!prev) return;
-  if (!sameArrangement(prev, { root: stageRoot, sessions: dockedOverrides() })) keepPrevious(null);
+  if (!sameArrangement(prev, { root: stageRoot, sessions: dockedOverrides() })) keepPrevious(null, true);
   const kept = new Set(panesOf(prev.root));
   // keepPane: the stage is replaced below, so closeTab must not undock (and repaint) one by one.
   for (const iid of panesOf(stageRoot)) {
@@ -3278,7 +3279,7 @@ function previousCard(): PreviousCard | null {
   for (const iid of panesOf(prev.root)) {
     sessions[iid] = isLocalPane(iid) ? LOCAL_SESSION : prev.sessions[iid] ?? (boxFor(iid)?.sessionName || 'web');
   }
-  return { root: prev.root, sessions, before: prev.before };
+  return { root: prev.root, sessions, before: prev.before, back: prev.back === true };
 }
 
 // What the Layouts manager asks of the stage.

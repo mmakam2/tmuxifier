@@ -27,9 +27,9 @@ import { armReduce, ARM_MS, IDLE, type ArmEvent, type ArmState } from './arming'
 import { statusOf } from './http';
 
 /** The Previous stage card's arrangement: the stage tree of pane ids, the session each of its
- *  panes shows (its override, else the box's own), and the layout it was replaced by (null for
- *  the logo click). */
-export interface PreviousCard { root: PaneNode; sessions: Record<string, string>; before: string | null }
+ *  panes shows (its override, else the box's own), the layout it was replaced by (null for the
+ *  logo click), and whether it was replaced by going back to the Previous stage. */
+export interface PreviousCard { root: PaneNode; sessions: Record<string, string>; before: string | null; back: boolean }
 
 export interface LayoutsHooks {
   /** The boxes in Tmuxifier now, for the cards' labels and the boxes that are gone. */
@@ -283,7 +283,7 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     pick.append(
       el('span', { class: 'layout-card-head' }, [textEl('span', 'layout-name', 'Previous stage')]),
       previewEl(previewOf(draftAsLayout({ root: prev.root, panes }), labelOf)),
-      textEl('span', 'layout-meta', previousMeta(iids.length, prev.before)),
+      textEl('span', 'layout-meta', previousMeta(iids.length, prev.before, prev.back)),
     );
     pick.addEventListener('click', selectPrevious);
     card.append(pick);
