@@ -404,13 +404,17 @@ soft glow around it, no offset ring, and keep their raised-key fill.
   the **marker**: the same key, 18px wide, a single "!" in the chip's own lit paint (border, wash,
   colour, height and focus ring), never a letter and an ellipsis; its name and title stay the
   whole text, and it opens the same popover. Wider, the chip is text, cut with an ellipsis. What
-  gives way for it, in order: the chip's text (to the marker), then the label, then the status dot
-  and the agent chip together, by the header's width (206px with no agent chip, 261px beside an
-  idle or done one, 288px beside a working one, 372px beside a blocked or connection chip); the
-  agent chip is back the moment the notice ends or the pane widens. Nothing else is removed; the
-  session picker's trigger and the header's keys are never covered, and a long trigger is cut by
-  its own ellipsis. The focus ring is drawn inside the chip and the marker. A header without a
-  notice lays out exactly as it did.
+  gives way for it, in order: the chip's text (to the marker), then the label (cut with its
+  ellipsis, then gone), then the status dot, then the agent chip, each only when it does not fit
+  in that header as it is, with its own trigger, agent chip, address and lifecycle keys: the agent
+  chip is drawn whenever it fits with the label and the dot given up, the dot whenever it fits
+  with the label given up, the label whenever there is room for it beside the dot. No width is
+  assumed; the header is measured, and again whenever its width or anything in it changes. While
+  any of them is given up the notice stays the marker, and each is back the moment it fits again
+  or the notice ends. Nothing else is removed. While the dot or the agent chip is still drawn, the
+  session picker's trigger is whole and nothing covers it or the header's keys; with both given
+  up and still too little room, the trigger alone is cut by its own ellipsis. The focus ring is
+  drawn inside the chip and the marker. A header without a notice lays out exactly as it did.
   Pressing the chip opens a small popover under it, hung from the right edge of the header's keys
   and never wider than the header: overlay lift on panel, one sentence in bone at body size, one
   commit key that creates the missing thing (none for a worker's session; the Layouts manager's

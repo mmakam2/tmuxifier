@@ -3498,9 +3498,9 @@ function endLayoutNotices(layoutId: string): void {
 }
 
 // Each header's notice slot shows its pane's notice (layoutNotice.ts). A view is kept while its
-// header and its entry are the ones it was built for, else destroyed (its document listener with
-// it) and, for an entry that stands, built again in the header there is now: with its key disabled
-// while that entry's create is out.
+// header and its entry are the ones it was built for, else destroyed (its document listener and the
+// observers that fit its header with it) and, for an entry that stands, built again in the header
+// there is now: with its key disabled while that entry's create is out.
 function syncPaneNotices(): void {
   for (const [iid, m] of [...noticeViews]) {
     if (paneHeaders.get(iid)?.noticeSlot === m.slot && paneNotices.get(iid) === m.entry) continue;
@@ -3516,7 +3516,7 @@ function syncPaneNotices(): void {
       onDismiss: () => { if (paneNotices.get(iid) === entry) setPaneNotice(iid, null); },
       pending: noticePressing.has(entry),
     });
-    header.noticeSlot.replaceChildren(view.el);
+    view.mount(header.noticeSlot);
     noticeViews.set(iid, { entry, slot: header.noticeSlot, view });
   }
 }

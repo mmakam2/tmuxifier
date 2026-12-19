@@ -10,6 +10,12 @@
 //     queries: where too few letters of the chip would fit, the same button is drawn as a marker
 //     ("!"). Its name (`aria-label`) and title are the whole chip text in both forms, and the text
 //     stays in it. The popover is outside that box, so the box's size never sizes the popover;
+//   - once mounted (`mount`), it fits its header (`fitNoticedHeader`): the title, the dot and the
+//     state chip are taken away only when they do not fit, tried in that header as laid out. It
+//     fits again when the header's width changes (a ResizeObserver), when anything in the header
+//     changes (a MutationObserver on its parts' classes, `hidden` and text, never on its own
+//     `data-*` marks), and when the theme, the mode or a font does. `destroy()` ends both
+//     observers and takes its marks off the header, which then lays out as one with no notice;
 //   - the chip opens and closes the popover (`aria-expanded`). Escape closes it only while the focus is on
 //     the chip or in the popover, and gives the focus back to the chip: the one key listener is on
 //     this notice's own element, so a key typed in a terminal never reaches it. The popover takes
@@ -40,9 +46,73 @@ export interface LayoutNoticeActions {
 
 export interface LayoutNoticeView {
   el: HTMLElement;
+  /** Puts the notice in a header's notice slot and fits that header (fitNoticedHeader), from now
+   *  until destroy(). */
+  mount(slot: HTMLElement): void;
   /** Whether this notice's create is out: the key is disabled while it is. */
   setPending(out: boolean): void;
   destroy(): void;
+}
+
+// A part counts as past an edge from 0.01px: parts are laid out in steps of a 64th of a pixel or
+// finer, and two edges that meet differ by no more than the rounding of their conversion to CSS
+// pixels, far below this.
+const OVER = 0.01;
+
+// Whether a header holds more than it has room for, judged by its drawn parts, never by its groups'
+// boxes (the identity is held to its max-content width, which the browser can round a 64th of a
+// pixel under what it holds): a key or chip of the actions past the header's content edge or out of
+// its group on the left, or a part of the identity past the first drawn part of the actions less
+// the header's gap. A part that cannot shrink overflows rather than shrinking: the trigger
+// (style.css holds it at its width while the dot or the state chip is drawn), the dot, the
+// lifecycle keys and every key and chip in the actions.
+function overFull(header: HTMLElement): boolean {
+  const id = header.querySelector<HTMLElement>('.pane-header-id');
+  const acts = header.querySelector<HTMLElement>('.pane-header-actions');
+  if (!id || !acts) return false;
+  const drawn = (group: HTMLElement) =>
+    [...group.children].filter((part) => part.getClientRects().length > 0).map((part) => part.getBoundingClientRect());
+  const style = getComputedStyle(header);
+  const room = header.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+  const gap = parseFloat(style.columnGap) || 0;
+  const a = acts.getBoundingClientRect();
+  const keys = drawn(acts);
+  if (keys.some((k) => k.left < a.left - OVER || k.right > room + OVER)) return true;
+  const start = keys.length ? Math.min(...keys.map((k) => k.left)) : a.left;
+  return drawn(id).some((p) => p.right > start - gap + OVER);
+}
+
+// What a header with a notice gives up, decided by fit, never by an assumed width. In order of what
+// it keeps longest: the state chip is drawn if the header has room for it with the title and the
+// dot given up; then the dot, if there is room for it with the title given up and the chip as
+// decided; then, only while the dot is drawn (the title gives way first), the title, cut by its
+// ellipsis down to its 1em floor (style.css), if there is room for what is left with it. Each is
+// tried in the header as it is laid out, with its real trigger, chip, address and lifecycle keys,
+// and what does not fit is marked on the header (`data-notice-away`) for style.css to take away;
+// while anything is, the notice is held to its marker. If the header is still over-full with all
+// three given up, nothing more is taken: the trigger is then cut by its own ellipsis. A run reads
+// only the header as it is laid out with the marks it tries, never the marks it found, so the same
+// header and width give the same answer every time; and it is made in one task, so nothing in
+// between is painted.
+function fitNoticedHeader(header: HTMLElement): void {
+  const away = (parts: string[]) => {
+    if (parts.length) header.dataset.noticeAway = parts.join(' ');
+    else delete header.dataset.noticeAway;
+  };
+  away(['title', 'dot']);
+  const chip = overFull(header) ? ['chip'] : [];
+  away(['title', ...chip]);
+  const dot = overFull(header) ? ['dot'] : [];
+  let title = ['title'];
+  if (!dot.length) {
+    away(chip);
+    if (!overFull(header)) title = [];
+  }
+  away([...title, ...dot, ...chip]);
+}
+
+function unfit(header: HTMLElement): void {
+  delete header.dataset.noticeAway;
 }
 
 export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): LayoutNoticeView {
@@ -147,13 +217,41 @@ export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): Layo
     close(false);
   });
 
+  // The header this notice is mounted in, fitted again whenever its width or anything in it
+  // changes, and whenever the theme, the mode or a font does: all of those change what fits.
+  let header: HTMLElement | null = null;
+  let resize: ResizeObserver | null = null;
+  let change: MutationObserver | null = null;
+  const refit = () => { if (alive && header) fitNoticedHeader(header); };
+  const mount = (slot: HTMLElement) => {
+    slot.replaceChildren(el);
+    header = slot.closest<HTMLElement>('.pane-header');
+    if (!header || !alive) return;
+    let width = -1;
+    resize = new ResizeObserver(([entry]) => {
+      const w = entry.contentRect.width;
+      if (w !== width) { width = w; refit(); }
+    });
+    resize.observe(header);
+    // Its own marks are `data-*` attributes, which this does not watch.
+    change = new MutationObserver(refit);
+    change.observe(header, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    change.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-mode'] });
+    document.fonts.addEventListener('loadingdone', refit);
+    refit();
+  };
+
   const destroy = () => {
     alive = false;
     close(false);
+    resize?.disconnect();
+    change?.disconnect();
+    document.fonts.removeEventListener('loadingdone', refit);
+    if (header) unfit(header);
   };
   const setPending = (p: boolean) => {
     pending = p;
     paintKey();
   };
-  return { el, setPending, destroy };
+  return { el, mount, setPending, destroy };
 }
