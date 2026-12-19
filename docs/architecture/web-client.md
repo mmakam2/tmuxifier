@@ -110,18 +110,22 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   is gone, `Host Shell`; its second line is `api › 2 logs`, `api › 2`, `api`, or the window alone for
   the Host Shell; a slot with no pane in the layout is a `gone` cell with no words, and `cardOf`
   leaves it out of its counts). `agoText`, `unreadLine` and `droppedLine` word the rest. The Previous
-  stage is the last four: `encodePrevious(payload, before, back)` wraps what `serialize` wrote for the
+  stage is the last five: `encodePrevious(payload, before, back)` wraps what `serialize` wrote for the
   stage with the name of the layout that replaced it (`null` for the logo) and, as a flag of its own
   and never a value of `before`, `back: true` when going back to the Previous stage replaced it;
-  `decodePrevious(raw,
-  knownBoxes)` reads it back as untrusted text and never throws: `null` for nothing stored, for
-  anything that is not a v3 stage so wrapped, for a leaf that is not a pane id (`${box}#${n}`, each
+  `decodePrevious(raw, knownBoxes)` reads it back as untrusted text and never throws (the whole read
+  is inside one try, and a value longer than `PREVIOUS_STAGE_MAX`, 8192 characters, is `null` before
+  it is parsed; a four-pane stage is under 2 KB): `null` for nothing stored, for anything that is not
+  a v3 stage so wrapped, for more panes than `SLOTS` (counted as stored, before the prune), for a
+  Host Shell pane other than `__local__#1`, for a leaf that is not a pane id (`${box}#${n}`, each
   once) and when no box is left (it prunes through `restore`), and it keeps a session only for a pane
   in the tree whose name passes `isSwitchableSession`, as the boot restore does, and `before` cut to
   `LAYOUT_NAME_MAX` (48, the server's name limit, also the name fields' `maxlength`), and `back: true`
   only when the stored value is exactly `true` (otherwise the key is absent);
-  `sameArrangement` compares two arrangements by orientation, nesting, pane ids and each pane's
-  override, never the dividers; `previousMeta(n, before, back)` words the card in one of three ways,
+  `shownSessions(root, picks, ownSessionOf)` gives every pane of a tree the session it shows (its
+  pick, else its box's own, `local` for the Host Shell), so a pane with no pick and one whose pick is
+  its box's own session compare as one; `sameArrangement` compares two arrangements by orientation,
+  nesting, pane ids and each pane's session, never the dividers, and is always fed `shownSessions`; `previousMeta(n, before, back)` words the card in one of three ways,
   chosen by the flag and the null, never by comparing a name: `1 pane · before going back` (`back`),
   `2 panes · before Morning` (a layout's name), `2 panes · before the dashboard` (the logo). None
   reads a clock: `nowMs` is passed in. Every string is shown with `textContent`, and a name is returned as
@@ -163,12 +167,16 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (`dockedOverrides`, what `persistStage` writes too), to `sessionStorage` under
   `PREVIOUS_STAGE_KEY` (`tmuxifier.previousStage`): per browser tab, kept across a reload, never
   sent to the server; nothing for an empty stage, and a storage that is full or blocked loses the
-  card, never the select. `applyLayout` calls it first, with the layout's name, unless the layout is
-  the stage already; the `#home` handler calls it with `null` before it empties the stage. The
+  card, never the select. `applyLayout` calls it, with the layout's name, before it changes anything
+  and only when the select changes the stage: when the plan's result (`plan.root`, each pane with the
+  session the plan gives it) is not `sameArrangement` as the stage, so a select of the layout on the
+  stage, or of one whose gone boxes leave just what is there, never overwrites the Previous stage
+  there is; the `#home` handler calls it with `null` before it empties the stage. The
   `previous` hook is the decoded value with every pane's session filled in (its override, else the
-  box's own) and `back` as a boolean, or `null` when it is `sameArrangement` as the stage. `applyPrevious()` carries the
+  box's own) and `back` as a boolean, or `null` when it is `sameArrangement` as the stage, both sides
+  with the sessions their panes show. `applyPrevious()` carries the
   card's select out: it keeps the stage it replaces (with `null` and `back`, so that card reads
-  `before going back`) when that differs, closes the
+  `before going back`) when that differs, compared the same way, closes the
   docked panes the kept stage does not have with a release, closes the terminal of a kept pane that
   is on another session, sets the overrides as the boot restore does (none for the Host Shell), and
   repaints once. Like `applyLayout` it never writes a box or calls a create route; it raises no

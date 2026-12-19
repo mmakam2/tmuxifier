@@ -19,8 +19,9 @@
 //   agoText, unreadLine, droppedLine   the remaining words: a stamp's age, the boxes a save could not
 //                 read, the boxes a select found gone.
 //   *Previous     the Previous stage: what a select or the logo replaced, as this tab keeps it
-//                 (main.ts reads and writes it), read back as untrusted text; sameArrangement says
-//                 whether it is the stage already, and previousMeta words its card.
+//                 (main.ts reads and writes it), read back as untrusted text; sameArrangement, over
+//                 the sessions each pane shows (shownSessions), says whether it is the stage
+//                 already, and previousMeta words its card.
 //
 // A slot is one of SLOTS and a stage pane is an instance id (`${box}#${ordinal}`, stageLayout.ts).
 // The Host Shell is single-instance and keeps its own session, so its slot is always
@@ -400,6 +401,10 @@ export function droppedLine(layoutName: string, goneNames: string[], opened: num
 /** The `sessionStorage` key of the Previous stage: one per browser tab, never sent to the server. */
 export const PREVIOUS_STAGE_KEY = 'tmuxifier.previousStage';
 
+/** The longest value a Previous stage may be stored as. A four-pane stage is under 2 KB; anything
+ *  longer was not written by `encodePrevious` and is not parsed. */
+export const PREVIOUS_STAGE_MAX = 8192;
+
 /** A Previous stage as read back: the stage's tree of pane ids, its focus, each pane's session
  *  override, the name of the layout that replaced it (null for the logo), and `back: true` when it
  *  was replaced by going back to the Previous stage (absent otherwise). */
@@ -411,46 +416,70 @@ export function encodePrevious(payload: string, before: string | null, back = fa
   return JSON.stringify(back ? { stage: payload, before, back: true } : { stage: payload, before });
 }
 
+// The leaves of a tree as it was stored, before anything is pruned. The length bound keeps the
+// walk shallow, and it runs inside decodePrevious's try.
+function storedLeaves(node: unknown): number {
+  if (typeof node === 'string') return 1;
+  const children = (node as { children?: unknown } | null)?.children;
+  return Array.isArray(children) ? children.reduce((n: number, c: unknown) => n + storedLeaves(c), 0) : 0;
+}
+
 /**
- * A Previous stage from what `sessionStorage` holds, which can be anything: null for nothing
- * stored, for what is not what `encodePrevious` writes over a v3 stage, and when no box of it is
- * left. Never throws. The tree is pruned by `restore` (a box that is gone drops out, the focus
+ * A Previous stage from what `sessionStorage` holds, which can be anything. Never throws: the whole
+ * read is inside one try, and a value longer than PREVIOUS_STAGE_MAX is not parsed at all. Null for
+ * nothing stored, for what is not what `encodePrevious` writes over a v3 stage, for more panes than
+ * a stage holds (SLOTS, counted as stored), for a Host Shell pane other than `__local__#1`, and when
+ * no box of it is left. The tree is pruned by `restore` (a box that is gone drops out, the focus
  * moves to a pane left), every leaf must be a pane id as the stage names one (`${box}#${n}`, each
  * once), and a session is kept only for a pane in the tree and only when it is a name the stage
  * takes as an override (`isSwitchableSession`, as the boot restore checks). `before` is shown as
  * text, cut to the layout name limit. `back` is there only when the stored value is exactly `true`.
  */
 export function decodePrevious(raw: string | null, knownBoxes: string[]): PreviousStage | null {
-  if (!raw) return null;
-  let kept: unknown;
-  let stage: unknown;
+  if (!raw || raw.length > PREVIOUS_STAGE_MAX) return null;
   try {
-    kept = JSON.parse(raw);
-    const k = kept as { stage?: unknown } | null;
-    if (!k || typeof k !== 'object' || typeof k.stage !== 'string') return null;
-    stage = JSON.parse(k.stage);
+    const kept = JSON.parse(raw) as { stage?: unknown; before?: unknown; back?: unknown } | null;
+    if (!kept || typeof kept !== 'object' || typeof kept.stage !== 'string') return null;
+    const { stage: payload, before, back } = kept;
+    if (before !== null && typeof before !== 'string') return null;
+    const stage = JSON.parse(payload) as { v?: unknown; root?: unknown } | null;
+    if (stage?.v !== 3 || storedLeaves(stage.root) > SLOTS.length) return null;
+    const restored = restore(payload, knownBoxes);
+    if (restored.root == null) return null;
+    const leaves = panesOf(restored.root);
+    if (new Set(leaves).size !== leaves.length) return null;
+    if (leaves.some((iid) => iid !== instanceId(boxOfInstance(iid), ordinalOfInstance(iid)))) return null;
+    if (leaves.some((iid) => boxOfInstance(iid) === LOCAL_BOX && iid !== instanceId(LOCAL_BOX, 1))) return null;
+    const sessions: Record<string, string> = {};
+    for (const [iid, name] of Object.entries(restored.sessions)) if (isSwitchableSession(name)) sessions[iid] = name;
+    const prev: PreviousStage = { root: restored.root, focusedId: restored.focusedId, sessions, before: before === null ? null : before.slice(0, LAYOUT_NAME_MAX) };
+    if (back === true) prev.back = true;
+    return prev;
   } catch {
     return null;
   }
-  const { stage: payload, before, back } = kept as { stage: string; before?: unknown; back?: unknown };
-  if (before !== null && typeof before !== 'string') return null;
-  if ((stage as { v?: unknown } | null)?.v !== 3) return null;
-  const restored = restore(payload, knownBoxes);
-  if (restored.root == null) return null;
-  const leaves = panesOf(restored.root);
-  if (new Set(leaves).size !== leaves.length) return null;
-  if (leaves.some((iid) => iid !== instanceId(boxOfInstance(iid), ordinalOfInstance(iid)))) return null;
-  const sessions: Record<string, string> = {};
-  for (const [iid, name] of Object.entries(restored.sessions)) if (isSwitchableSession(name)) sessions[iid] = name;
-  const prev: PreviousStage = { root: restored.root, focusedId: restored.focusedId, sessions, before: before === null ? null : before.slice(0, LAYOUT_NAME_MAX) };
-  if (back === true) prev.back = true;
-  return prev;
+}
+
+/**
+ * The session each pane of a tree shows, for `sameArrangement`: its pick (`picks`, a pane's
+ * override or what a select gives it), else its box's own session (`ownSessionOf`), and always
+ * LOCAL_SESSION for the Host Shell. So a pane with no pick and a pane whose pick is its box's own
+ * session compare as one. Picks of panes not in the tree are left out.
+ */
+export function shownSessions(root: PaneNode | null, picks: Record<string, string>, ownSessionOf: (box: string) => string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const iid of panesOf(root)) {
+    const box = boxOfInstance(iid);
+    out[iid] = box === LOCAL_BOX ? LOCAL_SESSION : Object.hasOwn(picks, iid) ? picks[iid] : ownSessionOf(box);
+  }
+  return out;
 }
 
 /**
  * Whether two arrangements are one: the same orientation and nesting, the same pane ids in the
- * same order, and the same session override (or none) for each pane. Dividers are not compared,
- * nor a session of a pane that is not in the tree. An empty stage is no arrangement.
+ * same order, and the same session for each pane. Callers pass the sessions the panes show
+ * (`shownSessions`), never raw overrides. Dividers are not compared, nor a session of a pane that
+ * is not in the tree. An empty stage is no arrangement.
  */
 export function sameArrangement(a: { root: PaneNode | null; sessions: Record<string, string> }, b: { root: PaneNode | null; sessions: Record<string, string> }): boolean {
   if (a.root == null || b.root == null) return false;

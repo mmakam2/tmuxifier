@@ -62,7 +62,7 @@ import { bumpMru, focusedAgentKey, liveRows, parseMru, switcherRows, LOCAL_BOX, 
 import { planCommit } from './agentSwitcherCommit';
 import { previewText } from './ansiStrip';
 import type { Layout } from './layouts';
-import { decodePrevious, draftOfStage, droppedLine, encodePrevious, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, stageMatches, type PreviousStage } from './layoutsView';
+import { decodePrevious, draftOfStage, droppedLine, encodePrevious, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, shownSessions, stageMatches, type PreviousStage } from './layoutsView';
 import { openLayoutsManager, type LayoutsHooks, type PreviousCard } from './layoutsModal';
 
 const app = document.getElementById('app')!;
@@ -3201,9 +3201,13 @@ function applyLayout(layout: Layout): void {
     showToast(`${layout.name}: none of its boxes is in Tmuxifier any more.`, 'error');
     return;
   }
-  // Before anything changes: what this select replaces becomes the Previous stage, unless it is
-  // this layout already (a select of the layout on the stage replaces nothing).
-  if (!stageMatches(layout, stageRoot, paneAgentSession)) keepPrevious(layout.name);
+  // Before anything changes: what this select replaces becomes the Previous stage, unless the
+  // select leaves the stage as it is (the layout on the stage, or one whose gone boxes leave just
+  // what is there). Decided by the plan's result and the session each pane will show, not by the
+  // layout, so a select that changes nothing never overwrites the Previous stage there is.
+  const picks: Record<string, string> = {};
+  for (const { iid, session } of Object.values(plan.assign)) picks[iid] = session;
+  if (!sameArrangement({ root: plan.root, sessions: shownSessions(plan.root, picks, ownSessionOf) }, stageShown())) keepPrevious(layout.name);
   // keepPane: the stage is replaced below, so closeTab must not undock (and repaint) one by one.
   for (const iid of plan.release) {
     closeTab(iid, { keepPane: true, release: true });
@@ -3235,6 +3239,12 @@ function keepPrevious(before: string | null, back = false): void {
   } catch { /* storage full or blocked */ }
 }
 
+// A box's own session, as a pane with no pick of its own shows it (attachedSession's fallback).
+const ownSessionOf = (box: string): string => allBoxes.find((b) => b.id === box)?.sessionName || 'web';
+// The stage and a kept stage as sameArrangement compares them: every pane with the session it shows.
+const stageShown = () => ({ root: stageRoot, sessions: shownSessions(stageRoot, dockedOverrides(), ownSessionOf) });
+const keptShown = (prev: PreviousStage) => ({ root: prev.root, sessions: shownSessions(prev.root, prev.sessions, ownSessionOf) });
+
 // What this tab kept, pruned of the boxes that are gone; null when nothing usable is there.
 function readPrevious(): PreviousStage | null {
   let raw: string | null = null;
@@ -3251,7 +3261,7 @@ function readPrevious(): PreviousStage | null {
 function applyPrevious(): void {
   const prev = readPrevious();
   if (!prev) return;
-  if (!sameArrangement(prev, { root: stageRoot, sessions: dockedOverrides() })) keepPrevious(null, true);
+  if (!sameArrangement(keptShown(prev), stageShown())) keepPrevious(null, true);
   const kept = new Set(panesOf(prev.root));
   // keepPane: the stage is replaced below, so closeTab must not undock (and repaint) one by one.
   for (const iid of panesOf(stageRoot)) {
@@ -3270,16 +3280,15 @@ function applyPrevious(): void {
   repaintStage();
 }
 
-// The Previous stage card: null when nothing is kept or it is the stage already. Each pane's
-// session is the one it shows: its override, else the box's own (`local` for the Host Shell).
+// The Previous stage card: null when nothing is kept or it shows what the stage shows already.
+// Each pane's session is the one it shows: its override, else the box's own (`local` for the Host
+// Shell).
 function previousCard(): PreviousCard | null {
   const prev = readPrevious();
-  if (!prev || sameArrangement(prev, { root: stageRoot, sessions: dockedOverrides() })) return null;
-  const sessions: Record<string, string> = {};
-  for (const iid of panesOf(prev.root)) {
-    sessions[iid] = isLocalPane(iid) ? LOCAL_SESSION : prev.sessions[iid] ?? (boxFor(iid)?.sessionName || 'web');
-  }
-  return { root: prev.root, sessions, before: prev.before, back: prev.back === true };
+  if (!prev) return null;
+  const kept = keptShown(prev);
+  if (sameArrangement(kept, stageShown())) return null;
+  return { root: prev.root, sessions: kept.sessions, before: prev.before, back: prev.back === true };
 }
 
 // What the Layouts manager asks of the stage.

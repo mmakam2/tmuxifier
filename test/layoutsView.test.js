@@ -4,6 +4,7 @@ import {
   WORKER_SESSION_RE, liveOfStatus, liveOfLocal, judgePane, noticeChip, noticeSentence, noticeKey,
   cardOf, previewOf, agoText, unreadLine, droppedLine,
   PREVIOUS_STAGE_KEY, encodePrevious, decodePrevious, sameArrangement, previousMeta,
+  shownSessions, PREVIOUS_STAGE_MAX, LAYOUT_NAME_MAX,
 } from '../src/web/layoutsView.ts';
 import { serialize } from '../src/web/stageLayout.ts';
 
@@ -645,4 +646,44 @@ test('a Previous stage kept by going back says so, by a flag of its own and neve
   for (const back of [false, 'true', 1, null, {}, [true]]) {
     expect(decodePrevious(JSON.stringify({ stage, before: null, back }), ['a'])).toEqual({ root: 'a#1', focusedId: 'a#1', sessions: {}, before: null });
   }
+});
+test('the sessions an arrangement shows: a pane\'s pick, else its box\'s own, and the Host Shell\'s own', () => {
+  const root = row(['a#1', 'a#2', 'b#1', '__local__#1']);
+  const own = (box) => ({ a: 'web', b: 'main' })[box];
+  expect(shownSessions(root, { 'a#2': 'api', 'z#1': 'gone' }, own)).toEqual({ 'a#1': 'web', 'a#2': 'api', 'b#1': 'main', '__local__#1': 'local' });
+  expect(shownSessions('__local__#1', { '__local__#1': 'api' }, own)).toEqual({ '__local__#1': 'local' });
+  expect(shownSessions(null, { 'a#1': 'api' }, own)).toEqual({});
+  // A pane with no pick and a pane whose pick is its box's own session are one arrangement; a pane
+  // on another session is not.
+  const plain = { root, sessions: shownSessions(root, {}, own) };
+  expect(sameArrangement(plain, { root, sessions: shownSessions(root, { 'a#1': 'web', 'b#1': 'main' }, own) })).toBe(true);
+  expect(sameArrangement(plain, { root, sessions: shownSessions(root, { 'a#1': 'api' }, own) })).toBe(false);
+});
+test('a stored value too long, too deep or too large for a stage is nothing, and reading it never throws', () => {
+  const wrap = (stageJson) => JSON.stringify({ stage: stageJson, before: null });
+  const stageWith = (rootJson) => `{"v":3,"root":${rootJson},"focusedId":null,"sessions":{}}`;
+  const nested = '{"orientation":"row","ratios":[0.5,0.5],"children":["a#1",'.repeat(5000) + '"a#2"' + ']}'.repeat(5000);
+  const chain = '{"orientation":"row","ratios":[1],"children":['.repeat(5000) + '"a#1"' + ']}'.repeat(5000);
+  const five = JSON.stringify(row(['a#1', 'a#2', 'a#3', 'a#4', 'a#5']));
+  const fiveOneGone = JSON.stringify(row(['a#1', 'a#2', 'a#3', 'a#4', 'gone#1']));
+  const secondHost = JSON.stringify(row(['a#1', '__local__#2']));
+  for (const raw of [wrap(stageWith(nested)), wrap(stageWith(chain)), wrap(stageWith(five)), wrap(stageWith(fiveOneGone)), wrap(stageWith(secondHost))]) {
+    expect(() => decodePrevious(raw, ['a', '__local__'])).not.toThrow();
+    expect(decodePrevious(raw, ['a', '__local__'])).toBeNull();
+  }
+  // The length bound: a value one character over it is nothing before it is parsed; at it, it is read.
+  expect(PREVIOUS_STAGE_MAX).toBe(8192);
+  const stage = serialize('a#1', 'a#1', {});
+  const base = encodePrevious(stage, '').length;
+  const at = encodePrevious(stage, 'x'.repeat(8192 - base));
+  expect(at.length).toBe(8192);
+  expect(decodePrevious(at, ['a'])).toEqual({ root: 'a#1', focusedId: 'a#1', sessions: {}, before: 'x'.repeat(48) });
+  expect(decodePrevious(encodePrevious(stage, 'x'.repeat(8193 - base)), ['a'])).toBeNull();
+  // Four panes and the Host Shell's one pane are a stage.
+  expect(decodePrevious(wrap(stageWith(JSON.stringify(row(['a#1', 'a#2', 'a#3', '__local__#1'])))), ['a', '__local__'])?.root)
+    .toEqual(row(['a#1', 'a#2', 'a#3', '__local__#1']));
+});
+test('the layout name limit is the server\'s', async () => {
+  const { MAX_LAYOUT_NAME } = await import('../src/server/layoutStore.js');
+  expect(LAYOUT_NAME_MAX).toBe(MAX_LAYOUT_NAME);
 });

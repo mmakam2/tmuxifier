@@ -668,6 +668,55 @@ test('selecting the layout already on the stage leaves no Previous stage card', 
   }
 });
 
+test('a select that leaves the stage as it was keeps the Previous stage there was', async ({ page }) => {
+  test.setTimeout(90000);
+  const goneLabel = 'e2e-layout-half';
+  await login(page);
+  // A box that never answers (TEST-NET-1, RFC 5737), removed once the layout names it.
+  const made = await page.request.post('/api/boxes', { data: { label: goneLabel, host: '192.0.2.62' } });
+  expect(made.ok()).toBe(true);
+  const goneId = ((await made.json()) as { id: string }).id;
+  try {
+    const localId = await boxIdOf(page, 'localhost');
+    const saved = await page.request.post('/api/layouts', { data: {
+      name: 'Lab half', focused: 'p1',
+      root: { orientation: 'row', children: ['p1', 'p2'], ratios: [0.5, 0.5] },
+      panes: { p1: { box: localId, session: configured }, p2: { box: goneId, session: 'lab' } },
+    } });
+    expect(saved.status()).toBe(201);
+    expect((await page.request.delete(`/api/boxes/${encodeURIComponent(goneId)}`)).ok()).toBe(true);
+    await page.reload();
+    await expect(page.locator('.box .name', { hasText: 'localhost' })).toBeVisible({ timeout: 10000 });
+
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    await openManager(page);
+    const half = cardNamed(page, 'Lab half');
+    await half.locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await openManager(page);
+    const prev = page.locator('.layout-card.previous');
+    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before Lab half');
+
+    // Again: its gone box is left out again, so the stage stays as it is and nothing is kept.
+    await half.locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await openManager(page);
+    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before Lab half');
+    await prev.locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    await expect(paneOf(page, 'localhost')).toHaveCount(1);
+    await expect(paneOf(page, 'db-primary')).toHaveCount(1);
+  } finally {
+    await dropLayouts(page, ['Lab half']);
+    await page.request.delete(`/api/boxes/${encodeURIComponent(goneId)}`);
+  }
+});
+
 test('the Layouts key is hidden at phone width', async ({ page }) => {
   await login(page);
   await expect(page.locator('#layouts')).toBeVisible();
