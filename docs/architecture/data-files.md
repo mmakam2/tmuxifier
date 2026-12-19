@@ -19,6 +19,7 @@ row here in the same commit.
   | `sessions.json` | browser sessions: for each, when it was made, when it expires and which sign-in made it (`password`, `oidc`, `passkey`) | SHA-256 digests only; the token is in the browser's cookie and nowhere on the host |
   | `auth-state.json` | the old logout record (one timestamp) | — ; no longer read or written, left in place so the previous release still finds it after a rollback |
   | `fleet-scripts.json` | Fleet Command saved scripts | plaintext by design |
+  | `layouts.json` | Saved stage layouts: split, box ids and the names they had, session and window names, tmux arrangement strings | plaintext by design |
   | `fleet-jobs.json`, `setup-jobs.json`, `provision-jobs.json`, `proxmox-lifecycle-jobs.json`, `voice-jobs.json`, `apk-build-jobs.json` | job histories | — |
   | `health-events.json` | health event log | — |
   | `agent-seen.json` | per box, per tmux pane id (`%N`): marker ts of the newest finished turn the operator has seen | — |

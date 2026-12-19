@@ -147,3 +147,50 @@ a change to a module updates its entry here in the same commit.
 - `boxRemoval.js` — shared cleanup for removal and verified deprovision. `onRemoved(box)` (best-effort,
   awaited) drops every device's view of the box, the box's worker settings (messaging on or off), its
   agent-mail policy, and closes its threads.
+
+### Layouts
+
+- `tmuxLayout.js` — the one rule for a tmux window arrangement string (`#{window_layout}`) and the
+  parser that turns an accepted one into a shape a browser can draw. A string read off a box is
+  untrusted and ends up quoted into a shell command, so whatever stores one, reads one back or
+  quotes one passes it through here first. The rule: at most `LAYOUT_MAX_LEN` (1024) characters,
+  `LAYOUT_RE` (four hex digits, then `WxH,X,Y` and only digits, `x`, `,`, `{}` and `[]`), a
+  recursive-descent parse that consumes the whole string with balanced brackets, a cell count equal
+  to the pane count, and at most `LAYOUT_MAX_PANES` (32) panes. `parseWindowLayout(layout, panes)`
+  returns `true` (one pane) or `{ dir: 'row' | 'column', sizes, children }`, each size a child's
+  share of the split to four decimals, and `null` for anything else; `isWindowLayout` is its
+  yes/no. Pure, never throws. It checks characters, grammar and cell count only: geometry and pane
+  ids are tmux's to judge when a string is applied. Test: `test/tmuxLayout.test.js`.
+- `stageTree.js` — the server's copy of the web client's stage split-tree validator
+  (`stageLayout.ts`'s `sanitize`/`normalize`), because server `.js` cannot import web `.ts`. A tree
+  is a slot key or `{ orientation, children, ratios }` in the client's canonical form (a split has
+  two or more children, a child split never shares its parent's orientation, ratios parallel the
+  children, sum to 1 and are rounded to four decimals; an unusable ratio list becomes an even
+  split). On top of it every leaf must be one of `LAYOUT_SLOTS` (`p1`..`p4`) and none may repeat.
+  `sanitizeStageTree(node, slots?)` returns the normalized tree or `null` and never throws;
+  `leavesOf(tree)` lists the slot keys depth first. Test: `test/stageTree.test.js` runs the same
+  trees through this copy and the client's and compares the results and `MIN_RATIO`.
+- `layoutStore.js` — `data/layouts.json`, the saved stage layouts (`createLayoutStore({ dataDir })`:
+  `listLayouts`, `getLayout`, `precheck`, `addLayout`, `updateLayout`, `removeLayout`). A record is
+  `{ id: 'ly-<uuid>', name, createdAt, updatedAt, root, focused, panes }`: `root` is a stage tree,
+  and each of its leaves has `{ box, boxName, session, window, splits }`: the box id, the box's
+  name at capture (at most 80 characters), the session, `window` as `null` or `{ index: 0..999999,
+  name }` (name at most 64 characters), and `splits` as `null` or `{ panes, layout }` with the
+  arrangement string of that window (forced to `null` without a window). One private validator,
+  `cleanRecord`, runs on every write and every read: a record that is not a layout is left out of
+  what the store returns, a tree, session name or box id that fails its rule is refused and never
+  repaired, and a pane whose arrangement fails `tmuxLayout.js`'s rule keeps the pane and reads as
+  `splits: null`. `box` only has to look like an id (`/^[A-Za-z0-9_-]{1,128}$/`): whether the box
+  exists is the caller's to check. Limits: 50 layouts (`MAX_LAYOUTS`); a name of 1 to 48
+  characters after trimming, no control, bidi-override or isolate characters, unique with case
+  ignored. `precheck({ name, exceptId, adding })` makes those checks in order (present, length,
+  characters, clash, then the cap when `adding`) and returns the trimmed name, and `addLayout` and
+  `updateLayout` make them again inside the queue. Every failure is an `Error` with a `status`:
+  400 `layout name is required`, `layout name must be at most 48 characters`, `layout name has
+  characters that cannot be used`, `invalid layout`; 409 `a layout named "<name>" already exists`,
+  `at most 50 layouts`; 404 `layout not found`. `normalizeStage` is the validator for what a
+  browser sends (tree, focused slot, and a box and session for each leaf, exactly one entry per
+  leaf; a `focused` that is not a leaf becomes the first), and `publicLayout(record)` is the only
+  form that goes out: each pane's `splits` becomes `{ panes, shape }` and the arrangement string is
+  never in it. Written `0o600`, mutations through one promise queue. Test:
+  `test/layoutStore.test.js`.
