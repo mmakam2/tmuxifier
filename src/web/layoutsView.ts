@@ -16,9 +16,10 @@
 //                 front, and the notice of what is missing (its session, its window, some of its panes).
 //   notice*       the words of a notice, in one place: the chip, the sentence and the key that creates it.
 //   cardOf        the manager's card for a layout and previewOf the tree its preview draws.
-//   agoText, unreadLine, droppedLine, layoutChangedLine   the remaining words: a stamp's age, the
-//                 boxes a save could not read, the boxes a select found gone, a key refused because
-//                 its layout was rewritten since it was selected.
+//   agoText, unreadLine, droppedLine, noBoxLeftLine, layoutChangedLine   the remaining words: a
+//                 stamp's age, the boxes a save could not read, the boxes a select found gone, a
+//                 select with no box left, a key refused because its layout was rewritten since it
+//                 was selected.
 //   sameStage     whether two records of one layout hold the same stage (a rename's answer against
 //                 the record the manager listed).
 //   *Previous     the Previous stage: what a select or the logo replaced, as this tab keeps it
@@ -399,6 +400,12 @@ export function unreadLine(names: string[]): string {
 export function droppedLine(layoutName: string, goneNames: string[], opened: number, total: number): string {
   const verb = goneNames.length === 1 ? 'is' : 'are';
   return `${layoutName}: ${goneNames.join(', ')} ${verb} no longer in Tmuxifier. ${opened} of ${total} panes opened.`;
+}
+
+/** A select that finds none of its boxes left in Tmuxifier: a layout's (its name) or the Previous
+ *  stage card's (`Previous stage`). Nothing on the stage changes. */
+export function noBoxLeftLine(name: string): string {
+  return `${name}: none of its boxes is in Tmuxifier any more.`;
 }
 
 /** A notice's key refused with 409 `layout changed`: the layout was rewritten since this tab read

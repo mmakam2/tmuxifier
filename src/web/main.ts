@@ -62,7 +62,7 @@ import { bumpMru, focusedAgentKey, liveRows, parseMru, switcherRows, LOCAL_BOX, 
 import { planCommit } from './agentSwitcherCommit';
 import { previewText } from './ansiStrip';
 import { layoutsApi, type Layout, type LayoutPane } from './layouts';
-import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, layoutChangedLine, liveOfLocal, liveOfStatus, noticeKey, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, sameStage, shownSessions, stageMatches, WORKER_SESSION_RE, type Notice, type PreviousStage } from './layoutsView';
+import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, layoutChangedLine, liveOfLocal, liveOfStatus, noBoxLeftLine, noticeKey, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, sameStage, shownSessions, stageMatches, WORKER_SESSION_RE, type Notice, type PreviousStage } from './layoutsView';
 import { openLayoutsManager, type LayoutsHooks, type PreviousCard } from './layoutsModal';
 import { buildLayoutNotice, type LayoutNoticeView } from './layoutNotice';
 
@@ -3563,15 +3563,21 @@ function syncPaneNotices(): void {
   }
 }
 
+// The create's 409s after which the pane is judged again, as after a create that worked.
+const JUDGE_AGAIN = new Set(['nothing to create', 'window first', 'session first']);
+
 // A notice's key: the layout's create route makes the one missing thing on the box. The request
 // names the layout, the slot and what to create, and carries the layout's stamp as the select read
 // it; the server reads the box and decides. A 409 `nothing to create` is done too (it is back
-// already). A 409 `layout changed` says the layout was rewritten since (in another tab, or renamed
-// there): nothing was created, every notice and check of that layout ends (endLayoutNotices), and
-// one line says to select it again; nothing is retried. Any other refusal is a toast, and the
-// notice stays. Once done the notice goes, the pane of a session notice is put on the session the
-// key made (pane-local, as a pick in its dropdown is), and the pane gets a new check, made as
-// applyLayout makes one: the select's own machinery reads the box, judges the pane, puts its
+// already), and so are 409 `window first` and `session first` (JUDGE_AGAIN: what the key would fix
+// is inside something that went since the notice was raised): no toast, and the new check judges
+// the pane again and raises the notice for what is missing now. A 409 `layout changed` says the
+// layout was rewritten since (in another tab, or renamed there): nothing was created, every notice
+// and check of that layout ends (endLayoutNotices), and one line says to select it again; nothing
+// is retried. Any other refusal is a toast, and the notice stays. Once done the notice goes, the
+// pane of a session notice is put on the session the key made (pane-local, as a pick in its
+// dropdown is), and the pane gets a new check, made as applyLayout makes one: the select's own
+// machinery reads the box, judges the pane, puts its
 // window in front and raises the next notice, if something else is missing. Nothing here reads the
 // box, judges or sends a window route. An answer for a notice that is no longer the pane's
 // (dismissed, replaced, cleared, the pane gone), or that comes after a sign-out, does nothing more.
@@ -3587,7 +3593,7 @@ async function pressNoticeKey(iid: string, entry: PaneNotice): Promise<void> {
   try {
     await layoutsApi.create(entry.layoutId, entry.slot, key.what, entry.stamp);
   } catch (e: any) {
-    if (!(statusOf(e) === 409 && e?.message === 'nothing to create')) {
+    if (!(statusOf(e) === 409 && JUDGE_AGAIN.has(e?.message))) {
       made = false;
       changed = statusOf(e) === 409 && e?.message === 'layout changed';
       if (epoch === layoutEpoch) showToast(changed ? layoutChangedLine(entry.name) : (e?.message || 'create failed'), 'error');
@@ -3635,7 +3641,7 @@ function applyLayout(layout: Layout): void {
     sessionOf: paneAgentSession,
   });
   if (plan.root === null) {
-    showToast(`${layout.name}: none of its boxes is in Tmuxifier any more.`, 'error');
+    showToast(noBoxLeftLine(layout.name), 'error');
     return;
   }
   // Before anything changes: what this select replaces becomes the Previous stage, unless the
@@ -3708,10 +3714,15 @@ function readPrevious(): PreviousStage | null {
 // sessions are pane-local overrides), and a docked pane that leaves the stage is closed with a
 // release. A pane whose terminal is on another session than the kept one has it closed first, or
 // ensureTab would reuse it; a pane with no terminal opens on the repaint. No checks, no notices:
-// the notices of the layout being left go with it.
+// the notices of the layout being left go with it. The card was drawn from a kept stage that still
+// had a box, and nothing else in this tab writes it, so finding none now means its boxes were
+// removed since: said as applyLayout says it, and the stage stays as it is.
 function applyPrevious(): void {
   const prev = readPrevious();
-  if (!prev) return;
+  if (!prev) {
+    showToast(noBoxLeftLine('Previous stage'), 'error');
+    return;
+  }
   clearLayoutChecks(); // a check of the layout being left must not move a pane the kept stage keeps
   clearPaneNotices();
   if (!sameArrangement(keptShown(prev), stageShown())) keepPrevious(null, true);

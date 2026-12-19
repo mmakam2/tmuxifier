@@ -2077,6 +2077,44 @@ test('a key pressed after the thing is already back is not an error', async ({ p
   }
 });
 
+// The window the key would restore closes after the notice was raised: the create answers 409
+// `window first`. That is no error of the operator's: the pane is judged again, as after a key
+// that worked, and its notice becomes the one for the gone window, whose key makes it.
+test('a key refused because its window is gone judges the pane again, with no error', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutwf2e';
+  sessionWithWindowOne(session, 3);
+  const toasts = await recordToasts(page);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane, stamp } = await saveOn(page, session, 'Window first');
+    keepOnePane(session);
+    await selectLayout(page, 'Window first');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('1 of 3 panes', { timeout: 20000 });
+    await openNotice(pane);
+    await expect(n.key).toHaveText('Restore splits');
+    onBox(`tmux kill-window -t '=${session}:1'`);
+    expect(windowsOf(session)).toEqual(['0']);
+
+    const answered = page.waitForResponse((r) => r.request().method() === 'POST' && /\/create$/.test(new URL(r.url()).pathname));
+    await n.key.click();
+    const res = await answered;
+    expect([res.status(), await res.json()]).toEqual([409, { error: 'window first' }]);
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    await openNotice(pane);
+    await expect(n.key).toHaveText('New window');
+    expect(creates).toEqual([{ slot: 'p1', body: { what: 'splits', stamp } }]);
+    expect(windowsOf(session)).toEqual(['0']);
+    await expect(page.locator('.toast-error')).toHaveCount(0);
+    expect((await toasts()).filter((t) => t.includes('toast-error'))).toEqual([]);
+  } finally {
+    await dropLayouts(page, ['Window first']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
 test('a notice does not survive a reload, and a dismissed one is gone', async ({ page }) => {
   test.setTimeout(150000);
   const session = 'layoutdis2e';

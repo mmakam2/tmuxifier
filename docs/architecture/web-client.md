@@ -127,8 +127,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `previewOf` the tree a preview draws (a cell's title is the live label, the saved name for a box that
   is gone, `Host Shell`; its second line is `api › 2 logs`, `api › 2`, `api`, or the window alone for
   the Host Shell; a slot with no pane in the layout is a `gone` cell with no words, and `cardOf`
-  leaves it out of its counts). `agoText`, `unreadLine`, `droppedLine` and `layoutChangedLine` (a
-  key refused because its layout was rewritten since the select) word the rest, and `sameStage`
+  leaves it out of its counts). `agoText`, `unreadLine`, `droppedLine`, `noBoxLeftLine` (a select,
+  of a layout or of the Previous stage, with no box left) and `layoutChangedLine` (a key refused
+  because its layout was rewritten since the select) word the rest, and `sameStage`
   compares two records' trees and panes, keys in any order. The Previous
   stage is the last five: `encodePrevious(payload, before, back)` wraps what `serialize` wrote for the
   stage with the name of the layout that replaced it (`null` for the logo) and, as a flag of its own
@@ -178,7 +179,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   select key; Escape and ✕ close it and hand the focus back to `#layouts`. The key is hidden at
   phone width. Names, labels, sessions and window names are set with `textContent` only. Pinned by
   `test/e2e/layouts.spec.ts`. In `main.ts`, `applyLayout(layout)` carries a select out: it runs
-  `planSelect` (the known boxes include `LOCAL_BOX`), toasts and stops when no box is left, closes
+  `planSelect` (the known boxes include `LOCAL_BOX`), toasts `noBoxLeftLine(name)` and stops when no
+  box is left, closes
   the docked panes that leave the stage with a release (as the agent switcher's occupant), closes
   the terminal of a pane that must change session, sets each pane's session as a pane-local
   override (none for the box's own session or the Host Shell), and repaints once; a layout with
@@ -286,7 +288,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   builds for a notice whose create is out draws its key disabled until the answer
   (`setPending(false)`). `pressNoticeKey` does nothing for a notice in `noticePressing`, else adds
   it, sends `layoutsApi.create(layoutId, slot, what, stamp)` and nothing else, and takes it out when
-  the answer comes: a 409 `nothing to create` counts as done; a 409 `layout changed` (the layout was
+  the answer comes: a 409 `nothing to create` counts as done, and so do 409 `window first` and
+  `session first` (`JUDGE_AGAIN`: what the key would fix is inside something that went since the
+  notice was raised, so the new check raises the notice for what is missing now, with no toast,
+  and a session notice's switch is the only one made); a 409 `layout changed` (the layout was
   rewritten since the select read it: a replace in another tab, or a rename that did not go through
   this tab's manager) creates nothing, ends every notice and check of that layout
   (`endLayoutNotices`) and shows `layoutChangedLine(name)` as an error toast, and nothing is
@@ -355,7 +360,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `before going back`) when that differs, compared the same way, closes the
   docked panes the kept stage does not have with a release, closes the terminal of a kept pane that
   is on another session, sets the overrides as the boot restore does (none for the Host Shell), and
-  repaints once. Like `applyLayout` it never writes a box or calls a create route; it raises no
+  repaints once. A kept stage that reads back as nothing (`readPrevious` null: the card was drawn
+  from one with a box, so its boxes were removed since) toasts `noBoxLeftLine('Previous stage')`
+  and changes nothing, as `applyLayout` does with the layout's name. Like `applyLayout` it never
+  writes a box or calls a create route; it raises no
   notice and starts no check, and it ends every check of an earlier select before it changes the
   stage (`clearLayoutChecks`), so none puts a window in front in a pane the kept stage keeps.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,

@@ -2,7 +2,7 @@ import { test, expect } from 'vitest';
 import {
   draftOfStage, stageMatches, planSelect, SLOTS,
   WORKER_SESSION_RE, liveOfStatus, liveOfLocal, judgePane, noticeChip, noticeSentence, noticeKey,
-  cardOf, previewOf, agoText, unreadLine, droppedLine, layoutChangedLine, sameStage,
+  cardOf, previewOf, agoText, unreadLine, droppedLine, layoutChangedLine, noBoxLeftLine, sameStage,
   PREVIOUS_STAGE_KEY, encodePrevious, decodePrevious, sameArrangement, previousMeta,
   shownSessions, PREVIOUS_STAGE_MAX, LAYOUT_NAME_MAX,
 } from '../src/web/layoutsView.ts';
@@ -712,4 +712,12 @@ test('sameStage compares the tree and every pane, and nothing else', () => {
   expect(sameStage(a, { ...a, panes: { ...a.panes, p1: { ...SAVED, window: { index: 9, name: 'x' } } } })).toBe(false);
   expect(sameStage(a, { ...a, panes: { ...a.panes, p1: { ...SAVED, splits: null } } })).toBe(false);
   expect(sameStage(a, { ...a, panes: { ...a.panes, p3: { ...SAVED } } })).toBe(false);
+});
+
+// A select that finds none of its boxes left: a layout's, and the Previous stage card's.
+test('noBoxLeftLine names what was selected, the name as it was written', () => {
+  expect(noBoxLeftLine('Old lab')).toBe('Old lab: none of its boxes is in Tmuxifier any more.');
+  expect(noBoxLeftLine('Previous stage')).toBe('Previous stage: none of its boxes is in Tmuxifier any more.');
+  const odd = '  <b>x</b> & "y"  ';
+  expect(noBoxLeftLine(odd)).toBe(`${odd}: none of its boxes is in Tmuxifier any more.`);
 });

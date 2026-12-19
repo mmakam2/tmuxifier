@@ -257,7 +257,9 @@ The rules around them:
 - **Everything a key creates is empty:** an empty session (which still runs the box's startup
   command), an empty window, plain shells in the restored splits. A key makes only what the saved
   layout records and only if it is still missing: one pressed after the thing came back is
-  accepted as done. A box whose setup is running refuses it; that and any other refusal come back as
+  accepted as done, and so is one whose window or session went away after the notice was raised
+  (**Restore splits** after window 1 was closed, say): the pane is judged again and its notice
+  becomes the one for what is missing now. A box whose setup is running refuses it; that and any other refusal come back as
   a message, and the notice stays.
 - **A key acts only on the layout as it was selected.** If the layout was replaced, or renamed, in
   another tab or browser since you selected it, a key creates nothing: its notices end and a
@@ -296,7 +298,9 @@ becomes the new Previous stage (`1 pane · before going back`), so you can go ba
   notice. A pane whose session has ended since goes back to the box's own with the usual corner
   message, unless it is a session the terminal starts itself, such as a duplicate pane's
   `<name>-2`: that comes back empty with no message (see
-  [When a pane's session ends](#when-a-panes-session-ends)). A box deleted since is left out.
+  [When a pane's session ends](#when-a-panes-session-ends)). A box deleted since is left out;
+  when every box of it was deleted while the manager was open, clicking the card says
+  `Previous stage: none of its boxes is in Tmuxifier any more.` and the stage stays as it is.
 - It has no edit and no delete. To keep it, open it and Save the stage under a name.
 - It is not offered when there is none, or when it is what the stage shows now, and a select that
   would leave the stage as it is does not overwrite it.
