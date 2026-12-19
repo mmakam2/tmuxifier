@@ -80,7 +80,8 @@ configured remote tmux session before deleting the box. It does **not** forget t
 Another tab or browser that has the box docked is not told at once. It notices at its next status
 read after the server's next sweep, so usually within a minute: the box leaves its sidebar and its
 pane leaves the stage, with one line saying why (`db01 is no longer in Tmuxifier. Its pane was
-closed.`).
+closed.`). A tab in the background shows the line when you next look at it. Selecting a layout in
+the Layouts manager reads the box list first, so it never waits for that minute.
 
 ## Additional tools
 

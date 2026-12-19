@@ -40,13 +40,13 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`, which
   the pane-focus chord walks: Ctrl+Shift+Arrow, a document capture listener in `main.ts`, inert
   while a modal or the agent switcher is open, so in a modal's text field it stays a word selection;
-  `terminalMayFocus` in `main.ts` is asked by whatever focuses a terminal with no press of the
-  operator's on it, and refuses while a modal is open, or the keys typed there would go to the box:
-  `repaintStage`, which puts the focus in the focused pane's terminal, and a terminal's own
-  `mayFocus`, for an upload or a dictation that ends under a window opened since it began. A refused
-  focus is held, and a close that leaves no modal open and the focus nowhere, its opener drawn again
-  meanwhile, gives it to the focused pane's terminal; a close whose focus lands somewhere forgets
-  it; pinned by `test/e2e/layouts.spec.ts`, the keys typed in the manager's name field through a
+  `terminalMayFocus` in `main.ts` refuses while a modal is open, or the keys typed there would go
+  to the box. Two things ask it: `repaintStage`, which puts the focus in the focused pane's
+  terminal, and a terminal's own `mayFocus`, for an upload or a dictation that ends under a window
+  opened since it began; the calls that follow a press of the operator's (a jump, the chord, the
+  phone composer's close) focus the terminal directly. A refused focus is held, and a close that
+  leaves no modal open and the focus nowhere, its opener drawn again meanwhile, gives it to the
+  focused pane's terminal; a close whose focus lands somewhere forgets it; pinned by `test/e2e/layouts.spec.ts`, the keys typed in the manager's name field through a
   repaint and Edit Box closed after one, by `test/e2e/terminalFocus.spec.ts`, the keys typed there
   while an upload and a dictation end, and by `test/e2e/teardown.spec.ts`, the chord after an expiry
   re-rendered a modal away),
@@ -71,11 +71,18 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   probe of its own after any in flight; `test/freshProbe.test.js`), `statusDot.ts`, `goneBoxes.ts`
   (pure: a box that left Tmuxifier while this tab had it on screen. A tab reads its box list only
   on its own adds, edits and removals, so `statusLostBox` is how it notices a removal made
-  elsewhere: a full status read that lost the entry of a listed box, an edge, so a box just added
-  and not yet swept never counts; the poll in `main.ts` then calls `refresh()`. Whenever `refresh()`
-  has read the list, `closeGoneBoxes` closes through `closeTab`, the Remove key's own path, every
-  docked pane and parked terminal that `goneBoxPanes` names, and says `goneBoxesLine` once when a
-  pane left the stage. Before that the pane stayed until a reload, and a layout select over it kept
+  elsewhere: a full status read with no entry for a listed box that a status has had one for
+  (`statusSeen` in `main.ts`). It is a state asked at every full read, so a re-read that failed is
+  made again and a removal made while a restarted server had no status yet is still seen; a box
+  just added and not yet swept never counts. The poll in `main.ts` then calls `refresh()`.
+  Whenever `refresh()` has applied a list, `closeGoneBoxes` closes through `closeTab`, the Remove
+  key's own path, every docked pane and parked terminal that `goneBoxPanes` names, and says
+  `goneBoxesLine` once when a pane left the stage, through `showToastWhenSeen`: a hidden tab shows
+  it when it is next looked at, and not at all once the page has left the workspace. Because an
+  applied list now closes panes, `refresh()` applies an answer only if no read started after it has
+  been applied already (`boxReads`, `boxReadApplied`), or an older answer landing last would close
+  the pane of a box added in between. A select from the Layouts manager reads the list first
+  (`selectLayout`): before that, a select over a stage that still held a removed box's pane kept
   it as the Previous stage, which read back without the gone box could equal the new stage and so
   cost the stage kept before it; `test/goneBoxes.test.js`, `test/e2e/goneBoxes.spec.ts`). Picking a
   different session in a pane is **pane-local** (`paneSessions` override via `/term`'s `session`

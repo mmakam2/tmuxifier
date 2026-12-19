@@ -549,6 +549,20 @@ function showToast(message: string, kind: 'info' | 'error' = 'info') {
   window.setTimeout(() => { el.classList.remove('show'); window.setTimeout(() => el.remove(), 300); }, 3500);
 }
 
+// A line about something this tab did not do itself (a box removed in another tab or browser). The
+// tab is often hidden when that happens, and a toast is gone 3.5 s after it is shown, so it is
+// shown when the tab is next looked at. Not on a page that has left the workspace since: the line
+// names a box, and a login page shows none.
+function showToastWhenSeen(message: string): void {
+  if (!document.hidden) { showToast(message); return; }
+  const onSeen = () => {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', onSeen);
+    if (app.querySelector('#boxes')) showToast(message);
+  };
+  document.addEventListener('visibilitychange', onSeen);
+}
+
 const FLEET_RECENT_KEY = 'tmuxifier.fleetRecent';
 function readFleetRecent(): string[] { return parseRecent(localStorage.getItem(FLEET_RECENT_KEY)); }
 function pushFleetRecent(cmd: string) {
@@ -1009,9 +1023,12 @@ async function pollStatusOnce() {
   try {
     try {
       const status = await api.status();
-      // A listed box whose entry this read lost was removed in another tab or browser, which told
-      // this one nothing: read the box list again, and its panes go with it (closeGoneBoxes).
-      if (statusLostBox(allBoxes.map((b) => b.id), latestStatus, status)) void refresh();
+      // A listed box this read has no entry for, though a status has had one: removed in another
+      // tab or browser, which told this one nothing. Read the box list again, and its panes go
+      // with it (closeGoneBoxes). Asked at every read while it holds (goneBoxes.ts), so a re-read
+      // that fails is made again at the next poll.
+      if (statusLostBox(allBoxes.map((b) => b.id), statusSeen, status)) refresh().catch(() => { /* the next poll asks again */ });
+      noteStatus(status);
       latestStatus = status;
       const list = app.querySelectorAll('.box');
       list.forEach(li => {
@@ -1952,11 +1969,12 @@ function touchBarShown(): boolean {
   return !!bar && getComputedStyle(bar).display !== 'none';
 }
 
-// No terminal takes the keyboard from behind an open modal: what the operator is typing there, and
-// the Enter after it, would go to the box. Asked by everything that focuses a terminal without the
-// operator's own press on it: a stage repaint (repaintStage), and a terminal's jobs that end some
-// time after they began, an upload and a dictation (terminal.ts, `mayFocus`). A refusal is held
-// for the close (onModalClosed below).
+// Whether a terminal may take the keyboard now: not from behind an open modal, where what the
+// operator is typing, and the Enter after it, would go to the box. Asked by a stage repaint
+// (repaintStage) and by a terminal's own jobs that end some time after they began, an upload and
+// a dictation (terminal.ts, `mayFocus`). A refusal is held for the close (onModalClosed below).
+// Not asked by the calls that follow a press of the operator's (a jump, the pane-focus chord, the
+// phone composer's close), which focus the terminal directly.
 function terminalMayFocus(): boolean {
   if (!modalOpen()) return true;
   stageFocusHeld = true;
@@ -2626,15 +2644,36 @@ async function renderDashboard() {
   });
 }
 
+// Box ids a full status read has had an entry for: what statusLostBox (goneBoxes.ts) asks about.
+// Kept to the boxes listed whenever the list is read.
+const statusSeen = new Set<string>();
+function noteStatus(status: Record<string, unknown>): void {
+  for (const id of Object.keys(status)) statusSeen.add(id);
+}
+
+// Reads of the box list, numbered as they start, and the newest one applied. An answer is applied
+// only if no read that started after it has been applied already: the status poll starts reads of
+// its own now, beside those of an add, an edit or a select, and an applied list closes the panes
+// of the boxes it lacks (closeGoneBoxes). An older answer landing last would close the pane of a
+// box added in between. The same rule as the server's status poller (statusPoller.js).
+let boxReads = 0;
+let boxReadApplied = 0;
+
 async function refresh() {
   const list = app.querySelector('#boxes'); if (!list) return;
+  const read = ++boxReads;
+  const boxes = await api.boxes();
+  if (read < boxReadApplied) return; // the list in hand is from a later read
+  boxReadApplied = read;
   const before = allBoxes;
-  allBoxes = await api.boxes();
+  allBoxes = boxes;
+  const listed = new Set(boxes.map((b) => b.id));
+  for (const id of [...statusSeen]) if (!listed.has(id)) statusSeen.delete(id);
   closeGoneBoxes(before);
   // Keep the previous status/setup caches until fresh responses land — wiping
   // them here flashed every dot gray and dropped setup badges on each add/
   // edit/remove/import.
-  void trackFleet(api.status().then((s) => { latestStatus = s; filterAndPaint(); }).catch(() => {}));
+  void trackFleet(api.status().then((s) => { noteStatus(s); latestStatus = s; filterAndPaint(); }).catch(() => {}));
   api.listSetups().then((s) => { latestSetups = s; filterAndPaint(); }).catch(() => {});
   filterAndPaint();
 }
@@ -2643,9 +2682,10 @@ async function refresh() {
 // them itself before it reads the list again; this is for a box removed in another tab or browser
 // (the status poll notices, statusLostBox) and for a removal in this tab that closed none. closeTab
 // is that key's own path: the terminal ends, the pane's session pick goes, a docked pane is
-// undocked. One line says why a pane left the stage, with the label the list had (`before`); a
-// terminal that was only parked goes unsaid. Without this the pane stayed until a reload, and a
-// layout select over it could cost the Previous stage (goneBoxes.ts).
+// undocked. One line says why a pane left the stage, with the label the list had (`before`), when
+// the tab is next looked at (showToastWhenSeen); a terminal that was only parked goes unsaid.
+// Without this the pane stayed until a reload, and a layout select over it could cost the Previous
+// stage (goneBoxes.ts).
 function closeGoneBoxes(before: Box[]): void {
   const docked = panesOf(stageRoot);
   const gone = goneBoxPanes([...new Set([...docked, ...tabs.keys()])], [...allBoxes.map((b) => b.id), LOCAL_BOX]);
@@ -2656,7 +2696,7 @@ function closeGoneBoxes(before: Box[]): void {
   const labels = [...new Set(left.map((iid) => boxOfInstance(iid)))]
     .map((id) => before.find((b) => b.id === id)?.label)
     .filter((l): l is string => !!l);
-  showToast(goneBoxesLine(labels, left.length));
+  showToastWhenSeen(goneBoxesLine(labels, left.length));
 }
 
 // --- Reconnect arming ------------------------------------------------------
@@ -3789,6 +3829,17 @@ function previousCard(): PreviousCard | null {
   return { root: prev.root, sessions: kept.sessions, before: prev.before, back: prev.back === true };
 }
 
+// A select from the manager plans from a box list read at the select. A box removed in another
+// tab or browser since this tab last read its list would get a pane, and the stage the select
+// keeps as the Previous stage would hold that box's docked pane: read back without it, the kept
+// stage can equal the one the select makes, the card is hidden and the stage kept before it is
+// lost. The read closes such a pane first (closeGoneBoxes), so the select sees the stage without
+// it. A read that fails leaves the list in hand, which is what a select planned from before.
+async function selectLayout(layout: Layout): Promise<void> {
+  try { await refresh(); } catch { /* the list in hand */ }
+  applyLayout(layout);
+}
+
 // What the Layouts manager asks of the stage.
 function layoutsHooks(): LayoutsHooks {
   return {
@@ -3796,7 +3847,7 @@ function layoutsHooks(): LayoutsHooks {
     stageDraft: () => draftOfStage(stageRoot, focusedPaneId, paneAgentSession),
     matches: (l) => stageMatches(l, stageRoot, paneAgentSession),
     previous: previousCard,
-    onSelect: applyLayout,
+    onSelect: (layout) => { void selectLayout(layout); },
     onSelectPrevious: applyPrevious,
     onLayoutChanged: endLayoutNotices,
     onLayoutRenamed: restampLayout,

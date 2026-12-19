@@ -19,27 +19,50 @@ test('goneBoxPanes knows a box by its whole id, never by a prefix of it', () => 
   expect(goneBoxPanes(['web2#1'], ['web'])).toEqual(['web2#1']);
 });
 
-test('statusLostBox is true when a listed box had an entry in the read before and has none now', () => {
-  expect(statusLostBox(['a', 'b'], { a: {}, b: {} }, { a: {} })).toBe(true);
+const seen = (...ids) => new Set(ids);
+
+test('statusLostBox is true when a listed box that a status has had is missing from this read', () => {
+  expect(statusLostBox(['a', 'b'], seen('a', 'b'), { a: {} })).toBe(true);
 });
 
-test('statusLostBox is false while every listed box that had an entry still has one', () => {
-  expect(statusLostBox(['a', 'b'], { a: {}, b: {} }, { a: {}, b: {} })).toBe(false);
-  expect(statusLostBox([], { a: {} }, {})).toBe(false);
+test('statusLostBox is false while every listed box a status has had still has its entry', () => {
+  expect(statusLostBox(['a', 'b'], seen('a', 'b'), { a: {}, b: {} })).toBe(false);
+  expect(statusLostBox([], seen('a'), {})).toBe(false);
 });
 
-test('statusLostBox is false for a box that never had an entry: one just added is not yet swept', () => {
-  expect(statusLostBox(['a', 'new'], { a: {} }, { a: {} })).toBe(false);
+test('statusLostBox is false for a box no status has had yet: one just added is not swept', () => {
+  expect(statusLostBox(['a', 'new'], seen('a'), { a: {} })).toBe(false);
 });
 
-test('statusLostBox ignores an entry lost for a box this tab does not list', () => {
+test('statusLostBox ignores a missing entry of a box this tab does not list', () => {
   // This tab removed it itself and read its list again before the status dropped the entry.
-  expect(statusLostBox(['a'], { a: {}, removedHere: {} }, { a: {} })).toBe(false);
+  expect(statusLostBox(['a'], seen('a', 'removedHere'), { a: {} })).toBe(false);
+});
+
+test('statusLostBox is a state, not an edge: it holds at every read until the list or the status changes', () => {
+  // The list re-read it asked for failed, so the box is still listed: the next read asks again.
+  const listed = ['a', 'b'];
+  const had = seen('a', 'b');
+  expect(statusLostBox(listed, had, { a: {} })).toBe(true);
+  expect(statusLostBox(listed, had, { a: {} })).toBe(true);
+  // The re-read went through and the box is no longer listed.
+  expect(statusLostBox(['a'], had, { a: {} })).toBe(false);
+});
+
+test('statusLostBox sees a removal made while a restarted server had no status yet', () => {
+  // After a restart the status is empty until the first sweep ends. Every box looks lost then
+  // (the re-read finds them all listed and closes nothing), and the box removed meanwhile still
+  // looks lost once the sweep has answered for the others.
+  const listed = ['a', 'b'];
+  const had = seen('a', 'b');
+  expect(statusLostBox(listed, had, {})).toBe(true);
+  expect(statusLostBox(listed, had, { a: {} })).toBe(true);
 });
 
 test('statusLostBox reads own entries only: a box id is not looked up on the prototype', () => {
-  expect(statusLostBox(['toString'], {}, {})).toBe(false);
-  expect(statusLostBox(['constructor'], { constructor: {} }, {})).toBe(true);
+  expect(statusLostBox(['toString'], seen('toString'), {})).toBe(true);
+  expect(statusLostBox(['toString'], seen('toString'), { toString: {} })).toBe(false);
+  expect(statusLostBox(['constructor'], seen(), {})).toBe(false);
 });
 
 test('goneBoxesLine says which box left and what happened to its pane', () => {
