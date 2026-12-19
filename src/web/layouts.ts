@@ -13,8 +13,9 @@ import type { PaneNode } from './stageLayout';
  *  `sizes` are each child's share (four decimals). */
 export type LayoutShape = true | { dir: 'row' | 'column'; sizes: number[]; children: LayoutShape[] };
 
-/** One saved pane: where it was and what the box showed at save. `window` and `splits` are null
- *  when the box could not be read then. */
+/** One saved pane: where it was and what the box showed at save. `window` is null when the box could
+ *  not be read then. `splits` is null then too, and also when the window was read but its stored
+ *  arrangement was unusable (`window` is set): either way nothing is recorded about its splits. */
 export interface LayoutPane {
   box: string; boxName: string; session: string;
   window: { index: number; name: string } | null;

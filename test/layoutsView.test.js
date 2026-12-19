@@ -1,5 +1,9 @@
 import { test, expect } from 'vitest';
-import { draftOfStage, stageMatches, planSelect, SLOTS } from '../src/web/layoutsView.ts';
+import {
+  draftOfStage, stageMatches, planSelect, SLOTS,
+  WORKER_SESSION_RE, liveOfStatus, liveOfLocal, judgePane, noticeChip, noticeSentence, noticeKey,
+  cardOf, previewOf, agoText, unreadLine, droppedLine,
+} from '../src/web/layoutsView.ts';
 
 const row = (children, ratios = children.map(() => 1 / children.length)) => ({ orientation: 'row', children, ratios });
 const col = (children, ratios = children.map(() => 1 / children.length)) => ({ orientation: 'column', children, ratios });
@@ -210,4 +214,284 @@ test('a select reads the input and changes none of it', () => {
   const before = JSON.stringify({ ...input, sessionOf: null });
   planSelect(input);
   expect(JSON.stringify({ ...input, sessionOf: null })).toBe(before);
+});
+
+// ---- verdicts, notice words and the card model ----
+
+const SAVED = { box: 'a', boxName: 'web01', session: 'api', window: { index: 2, name: 'logs' }, splits: { panes: 3, shape: null } };
+const status = (over = {}) => ({ reachable: true, tmux: true,
+  sessions: [{ name: 'api', windows: 2, windowList: [{ id: '@1', index: 0, name: 'zsh', active: true }, { id: '@4', index: 2, name: 'logs', active: false }] }, { name: 'web', windows: 1, windowList: [{ id: '@0', index: 0, name: 'zsh', active: true }] }],
+  panes: [{ session: 'api', windowId: '@1', pane: '%1', index: 0, active: true, zoomed: false, cmd: 'zsh' }, { session: 'api', windowId: '@4', pane: '%5', index: 0, active: true, zoomed: false, cmd: 'tail' }],
+  ...over });
+const ctx = { configured: 'web', local: false };
+
+test('no answer is pending; an unreachable box is no answer', () => {
+  expect(judgePane(SAVED, liveOfStatus(undefined), ctx)).toEqual({ pending: true, select: null, notice: null });
+  expect(liveOfStatus({ reachable: false })).toBeNull();
+});
+test('the saved window is put in front, and fewer panes than saved raise the splits notice', () => {
+  expect(judgePane(SAVED, liveOfStatus(status()), ctx)).toEqual({ pending: false, select: '@4', notice: { kind: 'splits', live: 1, saved: 3 } });
+});
+test('a window already in front is not selected, and as many panes or more raise nothing', () => {
+  const s = status();
+  s.sessions[0].windowList = [{ id: '@4', index: 2, name: 'logs', active: true }];
+  s.panes = [1, 2, 3, 4].map((n) => ({ session: 'api', windowId: '@4', pane: `%${n}`, index: n, active: n === 1, zoomed: false, cmd: 'zsh' }));
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: null });
+});
+test('an unknown pane count never raises the splits notice', () => {
+  expect(judgePane(SAVED, liveOfStatus(status({ panes: undefined })), ctx)).toEqual({ pending: false, select: '@4', notice: null });
+});
+test('a missing window, and a missing session of each kind', () => {
+  expect(judgePane({ ...SAVED, window: { index: 7, name: 'gone' } }, liveOfStatus(status()), ctx).notice).toEqual({ kind: 'window', session: 'api', index: 7, name: 'gone' });
+  const live = liveOfStatus(status());
+  expect(judgePane({ ...SAVED, session: 'old' }, live, ctx)).toEqual({ pending: false, select: null, notice: { kind: 'session', session: 'old', on: 'web', worker: false } });
+  expect(judgePane({ ...SAVED, session: 'worker-api-1' }, live, ctx).notice).toMatchObject({ kind: 'session', worker: true });
+  expect(judgePane({ ...SAVED, session: 'web-2' }, live, ctx)).toEqual({ pending: false, select: null, notice: null });   // the terminal creates it
+  expect(judgePane({ ...SAVED, session: 'web' }, liveOfStatus(status({ sessions: [] })), ctx).notice).toBeNull();
+});
+test('the Host Shell is judged from its pane places and never loses its session', () => {
+  const place = (windowId, windowIndex, visible) => ({ session: 'local', windowId, windowIndex, windowName: 'zsh', paneIndex: 0, visible, focused: false, attached: true });
+  const live = liveOfLocal({ '%1': place('@0', 0, true), '%2': place('@3', 1, false), '%3': place('@3', 1, false) });
+  const saved = { box: '__local__', boxName: 'Host Shell', session: 'local', window: { index: 1, name: 'zsh' }, splits: { panes: 3, shape: null } };
+  expect(judgePane(saved, live, { configured: 'local', local: true })).toEqual({ pending: false, select: '@3', notice: { kind: 'splits', live: 2, saved: 3 } });
+  expect(liveOfLocal(undefined)).toBeNull();
+});
+test('the words of each notice', () => {
+  const session = { kind: 'session', session: 'api', on: 'web', worker: false };
+  expect(noticeChip(session)).toBe('api gone');
+  expect(noticeSentence(session)).toBe('api is not on this box. This pane is on web.');
+  expect(noticeKey(session)).toEqual({ what: 'session', label: 'Create api' });
+
+  const worker = { kind: 'session', session: 'worker-api-1', on: 'web', worker: true };
+  expect(noticeChip(worker)).toBe('worker-api-1 gone');
+  expect(noticeSentence(worker)).toBe('worker-api-1 has ended. This pane is on web.');
+  expect(noticeKey(worker)).toBeNull();
+
+  const named = { kind: 'window', session: 'api', index: 2, name: 'logs' };
+  expect(noticeChip(named)).toBe('window 2 gone');
+  expect(noticeSentence(named)).toBe('Window 2 (logs) is not in api.');
+  expect(noticeKey(named)).toEqual({ what: 'window', label: 'New window' });
+
+  const unnamed = { kind: 'window', session: 'api', index: 2, name: '' };
+  expect(noticeChip(unnamed)).toBe('window 2 gone');
+  expect(noticeSentence(unnamed)).toBe('Window 2 is not in api.');
+  expect(noticeKey(unnamed)).toEqual({ what: 'window', label: 'New window' });
+
+  const splits = { kind: 'splits', live: 1, saved: 3 };
+  expect(noticeChip(splits)).toBe('1 of 3 panes');
+  expect(noticeSentence(splits)).toBe('This window had 3 panes. It has 1 now.');
+  expect(noticeKey(splits)).toEqual({ what: 'splits', label: 'Restore splits' });
+});
+test('the worker name rule is the server\'s', async () => {
+  const { WORKER_SESSION_RE: server } = await import('../src/server/agentWorkerRules.js');
+  expect(WORKER_SESSION_RE.source).toBe(server.source);
+  expect(WORKER_SESSION_RE.flags).toBe(server.flags);
+});
+test('a card counts panes and boxes, names the boxes that are gone, and shows a renamed box by its name today', () => {
+  const layout = { id: 'ly-1', name: 'Old lab', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), root: row(['p1', 'p2']), focused: 'p1',
+    panes: { p1: { ...SAVED, box: 'gone', boxName: 'lab01' }, p2: { ...SAVED, box: 'a', boxName: 'old-name' } } };
+  const boxes = [{ id: 'a', label: 'web01' }];
+  expect(cardOf(layout, boxes, 3 * 7 * 86400000)).toEqual({ id: 'ly-1', name: 'Old lab', meta: '2 panes · 1 box left · saved 3 weeks ago', goneBoxes: ['lab01'], selectable: true });
+  const pv = previewOf(layout, (id) => boxes.find((b) => b.id === id)?.label ?? null);
+  expect(pv.children[0]).toMatchObject({ kind: 'cell', slot: 'p1', title: 'lab01', gone: true });
+  expect(pv.children[1]).toMatchObject({ kind: 'cell', slot: 'p2', title: 'web01', sub: 'api › 2 logs', gone: false });
+});
+test('agoText, unreadLine and droppedLine', () => {
+  const s = (n) => n * 1000;
+  const min = (n) => n * 60000;
+  const h = (n) => n * 3600000;
+  const d = (n) => n * 86400000;
+  // a minute: 59 s is still now, 60 s is the first minute
+  expect(agoText(0, 0)).toBe('just now');
+  expect(agoText(0, s(59))).toBe('just now');
+  expect(agoText(0, s(60))).toBe('1 min ago');
+  expect(agoText(0, s(119))).toBe('1 min ago');
+  expect(agoText(0, min(59) + s(59))).toBe('59 min ago');
+  // an hour: 59 min is minutes, 60 min is the first hour
+  expect(agoText(0, min(60))).toBe('1 h ago');
+  expect(agoText(0, min(119))).toBe('1 h ago');
+  expect(agoText(0, h(23) + min(59))).toBe('23 h ago');
+  // a day: 23 h is hours, 24 h is yesterday, and yesterday ends at 48 h
+  expect(agoText(0, h(24))).toBe('yesterday');
+  expect(agoText(0, h(47) + min(59))).toBe('yesterday');
+  expect(agoText(0, h(48))).toBe('2 days ago');
+  expect(agoText(0, h(71) + min(59))).toBe('2 days ago');
+  expect(agoText(0, d(13) + h(23))).toBe('13 days ago');
+  // a fortnight: 13 days is days, 14 days is two weeks
+  expect(agoText(0, d(14))).toBe('2 weeks ago');
+  expect(agoText(0, d(20) + h(23))).toBe('2 weeks ago');
+  expect(agoText(0, d(21))).toBe('3 weeks ago');
+  expect(agoText(0, d(364))).toBe('52 weeks ago');
+  // a year: 364 days is weeks, 365 days is over a year
+  expect(agoText(0, d(365))).toBe('over a year ago');
+  expect(agoText(0, d(800))).toBe('over a year ago');
+  // a stamp ahead of the clock is not an age
+  expect(agoText(s(5), 0)).toBe('just now');
+
+  expect(unreadLine(['lab02'])).toBe('lab02 did not answer. Its window and splits were not recorded.');
+  expect(unreadLine(['lab02', 'db01'])).toBe('lab02, db01 did not answer. Their windows and splits were not recorded.');
+
+  expect(droppedLine('Old lab', ['lab01'], 1, 2)).toBe('Old lab: lab01 is no longer in Tmuxifier. 1 of 2 panes opened.');
+  expect(droppedLine('Old lab', ['lab01', 'lab02'], 1, 3)).toBe('Old lab: lab01, lab02 are no longer in Tmuxifier. 1 of 3 panes opened.');
+});
+
+// ---- beyond the brief: the rules the tests above do not reach ----
+
+test('a layout\'s window and splits are null when the box was not read, and splits alone when its arrangement was unusable: nothing recorded is nothing to restore', () => {
+  // window recorded, splits null: the window is selected, no splits notice, and the preview draws no split lines
+  const arrangementLost = { ...SAVED, splits: null };
+  expect(judgePane(arrangementLost, liveOfStatus(status()), ctx)).toEqual({ pending: false, select: '@4', notice: null });
+  expect(previewOf({ root: 'p1', panes: { p1: arrangementLost } }, () => 'web01')).toMatchObject({ kind: 'cell', slot: 'p1', shape: null });
+  // neither recorded: a live session is all there is to judge
+  expect(judgePane({ ...SAVED, window: null, splits: null }, liveOfStatus(status()), ctx)).toEqual({ pending: false, select: null, notice: null });
+});
+test('a window is looked up by its number: the same name under another number is not it', () => {
+  const s = status();
+  s.sessions[0].windowList = [{ id: '@1', index: 0, name: 'logs', active: true }, { id: '@4', index: 3, name: 'logs', active: false }];
+  expect(judgePane(SAVED, liveOfStatus(s), ctx).notice).toEqual({ kind: 'window', session: 'api', index: 2, name: 'logs' });
+  s.sessions[0].windowList.push({ id: '@9', index: 2, name: 'renamed', active: false });
+  expect(judgePane({ ...SAVED, splits: null }, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@9', notice: null });
+});
+test('a session is judged before its window, and a missing session never reaches the window or the panes', () => {
+  expect(judgePane({ ...SAVED, session: 'old', window: { index: 7, name: 'gone' } }, liveOfStatus(status()), ctx))
+    .toEqual({ pending: false, select: null, notice: { kind: 'session', session: 'old', on: 'web', worker: false } });
+});
+test('a live session whose windows were not listed raises no window notice and selects nothing', () => {
+  const s = status();
+  delete s.sessions[0].windowList;
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: null });
+  s.sessions[0].windowList = [];
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: null });
+});
+test('exactly as many panes as saved raise nothing, and a window in front can still have lost panes', () => {
+  const s = status();
+  s.panes = [1, 2, 3].map((n) => ({ session: 'api', windowId: '@4', pane: `%${n}`, index: n, active: n === 1, zoomed: false, cmd: 'zsh' }));
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: '@4', notice: null });
+  s.sessions[0].windowList = [{ id: '@4', index: 2, name: 'logs', active: true }];
+  s.panes = s.panes.slice(0, 2);
+  expect(judgePane(SAVED, liveOfStatus(s), ctx)).toEqual({ pending: false, select: null, notice: { kind: 'splits', live: 2, saved: 3 } });
+});
+test('the Host Shell\'s session raises no notice even when the live box does not list it', () => {
+  const saved = { box: '__local__', boxName: 'Host Shell', session: 'local', window: null, splits: null };
+  const empty = { sessions: [], windowsOf: () => [] };
+  // the exemption is the Host Shell's own, not the configured session's: it holds with any configured name
+  expect(judgePane(saved, empty, { configured: 'web', local: true })).toEqual({ pending: false, select: null, notice: null });
+  expect(judgePane(saved, empty, { configured: 'local', local: true })).toEqual({ pending: false, select: null, notice: null });
+  expect(judgePane({ ...saved, session: 'old', box: 'a' }, empty, { configured: 'web', local: false }).notice).toMatchObject({ kind: 'session', session: 'old' });
+});
+test('a duplicate pane\'s name is the terminal\'s to create only for its own configured session', () => {
+  const live = liveOfStatus(status());
+  expect(judgePane({ ...SAVED, session: 'web-2' }, live, ctx).notice).toBeNull();
+  expect(judgePane({ ...SAVED, session: 'web-1' }, live, ctx).notice).toMatchObject({ kind: 'session', session: 'web-1' });
+  expect(judgePane({ ...SAVED, session: 'other-2' }, live, ctx).notice).toMatchObject({ kind: 'session', session: 'other-2' });
+});
+test('a worker session is told from an operator session by name', () => {
+  for (const name of ['worker-api-1', 'worker-a-9999', 'worker-0a-b-12']) expect(WORKER_SESSION_RE.test(name)).toBe(true);
+  for (const name of ['worker-api', 'worker-api-0', 'worker-api-12345', 'worker--1', 'Worker-api-1', 'xworker-api-1', 'worker-api-1x']) expect(WORKER_SESSION_RE.test(name)).toBe(false);
+});
+test('a box\'s window panes are counted per session: a window object another session shares is not this session\'s panes', () => {
+  const s = status();
+  s.panes.push(...[1, 2, 3, 4].map((n) => ({ session: 'web', windowId: '@4', pane: `%${n + 10}`, index: n, active: false, zoomed: false, cmd: 'zsh' })));
+  expect(liveOfStatus(s).windowsOf('api')).toEqual([
+    { id: '@1', index: 0, active: true, panes: 1 },
+    { id: '@4', index: 2, active: false, panes: 1 },
+  ]);
+  expect(liveOfStatus(s).windowsOf('web')).toEqual([{ id: '@0', index: 0, active: true, panes: 0 }]);
+});
+test('a box answer lists its sessions, knows no windows of a session it does not have, and has no counts without the pane listing', () => {
+  const live = liveOfStatus(status({ panes: undefined }));
+  expect(live.sessions).toEqual(['api', 'web']);
+  expect(live.windowsOf('api').map((w) => w.panes)).toEqual([null, null]);
+  expect(live.windowsOf('nope')).toEqual([]);
+  expect(liveOfStatus({ reachable: true }).sessions).toEqual([]);
+  expect(liveOfStatus({ reachable: true }).windowsOf('api')).toEqual([]);
+});
+test('the Host Shell\'s windows are grouped from its own session\'s panes, in front when any pane shows', () => {
+  const place = (session, windowId, windowIndex, visible) => ({ session, windowId, windowIndex, windowName: 'zsh', paneIndex: 0, visible, focused: false, attached: true });
+  const live = liveOfLocal({
+    '%1': place('local', '@0', 0, false), '%2': place('local', '@0', 0, true), '%5': place('local', '@0', 0, false),
+    '%3': place('local', '@3', 1, false),
+    '%4': place('other', '@8', 5, true),
+  });
+  expect(live.sessions).toEqual(['local']);
+  expect(live.windowsOf('local')).toEqual([
+    { id: '@0', index: 0, active: true, panes: 3 },
+    { id: '@3', index: 1, active: false, panes: 1 },
+  ]);
+  expect(live.windowsOf('other')).toEqual([]);
+  expect(liveOfLocal({}).sessions).toEqual(['local']);
+  expect(liveOfLocal({}).windowsOf('local')).toEqual([]);
+});
+test('a name is returned as it was written: no trimming, no markup made of it', () => {
+  const odd = '  <b>x</b> & "y"  ';
+  expect(noticeSentence({ kind: 'window', session: odd, index: 2, name: odd })).toBe(`Window 2 (${odd}) is not in ${odd}.`);
+  expect(noticeChip({ kind: 'session', session: odd, on: odd, worker: false })).toBe(`${odd} gone`);
+  expect(noticeSentence({ kind: 'session', session: odd, on: odd, worker: false })).toBe(`${odd} is not on this box. This pane is on ${odd}.`);
+  expect(unreadLine([odd])).toBe(`${odd} did not answer. Its window and splits were not recorded.`);
+  expect(droppedLine(odd, [odd], 0, 2)).toBe(`${odd}: ${odd} is no longer in Tmuxifier. 0 of 2 panes opened.`);
+  const layout = { root: 'p1', panes: { p1: { ...SAVED, boxName: odd, session: odd, window: { index: 1, name: odd } } } };
+  expect(previewOf(layout, () => null).title).toBe(odd);
+  expect(previewOf(layout, () => odd)).toMatchObject({ title: odd, sub: `${odd} › 1 ${odd}` });
+});
+test('a card of four panes on three boxes, one pane on one box, and one that is only the Host Shell', () => {
+  const at = (n) => new Date(n).toISOString();
+  const four = { id: 'ly-4', name: 'Four', createdAt: at(0), updatedAt: at(0), root: row(['p1', row(['p2', 'p3', 'p4'])]), focused: 'p1',
+    panes: { p1: { ...SAVED, box: 'a' }, p2: { ...SAVED, box: 'b', boxName: 'db01' }, p3: { ...SAVED, box: 'c', boxName: 'lab01' }, p4: { ...SAVED, box: 'a' } } };
+  const all = [{ id: 'a', label: 'web01' }, { id: 'b', label: 'db01' }, { id: 'c', label: 'lab01' }];
+  expect(cardOf(four, all, 2 * 86400000)).toEqual({ id: 'ly-4', name: 'Four', meta: '4 panes · 3 boxes · saved 2 days ago', goneBoxes: [], selectable: true });
+  const one = { id: 'ly-1', name: 'One', createdAt: at(0), updatedAt: at(0), root: 'p1', focused: 'p1', panes: { p1: { ...SAVED, box: 'a' } } };
+  expect(cardOf(one, all, 90000).meta).toBe('1 pane · 1 box · saved 1 min ago');
+  const host = { ...one, panes: { p1: { box: '__local__', boxName: 'Host Shell', session: 'local', window: null, splits: null } } };
+  expect(cardOf(host, [], 90000)).toMatchObject({ meta: '1 pane · 1 box · saved 1 min ago', goneBoxes: [], selectable: true });
+});
+test('a card with every box gone is not selectable, names each gone box once, and says no box is left', () => {
+  const layout = { id: 'ly-2', name: 'Lab', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), root: row(['p1', 'p2', 'p3']), focused: 'p1',
+    panes: { p1: { ...SAVED, box: 'x', boxName: 'lab01' }, p2: { ...SAVED, box: 'y', boxName: 'lab02' }, p3: { ...SAVED, box: 'x', boxName: 'lab01' } } };
+  expect(cardOf(layout, [{ id: 'a', label: 'web01' }], 3 * 7 * 86400000)).toEqual({
+    id: 'ly-2', name: 'Lab', meta: '3 panes · no box left · saved 3 weeks ago', goneBoxes: ['lab01', 'lab02'], selectable: false });
+  // two of three boxes are left
+  const three = { ...layout, root: row(['p1', 'p2', 'p3']), panes: { p1: { ...SAVED, box: 'x', boxName: 'lab01' }, p2: { ...SAVED, box: 'a' }, p3: { ...SAVED, box: 'b' } } };
+  expect(cardOf(three, [{ id: 'a', label: 'web01' }, { id: 'b', label: 'db01' }], 0).meta).toBe('3 panes · 2 boxes left · saved just now');
+});
+test('a stamp that does not parse leaves the saved part out of a card, and the clock is only what is passed in', () => {
+  const layout = { id: 'ly-3', name: 'Odd', createdAt: 'x', updatedAt: 'not a date', root: row(['p1', 'p2']), focused: 'p1',
+    panes: { p1: { ...SAVED, box: 'a' }, p2: { ...SAVED, box: 'a' } } };
+  const boxes = [{ id: 'a', label: 'web01' }];
+  expect(cardOf(layout, boxes, 0).meta).toBe('2 panes · 1 box');
+  expect(cardOf({ ...layout, updatedAt: '' }, boxes, 0).meta).toBe('2 panes · 1 box');
+  expect(cardOf({ ...layout, updatedAt: new Date(60000).toISOString() }, boxes, 180000).meta).toBe('2 panes · 1 box · saved 2 min ago');
+});
+test('a preview follows the tree, keeps each split\'s orientation and ratios, and says where each pane was', () => {
+  const layout = { root: row(['p1', col(['p2', 'p3'], [0.25, 0.75])], [0.6, 0.4]),
+    panes: {
+      p1: { ...SAVED, box: 'a', session: 'api', window: { index: 2, name: 'logs' }, splits: { panes: 2, shape: { dir: 'row', sizes: [0.5, 0.5], children: [true, true] } } },
+      p2: { box: '__local__', boxName: 'Host Shell', session: 'local', window: null, splits: null },
+      p3: { ...SAVED, box: 'gone', boxName: 'lab01', session: 'main', window: { index: 0, name: '' }, splits: { panes: 1, shape: true } },
+    } };
+  const labels = { a: 'web01' };
+  const pv = previewOf(layout, (id) => labels[id] ?? null);
+  expect(pv).toEqual({ kind: 'split', orientation: 'row', ratios: [0.6, 0.4], children: [
+    { kind: 'cell', slot: 'p1', title: 'web01', sub: 'api › 2 logs', gone: false, shape: { dir: 'row', sizes: [0.5, 0.5], children: [true, true] } },
+    { kind: 'split', orientation: 'column', ratios: [0.25, 0.75], children: [
+      { kind: 'cell', slot: 'p2', title: 'Host Shell', sub: '', gone: false, shape: null },
+      { kind: 'cell', slot: 'p3', title: 'lab01', sub: 'main › 0', gone: true, shape: true },
+    ] },
+  ] });
+});
+test('a preview cell\'s second line: session and window, session alone, and the Host Shell\'s window alone', () => {
+  const cell = (pane, labelOf = () => 'web01') => previewOf({ root: 'p1', panes: { p1: pane } }, labelOf);
+  expect(cell({ ...SAVED, window: { index: 2, name: 'logs' } }).sub).toBe('api › 2 logs');
+  expect(cell({ ...SAVED, window: { index: 2, name: '' } }).sub).toBe('api › 2');
+  expect(cell({ ...SAVED, window: null }).sub).toBe('api');
+  // the title is the Host Shell's own word, whatever name the saved pane carries
+  const host = { box: '__local__', boxName: 'this machine', session: 'local', window: { index: 1, name: 'zsh' }, splits: null };
+  expect(cell(host, () => null)).toMatchObject({ title: 'Host Shell', sub: '1 zsh', gone: false });
+  expect(cell({ ...host, window: null }, () => null)).toMatchObject({ title: 'Host Shell', sub: '', gone: false });
+});
+test('a preview reads the layout and changes none of it', () => {
+  const layout = { root: row(['p1', 'p2']), panes: { p1: SAVED, p2: { ...SAVED, box: 'gone' } } };
+  const before = JSON.stringify(layout);
+  const pv = previewOf(layout, () => null);
+  pv.ratios.push(9);
+  expect(JSON.stringify(layout)).toBe(before);
 });

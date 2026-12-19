@@ -56,9 +56,11 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `boxes-ssh-tmux.md` (both "Layouts"). `layouts.ts` is the fetch layer over `http.ts` (so a 401
   reaches the seam: `test/webHttp.test.js` reads `layoutsApi.list()` beside the other layers) and the
   types the routes answer with: `Layout` (`createdAt`/`updatedAt` are ISO strings), `LayoutPane`
-  (`window` and `splits` are `null` when the box could not be read at save; `splits.shape` is the
-  parsed arrangement, never tmux's string), `LayoutDraft` (what a save sends: the tree of slot keys,
-  the focused slot and each slot's `{ box, session }`, never a window or a split), `LayoutSaved`
+  (`window` is `null` when the box could not be read at save; `splits` is `null` then too, and also
+  when the window was read but its stored arrangement was unusable, in which case `window` is set;
+  `splits.shape` is the parsed arrangement, never tmux's string), `LayoutDraft` (what a save sends:
+  the tree of slot keys, the focused slot and each slot's `{ box, session }`, never a window or a
+  split), `LayoutSaved`
   (`unread` lists the slots whose box was not read) and `layoutsApi` (`list`, `save`, `update`,
   `remove`, `create(id, slot, what)`, with the id and slot through `encodeURIComponent`). Names, sessions
   and window names in a layout were written by a box or another browser: `textContent` only. Pinned by
@@ -79,6 +81,29 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   pane, else the first pane left; `release` lists the docked panes the layout does not take, never a
   parked one. `api.ts` carries `TmuxPaneRow` and `Status.panes`, the pane listing a probe read: absent
   when it could not be read, which is not the same as no panes.
+  The rest of `layoutsView.ts` judges a saved pane against what its box shows and words the result.
+  `liveOfStatus` (a `LiveBox`: the session names and each session's windows with their pane counts,
+  counted per session and window id, `null` counts without `Status.panes`; `null` for a box that has
+  not answered) and `liveOfLocal` (the Host Shell, from `panePlaces()`: one session, `local`, a window
+  in front when any of its panes is visible). `judgePane(saved, live, { configured, local })` answers
+  `{ pending, select, notice }`: no answer is `pending`; a session that is not live raises the
+  `session` notice, except the Host Shell's, the box's configured session and a duplicate pane's own
+  name (`isDuplicateSessionName`), which the terminal creates; no recorded window, or a live session
+  that lists no windows (they were not read), raises nothing; a window is found by its number and
+  raises the `window` notice when it is missing; otherwise `select` is its id unless it is in front,
+  and the `splits` notice is raised only when the pane recorded splits, the live count is known and it
+  is the smaller. A pane with a window and `splits: null` has nothing recorded about its splits: no
+  notice, and `previewOf` gives its cell `shape: null`, so no split lines are drawn. The words of a
+  notice live only in `noticeChip`, `noticeSentence` and `noticeKey` (the key is `null` for a worker's
+  session, `WORKER_SESSION_RE`, a deliberate copy of the server's rule that the test compares by source
+  and flags). `cardOf` is the manager's card (`4 panes · 3 boxes · saved 2 days ago`, `1 box left` or
+  `no box left` when boxes are gone, the gone boxes' saved names, `selectable` false only when every
+  box is gone; the Host Shell is never gone; a stamp that does not parse leaves the saved part out) and
+  `previewOf` the tree a preview draws (a cell's title is the live label, the saved name for a box that
+  is gone, `Host Shell`; its second line is `api › 2 logs`, `api › 2`, `api`, or the window alone for
+  the Host Shell). `agoText`, `unreadLine` and `droppedLine` word the rest. None reads a clock: `nowMs`
+  is passed in. Every string is shown with `textContent`, and a name is returned as written. The
+  words and the rules are pinned by `test/layoutsView.test.js`.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
   `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;
