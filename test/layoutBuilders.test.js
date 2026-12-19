@@ -107,8 +107,9 @@ test('the restore counts the window\'s panes on the box right before it applies 
 });
 
 // tmux keeps a raw newline in a window name, so a window can be named to look like more rows of
-// the answer. tmux still prints the real row of every window, so a forged row always shows up as
-// a second active row or as a window number or id seen twice.
+// the answer. tmux still prints the real row of every window, so a forged row that contradicts a
+// real one shows up as a second active row or as a window number or id seen twice (one that
+// pushes real rows past the cap is the next case but one).
 const ONE = 'ac9d,200x50,0,0,0';
 const TWO = 'ac9d,200x50,0,0{100x50,0,0,0,99x50,101,0,1}';
 const answer = (...rows) => [...rows, 'noise', LAYOUT_READ_DONE].join('\n');
@@ -148,6 +149,41 @@ test('a session\'s windows are its rows in order, and a number resolves to its r
   expect(windowAt(rows, 'api', 9)).toBeNull();
   expect(windowAt(rows, 'nope', 0)).toBeNull();
 });
+// A name can carry enough forged rows to push a real row past the 200-row cap, where it is
+// dropped and leaves no trace: in its own session (199 forged rows after a real one, the real
+// front window last), or in another read in the same answer (a name in `a` forging 200 rows of
+// `b`, the real `b` rows after them). A session whose rows reach the cap is therefore ambiguous.
+test('a session whose rows reach the cap is ambiguous, whoever wrote them', () => {
+  const sameSession = answer(
+    [`__LAY__ api:0:@1:0:1:${ONE}:evil`,
+      ...Array.from({ length: 199 }, (_, i) => `__LAY__ api:${10 + i}:@${500 + i}:${i === 0 ? 1 : 0}:${i === 0 ? 3 : 1}:${i === 0 ? THREE : ONE}:x`)].join('\n'),
+    `__LAY__ api:1:@2:1:1:${ONE}:real-front`);
+  const same = parseLayoutRows(sameSession);
+  expect(same.done).toBe(true);
+  expect(same.rows.filter((r) => r.session === 'api')).toHaveLength(200);
+  expect(same.rows.some((r) => r.name === 'real-front')).toBe(false); // the real front was dropped
+  expect(sessionWindows(same.rows, 'api')).toBeNull();
+  expect(frontWindow(same.rows, 'api')).toBeNull();
+  for (const index of [0, 1, 10]) expect(windowAt(same.rows, 'api', index)).toBeNull();
+
+  const crossSession = answer(
+    [`__LAY__ a:0:@1:1:1:${ONE}:evil`,
+      ...Array.from({ length: 200 }, (_, i) => `__LAY__ b:${10 + i}:@${700 + i}:${i === 0 ? 1 : 0}:1:${ONE}:x`)].join('\n'),
+    `__LAY__ b:0:@9:1:1:${ONE}:real-b`);
+  const cross = parseLayoutRows(crossSession);
+  expect(cross.rows.some((r) => r.name === 'real-b')).toBe(false);
+  expect(sessionWindows(cross.rows, 'b')).toBeNull();
+  expect(frontWindow(cross.rows, 'b')).toBeNull();
+  expect(windowAt(cross.rows, 'b', 10)).toBeNull();
+  // The session whose name carried them is not at the cap, and reads as it is.
+  expect(frontWindow(cross.rows, 'a')).toEqual({ window: { index: 0, name: 'evil' }, splits: { panes: 1, layout: ONE } });
+
+  // One row under the cap is still read.
+  const under = parseLayoutRows(answer(...Array.from({ length: 199 }, (_, i) => `__LAY__ api:${i}:@${i}:${i === 0 ? 1 : 0}:1:${ONE}:w${i}`)));
+  expect(sessionWindows(under.rows, 'api')).toHaveLength(199);
+  expect(frontWindow(under.rows, 'api')).toMatchObject({ window: { index: 0, name: 'w0' } });
+});
+
 test('the row cap counts each session on its own', () => {
   const api = Array.from({ length: 201 }, (_, i) => `__LAY__ api:${i}:@${i}:${i === 0 ? 1 : 0}:1:${ONE}:w${i}`);
   const web = Array.from({ length: 3 }, (_, i) => `__LAY__ web:${i}:@${1000 + i}:${i === 0 ? 1 : 0}:1:${ONE}:v${i}`);

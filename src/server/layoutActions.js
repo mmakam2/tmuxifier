@@ -41,7 +41,8 @@ import { isStamp } from './layoutStore.js';
 // One private function, `readBox`, is the only place a read is run, and the rows it returns are
 // asked about only through `layoutRead.js`'s `sessionWindows`, `windowAt` and `frontWindow`. A
 // window name can forge rows (read that file's header), so a session whose rows contradict each
-// other counts as a read that failed: a capture leaves the pane unread, a create answers 502.
+// other or reach the row cap counts as a read that failed: a capture leaves the pane unread, a
+// create answers 502.
 // `readTimeoutMs` bounds a box's read; the Host Shell's `readLayout()` keeps its own fixed bound.
 //
 // The arrangement string never goes into an answer, also not through tmux's own words: tmux

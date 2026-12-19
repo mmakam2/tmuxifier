@@ -12,14 +12,20 @@
 // cut off.
 //
 // A window name can carry a raw newline (tmux keeps it, measured on 3.6), so a name can be
-// written to look like more rows of the answer, say an active window of its own. The parser
-// cannot tell such a row from a real one, but tmux still prints the real row of every window, so
-// a forged row always leaves a trace: a second active row, or a window number or id seen twice.
-// sessionWindows is therefore the only way to ask for a session's rows, and it answers null for
-// a session whose rows contradict each other: nothing is then said about which window is in
-// front or which id a number names. (A forged row that is not active and uses a fresh number and
-// id leaves no trace; it can only name an id that a script then resolves as an exact,
-// session-qualified target, and tmux judges that.)
+// written to look like more rows of the answer, say an active window of its own, of its own
+// session or of another session the same read names. The parser cannot tell such a row from a
+// real one. tmux still prints the real row of every window, so a forged row that contradicts a
+// real one leaves a trace: a second active row, or a window number or id seen twice. Enough
+// forged rows can instead push the real ones past the cap, where they are dropped and contradict
+// nothing; a session whose rows reach the cap is therefore treated as contradicting itself (so a
+// session that really has 200 windows or more reads as a failed read). sessionWindows is the only
+// way to ask for a session's rows, and it answers null for a session whose rows contradict each
+// other or reach the cap: nothing is then said about which window is in front or which id a
+// number names. A forged row that contradicts nothing leaves no trace: one that is not active and
+// uses a fresh number and id, or any row of a session tmux printed no row for (one that is not on
+// the box). Such a row can only name a number, an id or an arrangement that passed the rules
+// above, which a script then uses as an exact, session-qualified target or a checked string, and
+// tmux judges that.
 //
 // Pure: no I/O, and it never throws, whatever it is given. Pinned by test/layoutBuilders.test.js
 // (the parser) and test/layoutTmux.integration.test.js (against a real tmux).
@@ -67,10 +73,12 @@ export function parseLayoutRows(stdout) {
 }
 
 // The rows of `session`, in the order they were read: `[]` when it has none, and null when they
-// contradict each other (more than one active row, or a window id or a window number twice),
-// which a forged row in a window name produces. See the header.
+// contradict each other (more than one active row, or a window id or a window number twice) or
+// reach MAX_ROWS_PER_SESSION (a real row may have been dropped behind forged ones), which a forged
+// row in a window name produces. See the header.
 export function sessionWindows(rows, session) {
   const mine = rows.filter((r) => r.session === session);
+  if (mine.length >= MAX_ROWS_PER_SESSION) return null;
   const ids = new Set(mine.map((r) => r.id));
   const numbers = new Set(mine.map((r) => r.index));
   if (ids.size !== mine.length || numbers.size !== mine.length || mine.filter((r) => r.active).length > 1) return null;

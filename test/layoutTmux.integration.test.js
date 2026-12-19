@@ -9,8 +9,9 @@ import { parseWindowLayout } from '../src/server/tmuxLayout.js';
 // a recording stand-in cannot show is how tmux itself answers: that the exact `=api` never
 // reaches `api2`, that a number in use is refused, that a window with too little room, or one
 // that ends short of the saved count, ends the restore before the arrangement is applied (tmux
-// would accept it on fewer panes than it has cells and exit 0), that a window name with a newline
-// cannot forge rows of the read, and what a saved arrangement does to the window's size.
+// would accept it on fewer panes than it has cells and exit 0), that a row a window name with a
+// newline forges beside a real active row makes its session ambiguous, and what a saved
+// arrangement does to the window's size.
 //
 // Isolation: test/helpers/workerBench.js (a private tmux server on its own -L socket under a
 // private TMUX_TMPDIR and HOME, an environment built from scratch). Its `bin/tmux` wrapper heads
@@ -78,7 +79,7 @@ test('a session that is not there reads as no rows, with the marker', () => {
   expect(parseLayoutRows(f.b.run('sh', buildReadLayoutRemote(['nope'])).stdout)).toEqual({ done: true, rows: [] });
 });
 
-test('a window named with a newline cannot forge the window in front or a window number', () => {
+test('a window named with a newline to forge a front window makes its session ambiguous, not that window in front', () => {
   const f = fixture();
   // `new-window -n` keeps a raw newline in the name (`rename-window` escapes it): the name of
   // window 1 continues the answer with a row that says window 7 is in front, ahead of the real

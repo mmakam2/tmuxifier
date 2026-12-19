@@ -19,8 +19,9 @@ import { parseWindowLayout, isWindowLayout } from './tmuxLayout.js';
 //
 // The store does not know which boxes exist: `box` only has to have the shape of an id, and the
 // caller checks the box is in Tmuxifier before it calls `addLayout`. The arrangement string is
-// quoted into a shell command by a later step, so it never leaves the store as a string:
-// `publicLayout` swaps it for the parsed shape, and that is the only form an HTTP response carries.
+// quoted into a shell command by a later step, so it never goes into a response: the store's own
+// reads return it (layoutActions.js builds the restore from it), and `publicLayout` swaps it for
+// the parsed shape, the only form an HTTP response carries.
 //
 // A failure is `Object.assign(new Error(message), { status })`, so a route can answer with the
 // status. Mutations queue behind one another, as in fleetScriptsStore.js; reads stay free.

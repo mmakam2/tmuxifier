@@ -263,18 +263,25 @@ a change to a module updates its entry here in the same commit.
   drops; a row whose arrangement fails stays with `layout: null`. At most 200 rows for each
   session, so a session with many windows never leaves the next one without any.
   A window name can carry a raw newline (`new-window -n` and `new-session -n` keep it, measured
-  on tmux 3.6), so a name can be written to look like more rows, say an active window of its own.
-  tmux still prints every real row, so a forged one leaves a trace: a second active row, or a
-  window number or id twice. `sessionWindows(rows, session)` is the one way to ask for a session's
-  rows: the rows in order, `[]` for none, and `null` when they are ambiguous in any of those
-  three ways. `frontWindow(rows, session)` returns `{ window: { index, name }, splits: { panes,
-  layout } | null }` for that session's active row (`splits` is null when its arrangement failed
-  the rule), and `null` when the session has no active row or is ambiguous. `windowAt(rows,
-  session, index)` returns that session's row with that window number, and `null` when there is
-  none or the session is ambiguous: it is what turns a saved window number into an id. One
-  forged row cannot be seen: an inactive one with a fresh number and id; all it can do is name
-  an id that a script then resolves as an exact, session-qualified target. Pure, no I/O. Tests:
-  `test/layoutBuilders.test.js`, `test/layoutTmux.integration.test.js`.
+  on tmux 3.6), so a name can be written to look like more rows, say an active window of its own,
+  of its session or of another session the same read names. tmux still prints every real row, so
+  a forged one that contradicts a real one leaves a trace: a second active row, or a window number
+  or id twice. Enough forged rows can instead push real rows past the 200-row cap, where they drop
+  and contradict nothing (one name carrying 199 rows of its own session ahead of the real front
+  window, or 200 rows of the next session read), so a session whose rows reach the cap counts as
+  ambiguous too, and a session that really has 200 windows or more reads as a failed read.
+  `sessionWindows(rows, session)` is the one way to ask for a session's rows: the rows in order,
+  `[]` for none, and `null` when they are ambiguous in any of those four ways. `frontWindow(rows,
+  session)` returns `{ window: { index, name }, splits: { panes, layout } | null }` for that
+  session's active row (`splits` is null when its arrangement failed the rule), and `null` when
+  the session has no active row or is ambiguous. `windowAt(rows, session, index)` returns that
+  session's row with that window number, and `null` when there is none or the session is
+  ambiguous: it is what turns a saved window number into an id. A forged row that contradicts
+  nothing cannot be seen: an inactive one with a fresh number and id, or any row of a session tmux
+  printed no row for (one not on the box); all it can do is give a number, an id or an
+  arrangement that passed the rules above, which a script then uses as an exact,
+  session-qualified target or a checked string. Pure, no I/O. Tests:
+  `test/layoutBuilders.test.js` (both cap variants), `test/layoutTmux.integration.test.js`.
 - `layoutActions.js` — what a saved layout does on the boxes, between the layout routes and the
   boxes: `createLayoutActions({ boxStore, layoutStore, boxActions, localShellActions,
   setupManager, statusPoller, localBoxId, localSession, readTimeoutMs = 8000 })` returns
@@ -283,7 +290,7 @@ a change to a module updates its entry here in the same commit.
   timeout), or the Host Shell's `readLayout()`, which keeps its own fixed 8000 ms; a read that
   throws, exits non-zero or ends without the marker has failed. Its
   rows are asked about only through `sessionWindows`, `windowAt` and `frontWindow`, and a session
-  whose rows contradict each other counts as a failed read.
+  whose rows contradict each other or reach the row cap counts as a failed read.
   - `capture(panes)`, at save (`panes` as `normalizeStage` returns them): every box is looked up
     before any is read, and one that is neither in the store nor the Host Shell throws 400 `box
     not found`. Then one read per distinct box, in parallel, naming each of its sessions once.
