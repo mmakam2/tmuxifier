@@ -48,6 +48,7 @@ import {
 import { createSetupOptionsForm, setupStartPayload, type SetupOptionsValues } from './setupOptions';
 import { BOX_MODAL_TAB_LABELS, boxModalTabs, setupSelectionCount, tabMark, type BoxModalTab } from './boxModalView';
 import { pk, getPasskey, serializeAssertion, hasWebAuthn, evaluateOrigin } from './passkeys';
+import { goneBoxPanes, statusLostBox, goneBoxesLine } from './goneBoxes';
 import { type PaneNode, type Edge, type DropSpec, panesOf, phonePaneOf, movePane, undockPane, replacePane, setRatio, toggleOrientation, serialize, restore, instanceId, boxOfInstance, ordinalOfInstance, nextOrdinal } from './stageLayout';
 import { chooseDuplicateSession, sessionAfterReconnect, overrideAfterDefaultChange } from './duplicateSession';
 import { renderStagePanes, applyRatios, focusMove, dropTargets, type PaneHooks, type PaneRect } from './stagePanes';
@@ -1008,6 +1009,9 @@ async function pollStatusOnce() {
   try {
     try {
       const status = await api.status();
+      // A listed box whose entry this read lost was removed in another tab or browser, which told
+      // this one nothing: read the box list again, and its panes go with it (closeGoneBoxes).
+      if (statusLostBox(allBoxes.map((b) => b.id), latestStatus, status)) void refresh();
       latestStatus = status;
       const list = app.querySelectorAll('.box');
       list.forEach(li => {
@@ -2624,13 +2628,35 @@ async function renderDashboard() {
 
 async function refresh() {
   const list = app.querySelector('#boxes'); if (!list) return;
+  const before = allBoxes;
   allBoxes = await api.boxes();
+  closeGoneBoxes(before);
   // Keep the previous status/setup caches until fresh responses land — wiping
   // them here flashed every dot gray and dropped setup badges on each add/
   // edit/remove/import.
   void trackFleet(api.status().then((s) => { latestStatus = s; filterAndPaint(); }).catch(() => {}));
   api.listSetups().then((s) => { latestSetups = s; filterAndPaint(); }).catch(() => {});
   filterAndPaint();
+}
+
+// A box that is no longer in the list takes its panes and terminals with it. The Remove key closes
+// them itself before it reads the list again; this is for a box removed in another tab or browser
+// (the status poll notices, statusLostBox) and for a removal in this tab that closed none. closeTab
+// is that key's own path: the terminal ends, the pane's session pick goes, a docked pane is
+// undocked. One line says why a pane left the stage, with the label the list had (`before`); a
+// terminal that was only parked goes unsaid. Without this the pane stayed until a reload, and a
+// layout select over it could cost the Previous stage (goneBoxes.ts).
+function closeGoneBoxes(before: Box[]): void {
+  const docked = panesOf(stageRoot);
+  const gone = goneBoxPanes([...new Set([...docked, ...tabs.keys()])], [...allBoxes.map((b) => b.id), LOCAL_BOX]);
+  if (gone.length === 0) return;
+  for (const iid of gone) closeTab(iid);
+  const left = gone.filter((iid) => docked.includes(iid));
+  if (left.length === 0) return;
+  const labels = [...new Set(left.map((iid) => boxOfInstance(iid)))]
+    .map((id) => before.find((b) => b.id === id)?.label)
+    .filter((l): l is string => !!l);
+  showToast(goneBoxesLine(labels, left.length));
 }
 
 // --- Reconnect arming ------------------------------------------------------

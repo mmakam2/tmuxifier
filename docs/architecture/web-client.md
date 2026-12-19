@@ -68,7 +68,16 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `duplicateSession.ts` + `freshProbe.ts` (duplicate panes adopt a free live session, else create
   `<configured>-2`…, after a fresh probe; `freshProbe.refresh` joins a probe in flight and skips one
   within `freshMs` of the last, except with `{ fresh: true }`, the layout check's, which begins a
-  probe of its own after any in flight; `test/freshProbe.test.js`), `statusDot.ts`. Picking a
+  probe of its own after any in flight; `test/freshProbe.test.js`), `statusDot.ts`, `goneBoxes.ts`
+  (pure: a box that left Tmuxifier while this tab had it on screen. A tab reads its box list only
+  on its own adds, edits and removals, so `statusLostBox` is how it notices a removal made
+  elsewhere: a full status read that lost the entry of a listed box, an edge, so a box just added
+  and not yet swept never counts; the poll in `main.ts` then calls `refresh()`. Whenever `refresh()`
+  has read the list, `closeGoneBoxes` closes through `closeTab`, the Remove key's own path, every
+  docked pane and parked terminal that `goneBoxPanes` names, and says `goneBoxesLine` once when a
+  pane left the stage. Before that the pane stayed until a reload, and a layout select over it kept
+  it as the Previous stage, which read back without the gone box could equal the new stage and so
+  cost the stage kept before it; `test/goneBoxes.test.js`, `test/e2e/goneBoxes.spec.ts`). Picking a
   different session in a pane is **pane-local** (`paneSessions` override via `/term`'s `session`
   param), not a box PATCH.
   The picker always offers the box's configured session, live or not (`configuredSession`), so a

@@ -77,6 +77,11 @@ Removing a box closes any local terminal process for that box and best-effort ki
 configured remote tmux session before deleting the box. It does **not** forget the host's
 `known_hosts` entry: the machine still exists, and its key has not changed.
 
+Another tab or browser that has the box docked is not told at once. It notices at its next status
+read after the server's next sweep, so usually within a minute: the box leaves its sidebar and its
+pane leaves the stage, with one line saying why (`db01 is no longer in Tmuxifier. Its pane was
+closed.`).
+
 ## Additional tools
 
 The Add/Edit Box modal's **Setup** tab (and the [Proxmox Provision form](proxmox.md)) also offer a

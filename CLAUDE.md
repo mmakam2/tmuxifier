@@ -420,7 +420,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `clipboard.ts`, `upload.ts`, `termClose.ts`.
 - **Stage & panes** — `stageLayout.ts`, `stagePanes.ts`, `paneHeader.ts`, `sessionPicker.ts`
   (consumers **must** call `destroy()`), `paneLifecycle.ts`, `duplicateSession.ts`,
-  `freshProbe.ts`, `statusDot.ts`. A pane's session pick is pane-local, not a box PATCH.
+  `freshProbe.ts`, `statusDot.ts`, `goneBoxes.ts`. A pane's session pick is pane-local, not a
+  box PATCH.
 - **Layouts** — `layouts.ts` (fetch layer), `layoutsView.ts` (pure: plan, verdicts, words, Previous
   stage), `layoutsModal.ts` (the manager), `layoutNotice.ts` (the header notice).
 - **Phone** — `phoneMode.ts`, `touchKeys.ts`, `composer.ts`.
