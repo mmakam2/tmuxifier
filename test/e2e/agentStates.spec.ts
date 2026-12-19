@@ -71,6 +71,18 @@ async function stripReads(page: Page, state: string, boxPanes: number): Promise<
   }, [state, boxPanes] as const);
 }
 
+// A strip segment's fill and text colour, with the segment found and read in one evaluate. The
+// strip is built again at every repaint (replaceChildren), several times in the moment after
+// boot, and `locator.evaluate` finds its element in one step and reads it in the next: a repaint
+// between the two hands it a segment that has left the document, whose computed style is "" for
+// every property (`Expected: "rgba(0, 0, 0, 0)"`, `Received: ""`).
+async function stripStyle(page: Page, state: string): Promise<{ bg: string; fg: string }> {
+  return page.evaluate((st) => {
+    const cs = getComputedStyle(document.querySelector(`#agent-strip .agent-strip-seg[data-state="${st}"]`)!);
+    return { bg: cs.backgroundColor, fg: cs.color };
+  }, state);
+}
+
 // Reload until `check` passes: the boot poll reads the server's current cache,
 // which the 2 s server poll keeps fresh.
 async function reloadUntil(page: Page, check: () => Promise<void>, timeout = 30000) {
@@ -980,10 +992,7 @@ test('an engaged strip filter reads inverted, and the search ✕ clears it too',
 
     // ── Engaged = inverted: the fill is the segment's own (opaque) text color
     // from rest, and the legend is no longer that color.
-    const look = () => seg.evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return { bg: cs.backgroundColor, fg: cs.color };
-    });
+    const look = () => stripStyle(page, 'blocked');
     const rest = await look();
     await seg.click();
     await expect(seg).toHaveAttribute('aria-pressed', 'true');
@@ -1042,7 +1051,7 @@ test('an engaged strip filter survives its count reaching zero', async ({ page }
     await expect(page.locator('#agent-strip .agent-strip-seg')).toHaveText(['3 need you', '0 done', '0 working', '0 idle']);
     await expect(seg('blocked')).not.toHaveClass(/zero/);
     await expect(seg('working')).toHaveClass(/zero/);
-    const bg = (st: string) => seg(st).evaluate((el) => getComputedStyle(el).backgroundColor);
+    const bg = async (st: string) => (await stripStyle(page, st)).bg;
     expect(await bg('working')).toBe('rgba(0, 0, 0, 0)');
     expect(await bg('blocked')).not.toBe('rgba(0, 0, 0, 0)');
 
