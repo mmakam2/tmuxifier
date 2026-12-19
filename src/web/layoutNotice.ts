@@ -1,0 +1,126 @@
+// The notice a pane's header shows when a selected layout could not be brought back in full
+// (layoutsView.ts's `Notice`: its session, its window or some of its splits are no longer on the
+// box): a lit chip that opens a small popover with one sentence, the key that creates the missing
+// thing (none for a worker's session) and a dismiss. This is the DOM half only. The words are
+// `noticeChip`, `noticeSentence` and `noticeKey`, and a session or window name in them came from a
+// box, so every one is set with `textContent` (and the chip's title as a property). main.ts decides
+// what the key does and when a notice ends; this builds the parts and keeps the popover's rules:
+//   - the chip opens and closes it (`aria-expanded`). Escape closes it only while the focus is on
+//     the chip or in the popover, and gives the focus back to the chip: the one key listener is on
+//     this notice's own element, so a key typed in a terminal never reaches it;
+//   - a press outside it closes it and still reaches what was pressed: the listener is a
+//     `pointerdown` in the capture phase, which sees a part that stops its own clicks (the session
+//     picker does) and never stops or prevents the event. Focus moving out of it closes it too,
+//     except to nowhere (a key that went disabled, or a part that was removed);
+//   - it sits under the chip, hung from the right edge of the header's keys and no wider than the
+//     header (style.css), absolutely placed above the terminal, so neither a notice nor its popover
+//     resizes a terminal, and while it is closed it covers nothing. Nothing moves the focus into
+//     it: the operator's own click or key does;
+//   - the key is disabled from its press until the promise `onKey` returns settles, and a press
+//     while that promise is out, or after `destroy()`, does nothing.
+// Pinned by test/e2e/layouts.spec.ts (the notice tests).
+import { noticeChip, noticeKey, noticeSentence, type Notice } from './layoutsView';
+
+export interface LayoutNoticeActions {
+  /** What the key does. Without it, or for a notice whose `noticeKey` is null, no key is drawn. */
+  onKey?: () => Promise<void>;
+  onDismiss(): void;
+}
+
+export function buildLayoutNotice(n: Notice, actions: LayoutNoticeActions): { el: HTMLElement; destroy(): void } {
+  const el = document.createElement('span');
+  el.className = 'pane-notice-wrap';
+
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'pane-notice';
+  chip.textContent = noticeChip(n);
+  // The chip cuts a long session name short; its title, a property set as text, gives it whole.
+  chip.title = noticeChip(n);
+  chip.setAttribute('aria-haspopup', 'dialog');
+  chip.setAttribute('aria-expanded', 'false');
+
+  const pop = document.createElement('div');
+  pop.className = 'pane-notice-pop';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', noticeChip(n));
+  pop.hidden = true;
+
+  const text = document.createElement('p');
+  text.className = 'pane-notice-text';
+  text.textContent = noticeSentence(n);
+
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'pane-notice-dismiss';
+  dismiss.setAttribute('aria-label', 'Dismiss');
+  dismiss.title = 'Dismiss';
+  dismiss.textContent = '✕';
+
+  let alive = true;
+  let open = false;
+  let out = false;
+
+  const keys = document.createElement('div');
+  keys.className = 'pane-notice-keys';
+  const spec = noticeKey(n);
+  if (spec && actions.onKey) {
+    const onKey = actions.onKey;
+    const key = document.createElement('button');
+    key.type = 'button';
+    key.className = 'pane-notice-key';
+    key.textContent = spec.label;
+    key.addEventListener('click', () => {
+      if (!alive || out) return;
+      out = true;
+      key.disabled = true;
+      // A rejection is the caller's to report (it has, by then): the key only comes back.
+      void onKey().catch(() => {}).finally(() => {
+        out = false;
+        if (alive) key.disabled = false;
+      });
+    });
+    keys.append(key);
+  }
+  keys.append(dismiss);
+  pop.append(text, keys);
+  el.append(chip, pop);
+
+  const onDocDown = (e: Event) => {
+    if (open && !el.contains(e.target as Node)) close(false);
+  };
+  function openPop() {
+    if (open || !alive) return;
+    open = true;
+    pop.hidden = false;
+    chip.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', onDocDown, true);
+  }
+  function close(focusChip: boolean) {
+    if (!open) return;
+    open = false;
+    pop.hidden = true;
+    chip.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', onDocDown, true);
+    if (focusChip && alive) chip.focus();
+  }
+
+  chip.addEventListener('click', () => { if (open) close(false); else openPop(); });
+  dismiss.addEventListener('click', () => { if (alive) actions.onDismiss(); });
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !open) return;
+    e.stopPropagation();
+    close(true);
+  });
+  el.addEventListener('focusout', (e) => {
+    const next = (e as FocusEvent).relatedTarget as Node | null;
+    if (next == null || el.contains(next)) return;
+    close(false);
+  });
+
+  const destroy = () => {
+    alive = false;
+    close(false);
+  };
+  return { el, destroy };
+}

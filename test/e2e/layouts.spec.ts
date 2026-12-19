@@ -1,5 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { buildAgentPanes, now, onBox, resetAgentPanes, writePaneMarker, type AgentPaneLayout } from './agentPaneBox';
+import { buildAgentPanes, markerDir, now, onBox, resetAgentPanes, writePaneMarker, type AgentPaneLayout } from './agentPaneBox';
 
 // Saved stage layouts end to end: the Layouts key, the manager (layoutsModal.ts) and the select
 // (`applyLayout` in main.ts). A save records the stage; one click on a card brings it back.
@@ -1727,5 +1729,554 @@ test('a read that fails is made again after the retry wait, never judged on the 
     await dropLayouts(page, ['First', 'Second']);
     resetAgentPanes(fixture, session);
     try { onBox(`tmux kill-session -t '=${session}'`); } catch { /* gone */ }
+  }
+});
+
+// --- Notices ------------------------------------------------------------------------------------
+// A select builds nothing that is missing. A saved session, window or split that is no longer on
+// the box gives the pane's header a notice (layoutNotice.ts), and only the notice's key creates the
+// missing thing, through the layout's create route; then the pane is judged again as a select
+// judges it, and the next missing thing, if any, is the next notice. Each test makes its own
+// session and removes it, and what a key created in it, in its `finally`.
+
+// Every toast the page shows, as `<class>|<text>`, from the first page load on (a reload starts a
+// new list).
+async function recordToasts(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { e2eToasts: string[] }).e2eToasts = seen;
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) {
+          if (n instanceof HTMLElement && n.classList.contains('toast')) seen.push(`${n.className}|${n.textContent ?? ''}`);
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { e2eToasts?: string[] }).e2eToasts ?? []);
+}
+
+// Every create the page sends (`POST /api/layouts/:id/panes/:slot/create`): its slot and its body.
+function createsOf(page: Page): { slot: string; body: unknown }[] {
+  const out: { slot: string; body: unknown }[] = [];
+  page.on('request', (r) => {
+    const m = /^\/api\/layouts\/[^/]+\/panes\/([^/]+)\/create$/.exec(new URL(r.url()).pathname);
+    if (m && r.method() === 'POST') out.push({ slot: decodeURIComponent(m[1]), body: r.postDataJSON() });
+  });
+  return out;
+}
+
+const hasSession = (session: string): boolean => {
+  try { onBox(`tmux has-session -t '=${session}' 2>/dev/null`); return true; } catch { return false; }
+};
+const frontOf = (session: string) => onBox(`tmux display-message -p -t '=${session}:' '#{window_index}'`).trim();
+const windowsOf = (session: string) => onBox(`tmux list-windows -t '=${session}' -F '#{window_index}'`).trim().split('\n');
+const panesIn = (session: string, index: number) => Number(onBox(`tmux display-message -p -t '=${session}:${index}' '#{window_panes}'`).trim());
+
+// `session` made from nothing: window 0, and window 1 split into `panes` panes, in front.
+function sessionWithWindowOne(session: string, panes: number) {
+  onBox(`tmux kill-session -t '=${session}' 2>/dev/null; tmux new-session -d -s '${session}' && tmux new-window -d -t '=${session}:1'`);
+  for (let i = 1; i < panes; i++) onBox(`tmux split-window -d -t '=${session}:1'`);
+  onBox(`tmux select-window -t '=${session}:1'`);
+  expect(panesIn(session, 1)).toBe(panes);
+}
+
+// Every pane of window 1 of `session` but the first is closed.
+function keepOnePane(session: string) {
+  const ids = onBox(`tmux list-panes -t '=${session}:1' -F '#{pane_id}'`).trim().split('\n');
+  for (const id of ids.slice(1)) onBox(`tmux kill-pane -t '${id}'`);
+  expect(panesIn(session, 1)).toBe(1);
+}
+
+interface StoredPane { session: string; window: { index: number; name: string } | null; splits: { panes: number } | null }
+
+// localhost docked and pointed at `session`, the stage saved as `name`: the pane, and what was stored for it.
+async function saveOn(page: Page, session: string, name: string): Promise<{ pane: Locator; stored: StoredPane }> {
+  await page.locator('.box .name', { hasText: 'localhost' }).click();
+  const pane = paneOf(page, 'localhost');
+  await promptIn(pane);
+  await pickSession(pane, session);
+  await openManager(page);
+  await saveStage(page, name);
+  await page.click('.pve-close');
+  const layout = (await listLayouts(page)).find((l) => l.name === name)!;
+  return { pane, stored: layout.panes.p1 as StoredPane };
+}
+
+async function selectLayout(page: Page, name: string) {
+  await openManager(page);
+  await cardNamed(page, name).locator('.layout-pick').click();
+  await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+}
+
+// The parts of a pane's notice, as layoutNotice.ts builds them.
+function noticeOf(pane: Locator) {
+  const pop = pane.locator('.pane-notice-pop[role="dialog"]');
+  return {
+    chip: pane.locator('button.pane-notice[aria-expanded]'),
+    pop,
+    text: pop.locator('.pane-notice-text'),
+    key: pop.locator('button.pane-notice-key'),
+    dismiss: pop.locator('button.pane-notice-dismiss[aria-label="Dismiss"]'),
+  };
+}
+
+async function openNotice(pane: Locator) {
+  const n = noticeOf(pane);
+  await n.chip.click();
+  await expect(n.chip).toHaveAttribute('aria-expanded', 'true');
+  await expect(n.pop).toBeVisible();
+  return n;
+}
+
+const currentRow = (pane: Locator) => pane.locator('.session-picker .session-picker-row.current');
+const onSession = (session: string) => new RegExp(`^[ws]:${session}(:|$)`);
+
+test('a session that ended gives a notice, and Create puts the pane on a new session of that name', async ({ page }) => {
+  test.setTimeout(120000);
+  const spare = 'layoute2e';
+  onBox(`tmux kill-session -t '=${spare}' 2>/dev/null; tmux new-session -d -s '${spare}'`);
+  const toasts = await recordToasts(page);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane } = await saveOn(page, spare, 'Spare');
+    await page.click('#home');
+    await expect(page.locator('.stage-pane')).toHaveCount(0);
+    onBox(`tmux kill-session -t '=${spare}'`);
+
+    await selectLayout(page, 'Spare');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText(`${spare} gone`, { timeout: 20000 });
+    await expect(page.locator('.toast')).toHaveCount(0);
+    // The pane is on the box's own session, and the select created nothing.
+    await expect(currentRow(pane)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
+    expect(hasSession(spare)).toBe(false);
+    expect(creates).toEqual([]);
+    // Closed until its chip is pressed.
+    await expect(n.chip).toHaveAttribute('aria-expanded', 'false');
+    await expect(n.pop).toBeHidden();
+    await openNotice(pane);
+    await expect(n.text).toHaveText(/^layoute2e is not on this box\. This pane is on .+\.$/);
+    await expect(n.text).toHaveText(`${spare} is not on this box. This pane is on ${configured}.`);
+    await expect(n.dismiss).toHaveCount(1);
+    await expect(n.key).toHaveText(`Create ${spare}`);
+    await n.key.click();
+    await expect(currentRow(pane)).toHaveAttribute('data-key', onSession(spare), { timeout: 20000 });
+    await expect(pane.locator('.pane-notice')).toHaveCount(0);
+    expect(hasSession(spare)).toBe(true);
+    await promptIn(pane);
+    // One create, naming what to create and nothing else, and no toast at all: the corner message
+    // ("… has ended") is replaced by the notice.
+    expect(creates).toEqual([{ slot: 'p1', body: { what: 'session' } }]);
+    expect(await toasts()).toEqual([]);
+  } finally {
+    await dropLayouts(page, ['Spare']);
+    try { onBox(`tmux kill-session -t '=${spare}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+test('a missing window gives a notice, and New window creates it at its number', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutnw2e';
+  sessionWithWindowOne(session, 1);
+  const toasts = await recordToasts(page);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane, stored } = await saveOn(page, session, 'Gap');
+    expect(stored.window?.index).toBe(1);
+    onBox(`tmux kill-window -t '=${session}:1'`);
+    expect(windowsOf(session)).toEqual(['0']);
+
+    await selectLayout(page, 'Gap');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    expect(windowsOf(session)).toEqual(['0']);
+    expect(creates).toEqual([]);
+    await openNotice(pane);
+    const name = stored.window!.name;
+    await expect(n.text).toHaveText(name === '' ? `Window 1 is not in ${session}.` : `Window 1 (${name}) is not in ${session}.`);
+    await expect(n.key).toHaveText('New window');
+    await n.key.click();
+    await expect.poll(() => frontOf(session), { timeout: 20000 }).toBe('1');
+    await expect(n.chip).toHaveCount(0, { timeout: 20000 });
+    expect(windowsOf(session)).toEqual(['0', '1']);
+    expect(creates).toEqual([{ slot: 'p1', body: { what: 'window' } }]);
+    expect((await toasts()).filter((t) => t.includes('toast-error'))).toEqual([]);
+  } finally {
+    await dropLayouts(page, ['Gap']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+// Window 0 is in front at the select, so the check first puts window 1 back in front through the
+// window route and raises the notice once that route has answered.
+test('fewer tmux panes give a notice, and Restore splits puts the count back', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutsp2e';
+  sessionWithWindowOne(session, 3);
+  const toasts = await recordToasts(page);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane, stored } = await saveOn(page, session, 'Splits');
+    expect(stored).toMatchObject({ session, window: { index: 1 }, splits: { panes: 3 } });
+    keepOnePane(session);
+    onBox(`tmux select-window -t '=${session}:0'`);
+    expect(frontOf(session)).toBe('0');
+
+    await selectLayout(page, 'Splits');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('1 of 3 panes', { timeout: 20000 });
+    expect(frontOf(session)).toBe('1');
+    expect(panesIn(session, 1)).toBe(1);
+    expect(creates).toEqual([]);
+    await openNotice(pane);
+    await expect(n.text).toHaveText('This window had 3 panes. It has 1 now.');
+    await expect(n.key).toHaveText('Restore splits');
+    await n.key.click();
+    await expect.poll(() => onBox(`tmux display-message -p -t '=${session}:' '#{window_panes}'`).trim(), { timeout: 20000 }).toBe('3');
+    await expect(n.chip).toHaveCount(0, { timeout: 20000 });
+    expect(frontOf(session)).toBe('1');
+    expect(creates).toEqual([{ slot: 'p1', body: { what: 'splits' } }]);
+    expect((await toasts()).filter((t) => t.includes('toast-error'))).toEqual([]);
+  } finally {
+    await dropLayouts(page, ['Splits']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+test('a key pressed after the thing is already back is not an error', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutback3e2e';
+  sessionWithWindowOne(session, 3);
+  const toasts = await recordToasts(page);
+  await login(page);
+  try {
+    const { pane } = await saveOn(page, session, 'Back already');
+    keepOnePane(session);
+
+    await selectLayout(page, 'Back already');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('1 of 3 panes', { timeout: 20000 });
+    await openNotice(pane);
+    // The panes come back on the box before the key is pressed.
+    onBox(`tmux split-window -d -t '=${session}:1'`);
+    onBox(`tmux split-window -d -t '=${session}:1'`);
+    expect(panesIn(session, 1)).toBe(3);
+    const answered = page.waitForResponse((r) => r.request().method() === 'POST' && /\/create$/.test(new URL(r.url()).pathname));
+    await n.key.click();
+    const res = await answered;
+    expect(res.status()).toBe(409);
+    expect(await res.json()).toEqual({ error: 'nothing to create' });
+    await expect(n.chip).toHaveCount(0, { timeout: 20000 });
+    expect(panesIn(session, 1)).toBe(3);
+    await expect(page.locator('.toast-error')).toHaveCount(0);
+    expect((await toasts()).filter((t) => t.includes('toast-error'))).toEqual([]);
+  } finally {
+    await dropLayouts(page, ['Back already']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+test('a notice does not survive a reload, and a dismissed one is gone', async ({ page }) => {
+  test.setTimeout(150000);
+  const session = 'layoutdis2e';
+  sessionWithWindowOne(session, 1);
+  let marker: string | null = null;
+  await login(page);
+  try {
+    const { pane } = await saveOn(page, session, 'Dismissed');
+    onBox(`tmux kill-window -t '=${session}:1'`);
+
+    await selectLayout(page, 'Dismissed');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    await openNotice(pane);
+    await n.dismiss.click();
+    await expect(n.chip).toHaveCount(0);
+    await expect(pane.locator('.pane-notice-pop')).toHaveCount(0);
+    // The next status of the box arrives (a marker change on the box nudges the page to read it,
+    // and the 30 s poll reads it anyway) and brings nothing back.
+    const paneId = onBox(`tmux display-message -p -t '=${session}:0' '#{pane_id}'`).trim();
+    marker = path.join(markerDir(), `${session}${paneId}`);
+    const nextStatus = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/status', { timeout: 45000 });
+    writePaneMarker(session, paneId, 'working', now(), 'prompt');
+    await nextStatus;
+    await page.waitForTimeout(500);
+    await expect(n.chip).toHaveCount(0);
+    expect(windowsOf(session)).toEqual(['0']);
+
+    // Raised again by a select; then a reload: a notice lives in the page's memory only.
+    await selectLayout(page, 'Dismissed');
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    await page.reload();
+    await expect(page.locator('.box .name', { hasText: 'localhost' })).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await promptIn(pane);
+    await expect(currentRow(pane)).toHaveAttribute('data-key', onSession(session), { timeout: 15000 });
+    await expect(pane.locator('.pane-notice')).toHaveCount(0);
+    expect(windowsOf(session)).toEqual(['0']);
+  } finally {
+    if (marker) fs.rmSync(marker, { force: true });
+    await dropLayouts(page, ['Dismissed']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+// A worker's session (`worker-<project>-<n>`) belongs to the worker starter: a layout never
+// recreates one. A plain tmux session under such a name stands in for a worker here.
+test('a worker\'s session that ended gives a notice with no key, and nothing creates it', async ({ page }) => {
+  test.setTimeout(120000);
+  const worker = 'worker-demo-1';
+  onBox(`tmux kill-session -t '=${worker}' 2>/dev/null; tmux new-session -d -s '${worker}'`);
+  const toasts = await recordToasts(page);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane } = await saveOn(page, worker, 'Worker');
+    await page.click('#home');
+    await expect(page.locator('.stage-pane')).toHaveCount(0);
+    onBox(`tmux kill-session -t '=${worker}'`);
+
+    await selectLayout(page, 'Worker');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText(`${worker} gone`, { timeout: 20000 });
+    await expect(currentRow(pane)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
+    await openNotice(pane);
+    await expect(n.text).toHaveText(`${worker} has ended. This pane is on ${configured}.`);
+    await expect(pane.locator('.pane-notice-key')).toHaveCount(0);
+    await expect(n.dismiss).toHaveCount(1);
+    // Long enough for an attach that recreated the session to have done it.
+    await page.waitForTimeout(2500);
+    expect(hasSession(worker)).toBe(false);
+    expect(creates).toEqual([]);
+    expect(await toasts()).toEqual([]);
+  } finally {
+    await dropLayouts(page, ['Worker']);
+    try { onBox(`tmux kill-session -t '=${worker}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+// The create is held by the test until the presses are made: Enter held down on the key, then a
+// click on it. One create goes out.
+test('the key is disabled while its create is out, and pressing it again sends nothing', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutonce2e';
+  sessionWithWindowOne(session, 1);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane } = await saveOn(page, session, 'Once');
+    onBox(`tmux kill-window -t '=${session}:1'`);
+    await selectLayout(page, 'Once');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let arrived = 0;
+    await page.route('**/api/layouts/*/panes/*/create', async (route) => {
+      arrived += 1;
+      await held;
+      await route.continue();
+    });
+    await openNotice(pane);
+    await n.key.focus();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(n.key).toBeDisabled();
+    await n.key.click({ force: true });
+    await expect.poll(() => arrived).toBe(1);
+    // Long enough for a second create to have been sent.
+    await page.waitForTimeout(1000);
+    expect(arrived).toBe(1);
+    expect(creates).toHaveLength(1);
+    await expect(n.key).toBeDisabled();
+    expect(windowsOf(session)).toEqual(['0']);
+
+    release();
+    await expect.poll(() => frontOf(session), { timeout: 20000 }).toBe('1');
+    await expect(n.chip).toHaveCount(0, { timeout: 20000 });
+    expect(windowsOf(session)).toEqual(['0', '1']);
+    expect(creates).toEqual([{ slot: 'p1', body: { what: 'window' } }]);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await dropLayouts(page, ['Once']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+test('a notice is cleared when another layout is selected and when its pane is picked by hand', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutclr2e';
+  sessionWithWindowOne(session, 1);
+  await login(page);
+  try {
+    // "Plain" holds the pane on the box's own session, "Cleared" on `session`'s window 1 and
+    // "Same" on its window 0.
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    const pane = paneOf(page, 'localhost');
+    await promptIn(pane);
+    await openManager(page);
+    await saveStage(page, 'Plain');
+    await page.click('.pve-close');
+    await saveOn(page, session, 'Cleared');
+    onBox(`tmux select-window -t '=${session}:0'`);
+    await openManager(page);
+    await saveStage(page, 'Same');
+    await page.click('.pve-close');
+    expect((await listLayouts(page)).find((l) => l.name === 'Same')!.panes.p1).toMatchObject({ session, window: { index: 0 } });
+    onBox(`tmux kill-window -t '=${session}:1'`);
+    const n = noticeOf(pane);
+
+    await selectLayout(page, 'Cleared');
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    await selectLayout(page, 'Plain');
+    await expect(currentRow(pane)).toHaveAttribute('data-key', onSession(configured), { timeout: 15000 });
+    await expect(n.chip).toHaveCount(0);
+
+    // A layout that keeps the pane on the same session clears it at the select, before its own
+    // check has read the box: the probe that read would be is held until the chip is gone.
+    await selectLayout(page, 'Cleared');
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let probes = 0;
+    let sent = 0;
+    await page.route('**/api/boxes/*/probe', async (route) => { probes += 1; await held; await route.continue(); sent += 1; });
+    await selectLayout(page, 'Same');
+    await expect.poll(() => probes).toBeGreaterThan(0);
+    await expect(n.chip).toHaveCount(0);
+    release();
+    await expect.poll(() => sent).toBe(probes);
+    await page.unrouteAll({ behavior: 'wait' });
+    await expect.poll(() => frontOf(session), { timeout: 20000 }).toBe('0');
+    await expect(n.chip).toHaveCount(0);
+
+    // Raised again, then a window of the same session picked in the pane's own dropdown.
+    await selectLayout(page, 'Cleared');
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    const zero = onBox(`tmux display-message -p -t '=${session}:0' '#{window_id}'`).trim();
+    const picker = pane.locator('.session-picker');
+    await picker.locator('.session-picker-trigger').click();
+    const row = picker.locator(`.session-picker-row[data-key="w:${session}:${zero}"]`);
+    await expect(row).toHaveCount(1, { timeout: 10000 });
+    await row.locator('.session-picker-pick').click();
+    await expect(n.chip).toHaveCount(0);
+    expect(windowsOf(session)).toEqual(['0']);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await dropLayouts(page, ['Plain', 'Cleared', 'Same']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+// The popover's rules: it never takes a key from a terminal, Escape closes it only from the chip
+// or from inside it (and gives the focus back to the chip), a press outside closes it and still
+// reaches what was pressed, nothing but the operator moves the focus into it, and no terminal is
+// resized by it.
+test('the notice popover takes nothing from the terminal and closes on Escape or a press outside', async ({ page }) => {
+  test.setTimeout(120000);
+  const session = 'layoutpop2e';
+  sessionWithWindowOne(session, 1);
+  const typed = termInput(page);
+  await login(page);
+  try {
+    const { pane } = await saveOn(page, session, 'Popover');
+    onBox(`tmux kill-window -t '=${session}:1'`);
+    await selectLayout(page, 'Popover');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    await promptIn(pane);
+    const screen = pane.locator('.xterm-screen');
+    const textarea = pane.locator('textarea.xterm-helper-textarea');
+    const before = await screen.boundingBox();
+
+    // Opened by the chip: the focus stays on the chip, and the terminal keeps its size.
+    await openNotice(pane);
+    await expect(n.chip).toBeFocused();
+    await expect(n.key).not.toBeFocused();
+    expect(await screen.boundingBox()).toEqual(before);
+    // Escape on the chip closes it.
+    await page.keyboard.press('Escape');
+    await expect(n.pop).toBeHidden();
+    await expect(n.chip).toHaveAttribute('aria-expanded', 'false');
+    await expect(n.chip).toBeFocused();
+    // Escape from its key closes it too, and the focus goes back to the chip.
+    await openNotice(pane);
+    await page.keyboard.press('Tab');
+    await expect(n.key).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(n.pop).toBeHidden();
+    await expect(n.chip).toBeFocused();
+    // A press on the terminal closes it and reaches the terminal, which then has the keys:
+    // an Escape typed there goes to the box and leaves the notice alone.
+    await openNotice(pane);
+    await screen.click();
+    await expect(n.pop).toBeHidden();
+    await expect(textarea).toBeFocused();
+    const sent = typed.length;
+    await page.keyboard.press('Escape');
+    await expect.poll(() => typed.slice(sent)).toContain('\x1b');
+    await expect(n.chip).toHaveText('window 1 gone');
+    await expect(n.pop).toBeHidden();
+    expect(await screen.boundingBox()).toEqual(before);
+  } finally {
+    await dropLayouts(page, ['Popover']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
+  }
+});
+
+// After a key's create the pane is judged again, so the next missing thing is the next notice:
+// one press each for the session, its window and the window's splits.
+test('a pane missing its session, its window and its splits takes three presses, one thing each', async ({ page }) => {
+  test.setTimeout(150000);
+  const session = 'layoutall2e';
+  sessionWithWindowOne(session, 2);
+  const toasts = await recordToasts(page);
+  const creates = createsOf(page);
+  await login(page);
+  try {
+    const { pane, stored } = await saveOn(page, session, 'All three');
+    expect(stored).toMatchObject({ session, window: { index: 1 }, splits: { panes: 2 } });
+    await page.click('#home');
+    await expect(page.locator('.stage-pane')).toHaveCount(0);
+    onBox(`tmux kill-session -t '=${session}'`);
+
+    await selectLayout(page, 'All three');
+    const n = noticeOf(pane);
+    await expect(n.chip).toHaveText(`${session} gone`, { timeout: 20000 });
+    await openNotice(pane);
+    await expect(n.key).toHaveText(`Create ${session}`);
+    await n.key.click();
+    // The session made by the key has one window, 0: the pane is on it, and the next notice is
+    // window 1's.
+    await expect(n.chip).toHaveText('window 1 gone', { timeout: 20000 });
+    await expect(currentRow(pane)).toHaveAttribute('data-key', onSession(session), { timeout: 15000 });
+    expect(windowsOf(session)).toEqual(['0']);
+    await openNotice(pane);
+    await expect(n.key).toHaveText('New window');
+    await n.key.click();
+    await expect(n.chip).toHaveText('1 of 2 panes', { timeout: 20000 });
+    expect(windowsOf(session)).toEqual(['0', '1']);
+    expect(frontOf(session)).toBe('1');
+    await openNotice(pane);
+    await expect(n.key).toHaveText('Restore splits');
+    await n.key.click();
+    await expect.poll(() => panesIn(session, 1), { timeout: 20000 }).toBe(2);
+    await expect(n.chip).toHaveCount(0, { timeout: 20000 });
+    expect(creates).toEqual([
+      { slot: 'p1', body: { what: 'session' } },
+      { slot: 'p1', body: { what: 'window' } },
+      { slot: 'p1', body: { what: 'splits' } },
+    ]);
+    expect(await toasts()).toEqual([]);
+  } finally {
+    await dropLayouts(page, ['All three']);
+    try { onBox(`tmux kill-session -t '=${session}' 2>/dev/null`); } catch { /* gone */ }
   }
 });

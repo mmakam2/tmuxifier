@@ -36,7 +36,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `paneHeader.ts` (view-model: chip precedence pane-state > connection > agent; the agent chip is
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;
   session/window targets, which carry no agent state: that belongs to a pane, and a row is a
-  session or a window; `targets: null` in phone mode), `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
+  session or a window; `targets: null` in phone mode; besides the voice and lifecycle slots its
+  header has `noticeSlot`, the first of its actions, where `main.ts` mounts a layout's notice),
+  `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
   never rebuilds while a row is armed or while the create row's name field is open: a refresh
   that arrives meanwhile is held and applied after; the field's keys stop at the field, so the
   popup's arrow, Home and End handling never takes the caret's, and a create in flight makes the
@@ -169,13 +171,16 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `stageMatches` over `paneAgentSession`) and the Previous stage.
   The check of each placed pane puts the window the layout was saved with back in front.
   `layoutChecks` holds one `LayoutCheck` per pane id (`layoutId`, `slot`, the saved pane, its seen
-  `hold`, `until`, `busy` while its own window route is out, `retryAt`), made by `applyLayout`
-  before its repaint, after `clearLayoutChecks()` has ended an earlier select's, each with
-  `seenHold.beginPending(box)`: the repaint reports as seen what the series in hand shows in front,
-  which is the window each session had before the select. The cap is the stage's: `until` is
-  `HOLD_MAX_MS` after the select, every check then ends unless its own route is out (its answer
-  ends it), one `setTimeout` runs a pass at the cap, and a settled hold ends at most `HOLD_MAX_MS`
-  after its settle. A check is judged only on a read of its box that began after the check was made
+  `hold`, `until`, `busy` while its own window route is out, `retryAt`, and `notice`, what its
+  verdict found missing beside the window its route is out for), made by `addLayoutCheck`: by
+  `applyLayout` before its repaint, after `clearLayoutChecks()` has ended an earlier select's, and
+  by a notice's key (below), each with `seenHold.beginPending(box)`: the repaint reports as seen
+  what the series in hand shows in front, which is the window each session had before the select.
+  `until` is `HOLD_MAX_MS` after the check was made (for a select's, the stage's cap), every check
+  then ends unless its own route is out (its answer ends it), one `setTimeout` per select and per
+  key press (`armLayoutCap`, `layoutCapTimers`) runs a pass at that cap, and a settled hold ends at
+  most `HOLD_MAX_MS` after its settle.
+  A check is judged only on a read of its box that began after the check was made
   and after the box's last layout window route answered, and that applied a status (`layoutUnread`,
   `readForLayout`): a probe asked with `freshProbe.refresh(box, { fresh: true })`, which skips the
   freshness window, never shares a probe that began earlier, and says whether it landed. A probe
@@ -194,18 +199,20 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (`pollHealth`, `liveRefresh`), and take the checks in the order they were made. A pass judges a
   pane with `judgePane` against `liveOfStatus(latestStatus[box])` or, for the Host Shell,
   `liveOfLocal(placesOf(LOCAL_BOX))` (every pane, agent or not), and every way out ends the hold
-  exactly once: the pane no longer docked or on another session, the time up (also while it waits
-  behind another check's route, for a read or for its retry), a verdict with no select (its notice
-  goes to `raiseLayoutNotice`, which shows nothing yet), a failed route, a 409 at or after the cap
-  or a thrown error cancel it; a select gives the hold its window (`setWindow`, always before the
-  route goes out), sends `POST /api/boxes/:id/window` (the Host Shell's `/api/local-shell/window`)
-  with no pane id, and on success settles it and polls (`pollStatusAfter`, whose series the
-  settled hold waits for). Every dropper goes through `dropLayoutCheck`: a pick in its pane's
-  dropdown (`selectTarget`, `createPaneSession`), a window pick in any pane or a jump
+  exactly once: a verdict with no select (its notice, if it has one, goes to `raiseLayoutNotice`),
+  a failed route or a 409 at or after the cap cancel it; a select gives the hold its window
+  (`setWindow`, always before the route goes out), keeps the verdict's notice on the check, sends
+  `POST /api/boxes/:id/window` (the Host Shell's `/api/local-shell/window`) with no pane id, and on
+  success settles it, polls (`pollStatusAfter`, whose series the settled hold waits for) and raises
+  the notice it kept. The pass itself drops a check whose pane is no longer docked or is on another
+  session, whose time is up (also while it waits behind another check's route, for a read or for
+  its retry) or whose turn threw. Every dropper goes through `dropLayoutCheck`: that pass, a pick
+  in its pane's dropdown (`selectTarget`, `createPaneSession`), a window pick in any pane or a jump
   (`jumpToTarget`: a sidebar row, a board card, the switcher) to its box and session
-  (`dropLayoutChecksShowing`), `repaintStage` finding its pane undocked or replaced, the next
-  select, `applyPrevious` and `teardownWorkspace`. A dropped check leaves the map and is never
-  judged or sent again; its hold is cancelled, unless its own route is out. A sent route cannot be
+  (`dropLayoutChecksShowing`), `paneSessionGone`, `repaintStage` finding its pane undocked or
+  replaced, the next select, `applyPrevious` and `teardownWorkspace`. A dropped check leaves the
+  map and is never judged or sent again, and its pane's notice is cleared; its hold is cancelled,
+  unless its own route is out. A sent route cannot be
   recalled and may already have moved the window, so that check is detached (`layoutDetached`):
   its hold stays pending until the route answers, and the answer settles it (success) or cancels
   it, touching no check. So the operator's act wins over every check that has not sent its route;
@@ -223,6 +230,37 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   waits for its read keeps the jump's window in front; a check dropped while its route is out
   keeps its hold until the route answers; two boxes refused with 409 together get at most two
   window selects each in 8 s, and their windows come back once the boxes stop refusing.
+  A check that ends with a notice gives its pane that notice; every other end clears it.
+  `paneNotices` holds the notice of each docked pane by pane id (the `Notice`, and the layout id,
+  slot and saved pane its key creates for), in this window's memory only, so a reload has none.
+  `raiseLayoutNotice` sets it, never for a pane no longer docked or showing another session than the
+  saved one, except the `session` notice: for a pane that still holds the override of the session
+  that is gone it takes the pane to the box's own session, as `paneSessionGone` does, without the
+  corner message. `paneSessionGone` with the pane's check still out on that session raises the
+  `session` notice (`worker` by `WORKER_SESSION_RE`) in place of its corner message; a pane no layout
+  put there keeps the message. `syncPaneNotices()` mounts each entry into its header's `noticeSlot`
+  (by `headerFor` and on every change, no repaint needed) and destroys a view whose header or entry
+  is gone. A notice is cleared when its pane leaves the stage or shows another session than the one
+  it was raised on (the prune in `repaintStage`), when a session or window is picked in that pane's
+  dropdown (`selectTarget`, `createPaneSession`), when another layout or the Previous stage is
+  selected, by its dismiss, and by `teardownWorkspace`. `layoutNotice.ts` is the DOM half
+  (`buildLayoutNotice(notice, { onKey, onDismiss })`): a chip (`button.pane-notice`, `noticeChip`)
+  that opens a popover (`.pane-notice-pop[role="dialog"]`: `noticeSentence`, the key from
+  `noticeKey` and a dismiss), every word by `textContent`. Escape closes it only while the focus is
+  on the chip or in it, and gives the focus back to the chip; a `pointerdown` outside closes it
+  (capture phase, never stopped); nothing moves the focus into it, and it is absolutely placed, so
+  no terminal is covered while it is closed or resized ever. The key is disabled until its promise
+  settles. `pressNoticeKey` sends `layoutsApi.create(layoutId, slot, what)` and nothing else: a 409
+  `nothing to create` counts as done, any other refusal is an error toast and the notice stays. Once
+  done, for a notice still the pane's and a pane still docked, the notice is cleared, the pane gets a
+  new check (`addLayoutCheck`, then `switchPaneSession` to the saved session for a `session`
+  notice, a cap pass and `readForLayout`), and the machinery above reads the box, judges, puts the
+  window in front and raises the next notice: a pane missing its session, its window and its splits
+  takes three presses. No worker's session gets a key. An answer after a sign-out (`layoutEpoch`)
+  does nothing. Pinned by `test/e2e/layouts.spec.ts` (the notice tests: each of the three keys, a
+  key pressed after the thing came back, a worker's session, the key held while its create is out,
+  the clears, dismiss and reload, the popover's Escape and outside press with the terminal's keys
+  and size untouched, three presses).
   The Previous stage is what a select or a click on the logo (`#home`) replaced, so a select is
   never a one-way door. `keepPrevious(before, back)` writes it, from the docked panes and their overrides
   (`dockedOverrides`, what `persistStage` writes too), to `sessionStorage` under

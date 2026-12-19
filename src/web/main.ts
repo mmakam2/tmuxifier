@@ -61,9 +61,10 @@ import { createAgentSwitcher } from './agentSwitcher';
 import { bumpMru, focusedAgentKey, liveRows, parseMru, switcherRows, LOCAL_BOX, LOCAL_SESSION, MRU_STORAGE_KEY, type SwitcherRow } from './agentSwitcherList';
 import { planCommit } from './agentSwitcherCommit';
 import { previewText } from './ansiStrip';
-import type { Layout, LayoutPane } from './layouts';
-import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, liveOfLocal, liveOfStatus, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, shownSessions, stageMatches, type Notice, type PreviousStage } from './layoutsView';
+import { layoutsApi, type Layout, type LayoutPane } from './layouts';
+import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, liveOfLocal, liveOfStatus, noticeKey, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, shownSessions, stageMatches, WORKER_SESSION_RE, type Notice, type PreviousStage } from './layoutsView';
 import { openLayoutsManager, type LayoutsHooks, type PreviousCard } from './layoutsModal';
+import { buildLayoutNotice } from './layoutNotice';
 
 const app = document.getElementById('app')!;
 // Reconcile whatever theme-boot.js stamped pre-paint: applyTheme normalizes
@@ -159,12 +160,14 @@ const ackedSeen = new Map<string, number>();
 // jump is leaving. Every series fetch reports its start and its application.
 const seenHold = createSeenHold();
 // The check of each pane a layout select placed (applyLayout, runLayoutChecks),
-// keyed by pane id, in the order they were made. `hold` is its pending seen
-// hold; `busy` is true while its own window route is out; before `retryAt` (a
-// 409, or a read that applied nothing) nothing reads for it or sends for it. A
-// check waiting for a read of its box that began after it was made, and after
-// the box's last layout window route answered, is also in layoutUnread.
-interface LayoutCheck { layoutId: string; slot: string; saved: LayoutPane; hold: number; until: number; busy: boolean; retryAt: number }
+// or that a notice's key gave a pane again (pressNoticeKey), keyed by pane id,
+// in the order they were made. `hold` is its pending seen hold; `busy` is true
+// while its own window route is out, and `notice` is then what its verdict
+// found missing beside the window it sends for; before `retryAt` (a 409, or a
+// read that applied nothing) nothing reads for it or sends for it. A check
+// waiting for a read of its box that began after it was made, and after the
+// box's last layout window route answered, is also in layoutUnread.
+interface LayoutCheck { layoutId: string; slot: string; saved: LayoutPane; hold: number; until: number; busy: boolean; retryAt: number; notice: Notice | null }
 const layoutChecks = new Map<string, LayoutCheck>();
 const layoutUnread = new Set<LayoutCheck>();
 // How long a check waits after a 409 (setup running) or a read that applied
@@ -180,7 +183,15 @@ const layoutRoutesOut = new Set<string>();
 const layoutDetached = new Map<LayoutCheck, string>();
 // Bumped by teardownWorkspace: an answer or a read of an earlier sign-in does nothing.
 let layoutEpoch = 0;
-let layoutCheckTimer: ReturnType<typeof setTimeout> | null = null;
+// One pass at each cap: a select's checks, and each check a notice's key makes, end HOLD_MAX_MS
+// after they were made.
+const layoutCapTimers = new Set<ReturnType<typeof setTimeout>>();
+// The notice each docked pane shows for what its layout check found missing (layoutNotice.ts),
+// by pane id: the notice, and the layout, slot and saved pane its key creates for. This window's
+// memory only. `noticeViews` is what each header's notice slot holds, and for which entry.
+interface PaneNotice { notice: Notice; layoutId: string; slot: string; saved: LayoutPane }
+const paneNotices = new Map<string, PaneNotice>();
+const noticeViews = new Map<string, { entry: PaneNotice; slot: HTMLElement; view: ReturnType<typeof buildLayoutNotice> }>();
 // The agent switcher (agentSwitcher.ts). Its document listeners live for the
 // page's lifetime, so it is created once (renderDashboard re-runs on re-login).
 // agentMru is the per-browser most-recently-used order of (box, agent pane)
@@ -1487,6 +1498,7 @@ async function startWorker(id: string, t: SessionTarget) {
 // failure is, and rethrown so the row hands its field back.
 async function createPaneSession(id: string, name: string): Promise<void> {
   dropLayoutCheck(id); // the operator moves this pane: a layout select no longer does
+  setPaneNotice(id, null); // nor does its notice stand
   try {
     await api.createSession(boxOfInstance(id), name);
   } catch (e: any) {
@@ -1614,14 +1626,21 @@ async function makeDefaultSession(id: string, t: SessionTarget): Promise<void> {
 // a session killed here or on the box, an override restored from a saved layout
 // after its session ended. Attaching used to recreate it, which left a plain
 // shell on the box under a worker's name. The pane goes back to the box's own
-// session, the one the terminal does create.
+// session, the one the terminal does create. A pane a layout select put on that
+// session, whose check is still out, gets the layout's session notice
+// (raiseLayoutNotice) in place of the corner message; the check ends here
+// (dropLayoutCheck, which detaches one whose window route is out).
 function paneSessionGone(iid: string) {
   const gone = paneSessions.get(iid);
   if (!gone) return;
+  const check = layoutChecks.get(iid);
+  dropLayoutCheck(iid);
   paneSessions.delete(iid);
   closeTab(iid, { keepPane: true });
   if (!panesOf(stageRoot).includes(iid)) return; // a parked pane: nothing to reopen or to say
-  showToast(`${gone} has ended. This pane is back on ${boxFor(iid)?.sessionName || 'web'}.`);
+  const own = boxFor(iid)?.sessionName || 'web';
+  if (check && check.saved.session === gone) raiseLayoutNotice(iid, check, { kind: 'session', session: gone, on: own, worker: WORKER_SESSION_RE.test(gone) });
+  else showToast(`${gone} has ended. This pane is back on ${own}.`);
   repaintStage();
   void pollStatus(); // the list this pane's picker shows still has the old session
 }
@@ -1685,7 +1704,9 @@ async function selectTarget(id: string, t: SessionTarget) {
   // Any other row moves this pane, so what a layout select would still put in front here is
   // dropped first; a window pick moves every pane on that session, so theirs go too. The pick wins
   // over every check that has not sent its route (dropLayoutCheck keeps the hold of one that has).
+  // So does this pane's notice: what the layout found missing is no longer what the pane is for.
   dropLayoutCheck(id);
+  setPaneNotice(id, null);
   if (t.kind === 'window') dropLayoutChecksShowing(boxOfInstance(id), t.session);
   // A start row is an action, not a place: its session is '' until the start answers.
   if (t.kind === 'start') { await startWorker(id, t); return; }
@@ -1812,6 +1833,7 @@ function paneHooks(): PaneHooks {
         built.voiceSlot.append(tabs.get(id)!.voiceMount);
       }
       paneHeaders.set(id, built);
+      syncPaneNotices(); // this pane's notice, if it has one, into the new header's slot
       // Move gesture (spec decision 4): the header's identity strip drags the
       // pane; sidebar rows spawn. dragstart only fires on an actual drag, so
       // the picker and buttons inside stay clickable. dragSourceId is the REAL
@@ -1903,6 +1925,7 @@ function destroyPaneLifecycles() {
 function destroyPaneHeaders() {
   for (const [, h] of paneHeaders) h.destroy();
   paneHeaders.clear();
+  syncPaneNotices(); // a notice's popover holds a document listener too; headerFor mounts it again
 }
 
 // Whether the touch key bar is actually on screen. Phone LAYOUT starts at
@@ -1937,6 +1960,14 @@ function repaintStage() {
   }
   // A pane undocked or replaced since a layout select is no longer that layout's to move.
   for (const iid of [...layoutChecks.keys()]) if (!panesOf(stageRoot).includes(iid)) dropLayoutCheck(iid);
+  // A notice stands while its pane is docked and shows the session it was raised on: the saved
+  // one, or for a session notice the box's own, which the pane went to. Whatever moved the pane
+  // (an undock, a pick, a jump, a Reconnect) took the notice's subject with it. The headers this
+  // repaint builds mount what is left.
+  for (const [iid, e] of [...paneNotices]) {
+    const on = e.notice.kind === 'session' ? e.notice.on : e.saved.session;
+    if (!panesOf(stageRoot).includes(iid) || paneAgentSession(iid) !== on) paneNotices.delete(iid);
+  }
   // Park every tab first so replaceChildren() can't orphan a live terminal.
   for (const t of tabs.values()) stageParking().appendChild(t.el);
   // Phone chrome that only means something with a pane on stage (the pane
@@ -3216,21 +3247,26 @@ function dockSwitcherTarget(boxId: string, session: string) {
   repaintStage();
 }
 
-// The check of a pane a layout select placed: once a read of its box that began after the check
-// was made, and after the box's last layout window route answered, has applied a status, put the
-// window the layout was saved with in front, through the window route a pick in the pane's
-// dropdown uses. judgePane (layoutsView.ts) decides, against the box's status, or for the Host
-// Shell against its pane places (all of them, agent or not: liveOfLocal). Each check holds its
-// box's seen reports from before the select's repaint (seenHold.beginPending), and every way out
-// of a check ends that hold exactly once:
-//   - the pane left the stage or shows another session, the time is up (HOLD_MAX_MS from the
-//     select, unless its own route is out), the verdict needs no select, the route failed, a 409
-//     came at or after the cap, or something threw: cancel;
+// The check of a pane a layout select placed, or that a notice's key gave a pane again
+// (pressNoticeKey): once a read of its box that began after the check was made, and after the
+// box's last layout window route answered, has applied a status, put the window the layout was
+// saved with in front, through the window route a pick in the pane's dropdown uses, and raise the
+// notice of what is missing (raiseLayoutNotice). judgePane (layoutsView.ts) decides, against the
+// box's status, or for the Host Shell against its pane places (all of them, agent or not:
+// liveOfLocal). Each check holds its box's seen reports from before the select's repaint
+// (seenHold.beginPending), and every way out of a check ends that hold exactly once:
+//   - the verdict needs no select, the route failed, or a 409 came at or after the cap: cancel;
 //   - the route put the window in front: settle (the hold then waits for a series fetched after
 //     it that shows that window in front, pollStatusAfter);
-//   - dropped from outside (another select, the Previous stage, a pick or a jump on that session):
-//     the dropper cancels, except for a check whose route is out, which is detached and whose
-//     answer settles or cancels; a teardown cancels them all.
+//   - dropped (dropLayoutCheck), by the pass itself (the pane left the stage or shows another
+//     session, the time is up: HOLD_MAX_MS from when the check was made, unless its own route is
+//     out; or something threw) or from outside (another select, the Previous stage, a pick or a
+//     jump on that session, paneSessionGone, the repaint's prune of an undocked pane): cancel,
+//     except for a check whose own route is out, which is detached and whose route's answer
+//     settles or cancels; a teardown cancels them all.
+// A check that ends with a notice gives its pane that notice (the one its verdict had, for a check
+// that sent a route, once the route has put the window in front); every other end clears the
+// pane's notice.
 // A 409 before the cap leaves the check, and a read that applied nothing leaves its checks,
 // untouched for LAYOUT_RETRY_MS; one timer reads again then.
 // The window is given to the hold before the route is sent (setWindow ignores a settled entry).
@@ -3242,6 +3278,9 @@ function dockSwitcherTarget(boxId: string, session: string) {
 // were made.
 function runLayoutChecks(): void {
   for (const [iid, check] of [...layoutChecks]) {
+    // A turn above can repaint the stage (a session notice moves its pane): a check that ended
+    // meanwhile is not judged, nor is its pane's newer one dropped in its name.
+    if (layoutChecks.get(iid) !== check) continue;
     const box = boxOfInstance(iid);
     try {
       if (!panesOf(stageRoot).includes(iid) || paneAgentSession(iid) !== check.saved.session || (!check.busy && Date.now() >= check.until)) {
@@ -3256,6 +3295,7 @@ function runLayoutChecks(): void {
       if (v.select) {
         seenHold.setWindow(box, check.hold, check.saved.session, v.select);
         check.busy = true;
+        check.notice = v.notice; // raised once the route has put the window in front
         layoutRoutesOut.add(box);
         void selectLayoutWindow(iid, check, v.select);
         continue;
@@ -3314,11 +3354,12 @@ function unreadLayoutChecks(box: string): void {
 }
 
 // A check's window route and what its answer does. The box comes off layoutRoutesOut on every
-// answer. If the check is still the pane's, the answer ends it (a success settles its hold,
-// anything else cancels it), except a 409 before its cap: setup is running there, so the check
-// stays, and it and the box's other checks are read again only after LAYOUT_RETRY_MS. If it was
-// detached meanwhile, the answer ends its hold the same way and touches no check: the pane may
-// have a newer check with a hold of its own. Then the box's remaining checks read the box again.
+// answer. If the check is still the pane's, the answer ends it (a success settles its hold and
+// raises the notice its verdict had, anything else cancels it and clears the pane's notice),
+// except a 409 before its cap: setup is running there, so the check stays, and it and the box's
+// other checks are read again only after LAYOUT_RETRY_MS. If it was detached meanwhile, the answer
+// ends its hold the same way and touches no check and no notice: the pane may have a newer check
+// with a hold of its own. Then the box's remaining checks read the box again.
 async function selectLayoutWindow(iid: string, check: LayoutCheck, windowId: string): Promise<void> {
   const box = boxOfInstance(iid);
   const epoch = layoutEpoch;
@@ -3342,6 +3383,8 @@ async function selectLayoutWindow(iid: string, check: LayoutCheck, windowId: str
     layoutChecks.delete(iid);
     layoutUnread.delete(check);
     endLayoutHold(box, check, answer === 'ok');
+    if (answer === 'ok' && check.notice) raiseLayoutNotice(iid, check, check.notice);
+    else setPaneNotice(iid, null);
   } else if (layoutDetached.delete(check)) endLayoutHold(box, check, answer === 'ok');
   readForLayout(box);
 }
@@ -3357,6 +3400,7 @@ function endLayoutHold(box: string, check: LayoutCheck, ok: boolean): void {
 // A pane's check ends: it leaves the map and is never judged or sent again. Its hold is cancelled,
 // unless its own route is out: a sent route cannot be recalled and may already have moved the
 // window, so the check is detached and the route's answer ends the hold (selectLayoutWindow).
+// The pane's notice goes too: the one place that ends a check with a notice raises it after this.
 // Every dropper goes through here.
 function dropLayoutCheck(iid: string): void {
   const check = layoutChecks.get(iid);
@@ -3365,6 +3409,7 @@ function dropLayoutCheck(iid: string): void {
   layoutUnread.delete(check);
   if (check.busy) layoutDetached.set(check, boxOfInstance(iid));
   else seenHold.cancel(boxOfInstance(iid), check.hold);
+  setPaneNotice(iid, null);
 }
 
 // The checks of every docked pane that shows `session` of `box` end (dropLayoutCheck).
@@ -3374,19 +3419,121 @@ function dropLayoutChecksShowing(box: string, session: string): void {
   }
 }
 
-// Every check ends (dropLayoutCheck), and the cap's pass and the retry timers with them. A route
+// Every check ends (dropLayoutCheck), and the caps' passes and the retry timers with them. A route
 // still out keeps its box in layoutRoutesOut, and a detached check its hold, until it answers.
 function clearLayoutChecks(): void {
   for (const iid of [...layoutChecks.keys()]) dropLayoutCheck(iid);
   layoutUnread.clear();
   for (const t of layoutRetryTimers) clearTimeout(t);
   layoutRetryTimers.clear();
-  if (layoutCheckTimer) clearTimeout(layoutCheckTimer);
-  layoutCheckTimer = null;
+  for (const t of layoutCapTimers) clearTimeout(t);
+  layoutCapTimers.clear();
 }
 
-// What a check found missing on its box. Shown on the pane's header: not yet, so nothing is done.
-function raiseLayoutNotice(_iid: string, _check: LayoutCheck, _notice: Notice): void { /* nothing shown yet */ }
+// A check of `iid` for the pane `saved` of a layout, as a select makes one: a pending seen hold of
+// its box (before any repaint it is made for), waiting for a fresh read, ending HOLD_MAX_MS from
+// now unless its own route is out then. The caller asks for the read (readForLayout) and the pass
+// at the cap (armLayoutCap).
+function addLayoutCheck(iid: string, layoutId: string, slot: string, saved: LayoutPane): LayoutCheck {
+  const check: LayoutCheck = { layoutId, slot, saved, hold: seenHold.beginPending(boxOfInstance(iid)), until: Date.now() + HOLD_MAX_MS, busy: false, retryAt: 0, notice: null };
+  layoutChecks.set(iid, check);
+  layoutUnread.add(check);
+  return check;
+}
+
+// A pass at the cap of the checks made now.
+function armLayoutCap(): void {
+  const timer = setTimeout(() => {
+    layoutCapTimers.delete(timer);
+    runLayoutChecks();
+  }, HOLD_MAX_MS);
+  layoutCapTimers.add(timer);
+}
+
+// What a check found missing becomes its pane's notice, in place of any it had. Never for a pane
+// that has left the stage or that shows another session than the one the layout saved (its notice
+// is cleared instead), except the session notice: that session is gone, so the pane is on the box's
+// own, and a pane that still holds the override is taken there now, as paneSessionGone takes it,
+// with the notice and without the corner message.
+function raiseLayoutNotice(iid: string, check: LayoutCheck, notice: Notice): void {
+  const docked = panesOf(stageRoot).includes(iid);
+  if (!docked || (notice.kind !== 'session' && paneAgentSession(iid) !== check.saved.session)) {
+    setPaneNotice(iid, null);
+    return;
+  }
+  setPaneNotice(iid, { notice, layoutId: check.layoutId, slot: check.slot, saved: check.saved });
+  if (notice.kind === 'session' && paneSessions.get(iid) === notice.session) {
+    paneSessions.delete(iid);
+    closeTab(iid, { keepPane: true });
+    repaintStage();
+    void pollStatus(); // the list this pane's picker shows still has the old session
+  }
+}
+
+// The notice of `iid` becomes `entry` (null: none), and the headers show it without a repaint.
+function setPaneNotice(iid: string, entry: PaneNotice | null): void {
+  if (entry) paneNotices.set(iid, entry);
+  else if (!paneNotices.delete(iid)) return;
+  syncPaneNotices();
+}
+
+function clearPaneNotices(): void {
+  paneNotices.clear();
+  syncPaneNotices();
+}
+
+// Each header's notice slot shows its pane's notice (layoutNotice.ts). A view is kept while its
+// header and its entry are the ones it was built for, else destroyed (its document listener with
+// it) and, for an entry that stands, built again in the header there is now.
+function syncPaneNotices(): void {
+  for (const [iid, m] of [...noticeViews]) {
+    if (paneHeaders.get(iid)?.noticeSlot === m.slot && paneNotices.get(iid) === m.entry) continue;
+    m.view.destroy();
+    m.view.el.remove();
+    noticeViews.delete(iid);
+  }
+  for (const [iid, header] of paneHeaders) {
+    const entry = paneNotices.get(iid);
+    if (!entry || noticeViews.has(iid)) continue;
+    const view = buildLayoutNotice(entry.notice, {
+      ...(noticeKey(entry.notice) ? { onKey: () => pressNoticeKey(iid, entry) } : {}),
+      onDismiss: () => { if (paneNotices.get(iid) === entry) setPaneNotice(iid, null); },
+    });
+    header.noticeSlot.replaceChildren(view.el);
+    noticeViews.set(iid, { entry, slot: header.noticeSlot, view });
+  }
+}
+
+// A notice's key: the layout's create route makes the one missing thing on the box. The request
+// names the layout, the slot and what to create; the server reads the box and decides. A 409
+// `nothing to create` is done too (it is back already); any other refusal is a toast, and the
+// notice stays. Once done the notice goes, the pane of a session notice is put on the session the
+// key made (pane-local, as a pick in its dropdown is), and the pane gets a new check, made as
+// applyLayout makes one: the select's own machinery reads the box, judges the pane, puts its
+// window in front and raises the next notice, if something else is missing. Nothing here reads the
+// box, judges or sends a window route. An answer for a notice that is no longer the pane's
+// (dismissed, replaced, cleared, the pane gone), or that comes after a sign-out, does nothing more.
+async function pressNoticeKey(iid: string, entry: PaneNotice): Promise<void> {
+  const key = noticeKey(entry.notice);
+  if (!key || paneNotices.get(iid) !== entry) return;
+  const epoch = layoutEpoch;
+  try {
+    await layoutsApi.create(entry.layoutId, entry.slot, key.what);
+  } catch (e: any) {
+    if (!(statusOf(e) === 409 && e?.message === 'nothing to create')) {
+      if (epoch === layoutEpoch) showToast(e?.message || 'create failed', 'error');
+      return;
+    }
+  }
+  if (epoch !== layoutEpoch || paneNotices.get(iid) !== entry || !panesOf(stageRoot).includes(iid)) return;
+  setPaneNotice(iid, null);
+  // Before the switch's repaint, as a select makes its checks before its own: what that repaint
+  // reports in front is not yet the saved window.
+  addLayoutCheck(iid, entry.layoutId, entry.slot, entry.saved);
+  if (entry.notice.kind === 'session') switchPaneSession(iid, entry.saved.session);
+  armLayoutCap();
+  readForLayout(boxOfInstance(iid));
+}
 
 // A saved layout's select, from the Layouts manager (layoutsModal.ts): the stage becomes the
 // layout's arrangement in one repaint. layoutsView.ts's planSelect decides which pane each slot
@@ -3438,21 +3585,19 @@ function applyLayout(layout: Layout): void {
   stageRoot = plan.root;
   focusedPaneId = plan.focusedId;
   clearLayoutChecks(); // an earlier select's checks would move these panes too
-  const made: [string, LayoutCheck][] = [];
+  clearPaneNotices(); // and its notices were about that layout
+  const made: string[] = [];
   for (const slot of panesOf(layout.root)) {
     const a = plan.assign[slot];
     if (!a) continue;
-    const box = boxOfInstance(a.iid);
-    const check: LayoutCheck = { layoutId: layout.id, slot, saved: layout.panes[slot], hold: seenHold.beginPending(box), until: Date.now() + HOLD_MAX_MS, busy: false, retryAt: 0 };
-    layoutChecks.set(a.iid, check);
-    layoutUnread.add(check);
-    made.push([a.iid, check]);
+    addLayoutCheck(a.iid, layout.id, slot, layout.panes[slot]);
+    made.push(a.iid);
   }
   repaintStage();
   // One fresh read per box (readForLayout); a box with a layout window route still out reads once
   // that route answers.
-  for (const box of new Set(made.map(([iid]) => boxOfInstance(iid)))) readForLayout(box);
-  layoutCheckTimer = setTimeout(runLayoutChecks, HOLD_MAX_MS);
+  for (const box of new Set(made.map((iid) => boxOfInstance(iid)))) readForLayout(box);
+  armLayoutCap();
   if (plan.dropped.length > 0) {
     const gone = [...new Set(plan.dropped.map((slot) => layout.panes[slot]?.boxName).filter((n): n is string => !!n))];
     showToast(droppedLine(layout.name, gone, Object.keys(plan.assign).length, panesOf(layout.root).length));
@@ -3489,11 +3634,13 @@ function readPrevious(): PreviousStage | null {
 // same two rules as applyLayout: nothing here touches a box (no PATCH, no create route, the
 // sessions are pane-local overrides), and a docked pane that leaves the stage is closed with a
 // release. A pane whose terminal is on another session than the kept one has it closed first, or
-// ensureTab would reuse it; a pane with no terminal opens on the repaint. No checks, no notices.
+// ensureTab would reuse it; a pane with no terminal opens on the repaint. No checks, no notices:
+// the notices of the layout being left go with it.
 function applyPrevious(): void {
   const prev = readPrevious();
   if (!prev) return;
   clearLayoutChecks(); // a check of the layout being left must not move a pane the kept stage keeps
+  clearPaneNotices();
   if (!sameArrangement(keptShown(prev), stageShown())) keepPrevious(null, true);
   const kept = new Set(panesOf(prev.root));
   // keepPane: the stage is replaced below, so closeTab must not undock (and repaint) one by one.
@@ -5848,6 +5995,7 @@ function teardownWorkspace(): void {
   layoutDetached.clear();
   layoutRoutesOut.clear();
   layoutEpoch += 1;
+  clearPaneNotices(); // a key's answer still out finds the epoch moved on too
   agentMailEnabled = false; // a signed-out page offers no messaging; the next sign-in reads it again
   agentSwitcher?.cancel(); // body-mounted, so the #app re-render would not drop it
   lastFocusPair = '';

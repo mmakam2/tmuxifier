@@ -246,7 +246,7 @@ export interface PaneHeaderActions {
 // recording. Action buttons are fixed at build time: refresh/undock
 // availability changes only on a full stage repaint, never mid-poll.
 export function buildPaneHeader(model: PaneHeaderModel, actions: PaneHeaderActions = {}): {
-  el: HTMLElement; voiceSlot: HTMLElement; lifecycleSlot: HTMLElement; refreshBtn: HTMLButtonElement | null;
+  el: HTMLElement; voiceSlot: HTMLElement; lifecycleSlot: HTMLElement; noticeSlot: HTMLElement; refreshBtn: HTMLButtonElement | null;
   update(m: PaneHeaderModel): void;
   // Tears down the picker's document-level click listener. Every caller that
   // discards this header — a stage repaint, workspace teardown on logout/
@@ -293,12 +293,17 @@ export function buildPaneHeader(model: PaneHeaderModel, actions: PaneHeaderActio
   identity.className = 'pane-header-id';
   identity.append(dot, title, target, ...(picker ? [picker.el] : []), lifecycleSlot);
 
+  // Mount point for a layout's notice (layoutNotice.ts), filled and emptied by main.ts: first in
+  // the actions, beside the state chip. The same seam as the lifecycle and voice slots, so update()
+  // never touches what is in it.
+  const noticeSlot = document.createElement('span');
+  noticeSlot.className = 'pane-notice-slot';
   const chip = document.createElement('span');
   const voiceSlot = document.createElement('span');
   voiceSlot.className = 'pane-voice-slot';
   const acts = document.createElement('div');
   acts.className = 'pane-header-actions';
-  acts.append(chip, voiceSlot);
+  acts.append(noticeSlot, chip, voiceSlot);
 
   // Reconnect kills the pane's tmux session, so its click policy is arm-then-fire
   // and lives with the caller (main.ts owns the armed id, which has to survive a
@@ -350,5 +355,5 @@ export function buildPaneHeader(model: PaneHeaderModel, actions: PaneHeaderActio
     }
   };
   update(model);
-  return { el, voiceSlot, lifecycleSlot, refreshBtn, update, destroy: () => picker?.destroy(), closePicker: () => picker?.close() };
+  return { el, voiceSlot, lifecycleSlot, noticeSlot, refreshBtn, update, destroy: () => picker?.destroy(), closePicker: () => picker?.close() };
 }
