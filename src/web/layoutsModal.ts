@@ -4,7 +4,9 @@
 // A card shows the layout's name, its chips (ON STAGE, the boxes gone), a small preview of its
 // split and a meta line; its select key brings the layout onto the stage, ✎ turns it into a
 // small form (rename, replace with the current stage, cancel, save) and ✕ deletes it on a second
-// press (arming.ts).
+// press (arming.ts). The first card, when there is one, is the Previous stage: what the last select
+// or the logo replaced, as this browser tab keeps it (`hooks.previous`). It has no ✎ or ✕, and its
+// select key puts that stage back (`hooks.onSelectPrevious`).
 //
 // What a card says comes from the pure half (layoutsView.ts: `cardOf`, `previewOf`, `unreadLine`);
 // what the stage is, from the hooks main.ts passes in. The list is fetched on open and after every
@@ -17,15 +19,16 @@
 // every one is set with `textContent` (or as an attribute value), never as markup. Pinned end to
 // end by test/e2e/layouts.spec.ts.
 import { layoutsApi, type Layout, type LayoutDraft, type LayoutPane, type LayoutShape } from './layouts';
-import { cardOf, previewOf, unreadLine, type PreviewNode } from './layoutsView';
-import type { PaneNode } from './stageLayout';
+import { cardOf, LAYOUT_NAME_MAX, previewOf, previousMeta, unreadLine, type PreviewNode } from './layoutsView';
+import { boxOfInstance, panesOf, type PaneNode } from './stageLayout';
 import { el, openModal } from './dom';
 import { registerModal } from './modalRegistry';
 import { armReduce, ARM_MS, IDLE, type ArmEvent, type ArmState } from './arming';
 import { statusOf } from './http';
 
-/** The Previous stage card's arrangement: the stage tree, each docked pane's session, and the
- *  layout it was replaced by (null for the logo click). */
+/** The Previous stage card's arrangement: the stage tree of pane ids, the session each of its
+ *  panes shows (its override, else the box's own), and the layout it was replaced by (null for
+ *  the logo click). */
 export interface PreviousCard { root: PaneNode; sessions: Record<string, string>; before: string | null }
 
 export interface LayoutsHooks {
@@ -102,14 +105,16 @@ function previewEl(node: PreviewNode): HTMLElement {
   return prev;
 }
 
+interface EditState { id: string; name: string; from: string; stage: LayoutDraft | null }
+
 export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
   let list: Layout[] = [];
   let loaded = false;
   let closed = false;
   let busy = false;
-  // The card whose edit form is open: the name typed so far, and the stage a Replace took (null
-  // until Replace is pressed; nothing is written before Save).
-  let editing: { id: string; name: string; stage: LayoutDraft | null } | null = null;
+  // The card whose edit form is open: the name typed so far, the name the form started from, and
+  // the stage a Replace took (null until Replace is pressed; nothing is written before Save).
+  let editing: EditState | null = null;
   let arm: ArmState = IDLE;
   let armTimer: number | null = null;
   const delKeys = new Map<string, HTMLButtonElement>();
@@ -122,7 +127,7 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
   const head = el('div', { class: 'pve-head' }, [textEl('h2', '', 'Layouts'), closeKey]);
   const nameInput = el('input', {
     type: 'text', class: 'layouts-name', 'aria-label': 'Layout name', placeholder: 'Name this stage…',
-    autocomplete: 'off', spellcheck: 'false',
+    autocomplete: 'off', spellcheck: 'false', maxlength: String(LAYOUT_NAME_MAX),
   });
   const saveKey = el('button', { type: 'submit', class: 'layouts-save-key' });
   saveKey.textContent = 'Save';
@@ -194,7 +199,7 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     if (arm.armed !== null && !(e.target as Element | null)?.closest?.('.layout-del')) armDispatch({ type: 'dismiss' });
   });
 
-  function draftAsLayout(draft: LayoutDraft): Pick<Layout, 'root' | 'panes'> {
+  function draftAsLayout(draft: Pick<LayoutDraft, 'root' | 'panes'>): Pick<Layout, 'root' | 'panes'> {
     const panes: Record<string, LayoutPane> = {};
     for (const [slot, p] of Object.entries(draft.panes)) {
       panes[slot] = { box: p.box, boxName: labelOf(p.box) ?? p.box, session: p.session, window: null, splits: null };
@@ -220,7 +225,7 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     edit.addEventListener('click', () => {
       // One form at a time: another card's open form goes back to its card, unsaved.
       const before = editing?.id;
-      editing = { id: layout.id, name: layout.name, stage: null };
+      editing = { id: layout.id, name: layout.name, from: layout.name, stage: null };
       if (before !== undefined && before !== layout.id) redrawCard(before);
       const rename = redrawCard(layout.id)?.querySelector<HTMLInputElement>('.layout-rename');
       rename?.focus();
@@ -234,10 +239,13 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     card.append(pick, el('span', { class: 'layout-keys' }, [edit, del]));
   }
 
-  function editCard(card: HTMLElement, layout: Layout, state: { id: string; name: string; stage: LayoutDraft | null }) {
+  function editCard(card: HTMLElement, layout: Layout, state: EditState) {
     card.classList.add('editing');
     const form = el('form', { class: 'layout-edit-form' });
-    const rename = el('input', { type: 'text', class: 'layout-rename', 'aria-label': `Rename ${layout.name}`, autocomplete: 'off', spellcheck: 'false' });
+    const rename = el('input', {
+      type: 'text', class: 'layout-rename', 'aria-label': `Rename ${layout.name}`, autocomplete: 'off', spellcheck: 'false',
+      maxlength: String(LAYOUT_NAME_MAX),
+    });
     rename.value = state.name;
     rename.addEventListener('input', () => { state.name = rename.value; });
     let prev = previewEl(previewOf(state.stage ? draftAsLayout(state.stage) : layout, labelOf));
@@ -264,6 +272,28 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     card.append(form);
   }
 
+  // The Previous stage: its cells name each pane's box and session, and its one key puts it back.
+  function previousCardEl(prev: PreviousCard): HTMLElement {
+    const card = el('div', { class: 'layout-card previous' });
+    const pick = el('button', { type: 'button', class: 'layout-pick', 'aria-label': 'Open previous stage' });
+    selectable.set(pick, true);
+    const iids = panesOf(prev.root);
+    const panes: LayoutDraft['panes'] = {};
+    for (const iid of iids) panes[iid] = { box: boxOfInstance(iid), session: prev.sessions[iid] ?? '' };
+    pick.append(
+      el('span', { class: 'layout-card-head' }, [textEl('span', 'layout-name', 'Previous stage')]),
+      previewEl(previewOf(draftAsLayout({ root: prev.root, panes }), labelOf)),
+      textEl('span', 'layout-meta', previousMeta(iids.length, prev.before)),
+    );
+    pick.addEventListener('click', selectPrevious);
+    card.append(pick);
+    return card;
+  }
+  // Read once: the card is this tab's own, so a reload of the list never rebuilds it, and a key
+  // that has the focus keeps it. Shown before the list is in, and whether or not it comes.
+  const previous = hooks.previous();
+  const previousCard = previous ? previousCardEl(previous) : null;
+
   function cardEl(layout: Layout): HTMLElement {
     const card = el('div', { class: 'layout-card', 'data-layout-id': layout.id });
     if (editing?.id === layout.id) editCard(card, layout, editing);
@@ -287,8 +317,9 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     arm = IDLE;
     clearArmTimer();
     if (editing && !list.some((l) => l.id === editing?.id)) editing = null;
-    if (list.length === 0) grid.replaceChildren(textEl('p', 'layouts-empty', 'No saved layouts yet. Name the stage above and save it.'));
-    else grid.replaceChildren(...list.map(cardEl));
+    for (const node of [...grid.children]) if (node !== previousCard) node.remove();
+    if (list.length === 0) grid.append(textEl('p', 'layouts-empty', 'No saved layouts yet. Name the stage above and save it.'));
+    else grid.append(...list.map(cardEl));
     syncKeys();
   }
 
@@ -327,11 +358,13 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     }
   }
 
-  async function commitEdit(layout: Layout, state: { id: string; name: string; stage: LayoutDraft | null }) {
+  async function commitEdit(layout: Layout, state: EditState) {
     if (busy) return;
     const patch: { name?: string; stage?: LayoutDraft } = {};
-    // Only what this form changed: a name another browser gave meanwhile is not written back.
-    if (state.name !== layout.name) patch.name = state.name;
+    // Only what this form changed. The name is compared with the one the form started from, not
+    // with `layout`: a reload rebuilds an open form from the fresh record, and a name another
+    // browser gave meanwhile is not written back.
+    if (state.name !== state.from) patch.name = state.name;
     if (state.stage) patch.stage = state.stage;
     if (patch.name === undefined && patch.stage === undefined) {
       editing = null;
@@ -404,9 +437,17 @@ export function openLayoutsManager(hooks: LayoutsHooks): { close(): void } {
     hooks.onSelect(record);
   }
 
+  // Nothing to fetch: the Previous stage is this tab's own, and main.ts reads it again to apply it.
+  function selectPrevious() {
+    if (busy) return;
+    close();
+    hooks.onSelectPrevious();
+  }
+
   nameInput.addEventListener('input', () => syncKeys());
   saveRow.addEventListener('submit', (e) => { e.preventDefault(); void saveStage(); });
 
+  if (previousCard) grid.append(previousCard);
   syncKeys();
   // With panes on the stage the window opens in the name field; otherwise on the first card's
   // select key once the list is in (until then openModal's first focusable, the close key).

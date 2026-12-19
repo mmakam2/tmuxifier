@@ -109,20 +109,35 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `previewOf` the tree a preview draws (a cell's title is the live label, the saved name for a box that
   is gone, `Host Shell`; its second line is `api › 2 logs`, `api › 2`, `api`, or the window alone for
   the Host Shell; a slot with no pane in the layout is a `gone` cell with no words, and `cardOf`
-  leaves it out of its counts). `agoText`, `unreadLine` and `droppedLine` word the rest. None reads a
-  clock: `nowMs` is passed in. Every string is shown with `textContent`, and a name is returned as
+  leaves it out of its counts). `agoText`, `unreadLine` and `droppedLine` word the rest. The Previous
+  stage is the last four: `encodePrevious(payload, before)` wraps what `serialize` wrote for the stage
+  with the name of the layout that replaced it (`null` for the logo); `decodePrevious(raw,
+  knownBoxes)` reads it back as untrusted text and never throws: `null` for nothing stored, for
+  anything that is not a v3 stage so wrapped, for a leaf that is not a pane id (`${box}#${n}`, each
+  once) and when no box is left (it prunes through `restore`), and it keeps a session only for a pane
+  in the tree whose name passes `isSwitchableSession`, as the boot restore does, and `before` cut to
+  `LAYOUT_NAME_MAX` (48, the server's name limit, also the name fields' `maxlength`);
+  `sameArrangement` compares two arrangements by orientation, nesting, pane ids and each pane's
+  override, never the dividers; `previousMeta` words the card (`2 panes · before Morning`,
+  `1 pane · before the dashboard`). None reads a clock: `nowMs` is passed in. Every string is shown with `textContent`, and a name is returned as
   written. The words and the rules are pinned by `test/layoutsView.test.js`.
   `layoutsModal.ts` is the DOM half, `openLayoutsManager(hooks)`: the manager the sidebar's
   `#layouts` key opens (`openModal` on `document.body`, registered with `modalRegistry.ts`), a save
   row (`.layouts-name` and `.layouts-save-key`, the view's one commit key, disabled while the stage
   or the name is empty; Enter in the field saves), a `role="status"` line for errors and the
   `unreadLine` of a save, and a grid of `.layout-card`s in the server's order, two a row and one
-  once the modal is under 560px wide. A card's `.layout-pick` wraps the name, the chips (`ON STAGE`
+  once the modal is under 560px wide. The first card, when `hooks.previous()` gives one, is
+  `.layout-card.previous`, `Previous stage`: read once at open and shown before the list is in (a
+  reload of the list never rebuilds it), its cells the box label and the session each pane shows,
+  its meta `previousMeta`, a dashed edge, no ✎ or ✕, and one key (`Open previous stage`) that closes
+  the window and calls `hooks.onSelectPrevious`, disabled like the others while a select or a write
+  is out. A card's `.layout-pick` wraps the name, the chips (`ON STAGE`
   when `hooks.matches`, `N BOX(ES) GONE`), the `previewOf` preview (cells in proportion, a hatched
   cell for a box that is gone, tmux's splits as dashed lines) and the `cardOf` meta; it is disabled,
   with a title saying why, when no box of the layout is left. ✎ turns the card into a form (rename,
   `Replace with current stage`, which redraws the preview from the stage and writes nothing, Cancel,
-  Save, which sends only what the form changed); ✕ arms on the first press and deletes on the second
+  Save, which sends only what the form changed: the name only when it differs from the one the form
+  started from, since a reload rebuilds an open form from the fresh record); ✕ arms on the first press and deletes on the second
   (`arming.ts`). The list is fetched on open and after every write. A select fetches it again and
   hands the record of that id from the fresh list to `hooks.onSelect`, after the window has closed;
   an id the fresh list lacks, or an edit answered 404, reads `That layout no longer exists.` with the
@@ -137,7 +152,21 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   override (none for the box's own session or the Host Shell), and repaints once; a layout with
   boxes gone ends with a `droppedLine` toast. It never writes a box or calls a create route: what
   it sends a box is what opening a pane sends. `layoutsHooks()` gives the manager the stage
-  (`draftOfStage`, `stageMatches` over `paneAgentSession`).
+  (`draftOfStage`, `stageMatches` over `paneAgentSession`) and the Previous stage.
+  The Previous stage is what a select or a click on the logo (`#home`) replaced, so a select is
+  never a one-way door. `keepPrevious(before)` writes it, from the docked panes and their overrides
+  (`dockedOverrides`, what `persistStage` writes too), to `sessionStorage` under
+  `PREVIOUS_STAGE_KEY` (`tmuxifier.previousStage`): per browser tab, kept across a reload, never
+  sent to the server; nothing for an empty stage, and a storage that is full or blocked loses the
+  card, never the select. `applyLayout` calls it first, with the layout's name, unless the layout is
+  the stage already; the `#home` handler calls it with `null` before it empties the stage. The
+  `previous` hook is the decoded value with every pane's session filled in (its override, else the
+  box's own), or `null` when it is `sameArrangement` as the stage. `applyPrevious()` carries the
+  card's select out: it keeps the stage it replaces (with `null`) when that differs, closes the
+  docked panes the kept stage does not have with a release, closes the terminal of a kept pane that
+  is on another session, sets the overrides as the boot restore does (none for the Host Shell), and
+  repaints once. Like `applyLayout` it never writes a box or calls a create route; it raises no
+  notice and starts no check.
 - **Phone** — `phoneMode.ts` (`(max-width: 720px)` flag, drawer, `--vvh` = `vv.height * vv.scale`,
   `kb-open`; the drawer closes only on controls in `CLOSES_DRAWER`), `touchKeys.ts` (touch bar,
   `(pointer: coarse)` only, fits a 344px viewport; keys fire on `pointerdown` + `preventDefault`;

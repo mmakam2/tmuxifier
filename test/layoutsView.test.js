@@ -3,7 +3,9 @@ import {
   draftOfStage, stageMatches, planSelect, SLOTS,
   WORKER_SESSION_RE, liveOfStatus, liveOfLocal, judgePane, noticeChip, noticeSentence, noticeKey,
   cardOf, previewOf, agoText, unreadLine, droppedLine,
+  PREVIOUS_STAGE_KEY, encodePrevious, decodePrevious, sameArrangement, previousMeta,
 } from '../src/web/layoutsView.ts';
+import { serialize } from '../src/web/stageLayout.ts';
 
 const row = (children, ratios = children.map(() => 1 / children.length)) => ({ orientation: 'row', children, ratios });
 const col = (children, ratios = children.map(() => 1 / children.length)) => ({ orientation: 'column', children, ratios });
@@ -561,4 +563,70 @@ test('a preview of a slot the layout has no pane for is a cell that is gone, and
   expect(pv.children[0]).toMatchObject({ kind: 'cell', slot: 'p1', title: 'web01', gone: false });
   expect(pv.children[1]).toEqual({ kind: 'cell', slot: 'p2', title: '', sub: '', gone: true, shape: null });
   expect(cardOf(layout, [{ id: 'a', label: 'web01' }], 0).meta).toBe('1 pane · 1 box · saved just now');
+});
+
+test('the previous stage round-trips, prunes boxes that are gone, and is nothing when none is left', () => {
+  const payload = JSON.stringify({ v: 3, root: { orientation: 'row', children: ['a#1', 'gone#1'], ratios: [0.5, 0.5] }, focusedId: 'gone#1', sessions: { 'a#1': 'api' } });
+  expect(decodePrevious(encodePrevious(payload, 'Morning'), ['a'])).toEqual({ root: 'a#1', focusedId: 'a#1', sessions: { 'a#1': 'api' }, before: 'Morning' });
+  expect(decodePrevious(encodePrevious(payload, null), [])).toBeNull();
+  for (const raw of [null, '', 'not json', '{}']) expect(decodePrevious(raw, ['a'])).toBeNull();
+});
+test('two arrangements are the same when shape and sessions are, whatever the dividers', () => {
+  const a = { root: { orientation: 'row', children: ['a#1', 'b#1'], ratios: [0.5, 0.5] }, sessions: { 'a#1': 'api' } };
+  expect(sameArrangement(a, { ...a, root: { ...a.root, ratios: [0.7, 0.3] } })).toBe(true);
+  expect(sameArrangement(a, { ...a, sessions: {} })).toBe(false);
+  expect(sameArrangement(a, { root: null, sessions: {} })).toBe(false);
+});
+test('the words under the card', () => {
+  expect(previousMeta(2, 'Morning')).toBe('2 panes · before Morning');
+  expect(previousMeta(1, null)).toBe('1 pane · before the dashboard');
+});
+test('the previous stage is kept under its own key, from what serialize writes', () => {
+  expect(PREVIOUS_STAGE_KEY).toBe('tmuxifier.previousStage');
+  const root = row(['a#1', col(['b#2', '__local__#1'])], [0.6, 0.4]);
+  expect(decodePrevious(encodePrevious(serialize(root, 'b#2', { 'b#2': 'logs' }), null), ['a', 'b', '__local__']))
+    .toEqual({ root, focusedId: 'b#2', sessions: { 'b#2': 'logs' }, before: null });
+});
+test('what sessionStorage holds is untrusted: anything that is not a previous stage is nothing, and a decode never throws', () => {
+  const stage = serialize('a#1', 'a#1', {});
+  const wrap = (o) => JSON.stringify(o);
+  for (const raw of [
+    'null', '[]', '42', '"text"', wrap({ stage: 5, before: null }), wrap({ before: null }),
+    wrap({ stage: 'not json', before: null }), wrap({ stage: stage, before: 7 }), wrap({ stage: stage, before: {} }),
+    wrap({ stage: JSON.stringify({ v: 2, root: 'a', focusedId: 'a' }), before: null }),
+    wrap({ stage: JSON.stringify({ v: 3, root: null, focusedId: null, sessions: {} }), before: null }),
+    wrap({ stage: JSON.stringify({ v: 3, root: { orientation: 'diagonal', children: ['a#1'] } }), before: null }),
+    wrap({ stage: JSON.stringify({ v: 3, root: row(['a#1', 'a#1']) }), before: null }),
+    wrap({ stage: JSON.stringify({ v: 3, root: row(['a#1', 'a']) }), before: null }),
+    wrap({ stage: JSON.stringify({ v: 3, root: 'a#0' }), before: null }),
+  ]) {
+    expect(() => decodePrevious(raw, ['a'])).not.toThrow();
+    expect(decodePrevious(raw, ['a'])).toBeNull();
+  }
+});
+test('a previous stage keeps a session only for a pane in the tree, and only one the stage accepts as an override', () => {
+  const sessions = { 'a#1': 'api', 'a#2': 'bad name', 'b#1': 'web', 'gone#1': 'db', 'x#9': 'x', 'a#3': 7 };
+  const payload = JSON.stringify({ v: 3, root: row(['a#1', 'a#2', 'b#1', 'gone#1']), focusedId: 'b#1', sessions });
+  expect(decodePrevious(encodePrevious(payload, 'Lab'), ['a', 'b'])?.sessions).toEqual({ 'a#1': 'api', 'b#1': 'web' });
+  const long = JSON.stringify({ v: 3, root: 'a#1', focusedId: 'a#1', sessions: { 'a#1': 'x'.repeat(65) } });
+  expect(decodePrevious(encodePrevious(long, null), ['a'])?.sessions).toEqual({});
+});
+test('the name a previous stage was replaced by is cut to the layout name limit', () => {
+  const stage = serialize('a#1', 'a#1', {});
+  expect(decodePrevious(encodePrevious(stage, 'n'.repeat(60)), ['a'])?.before).toBe('n'.repeat(48));
+  expect(decodePrevious(encodePrevious(stage, 'Morning'), ['a'])?.before).toBe('Morning');
+});
+test('two arrangements differ by a leaf, its place, its orientation or a session it shows', () => {
+  const a = { root: row(['a#1', col(['b#1', 'c#1'])]), sessions: { 'b#1': 'logs' } };
+  expect(sameArrangement(a, { root: row(['a#1', col(['b#1', 'c#1'], [0.3, 0.7])], [0.8, 0.2]), sessions: { 'b#1': 'logs' } })).toBe(true);
+  expect(sameArrangement(a, { root: row(['a#1', col(['c#1', 'b#1'])]), sessions: a.sessions })).toBe(false);
+  expect(sameArrangement(a, { root: row(['a#1', row(['b#1', 'c#1'])]), sessions: a.sessions })).toBe(false);
+  expect(sameArrangement(a, { root: col(['a#1', col(['b#1', 'c#1'])]), sessions: a.sessions })).toBe(false);
+  expect(sameArrangement(a, { root: row(['a#2', col(['b#1', 'c#1'])]), sessions: a.sessions })).toBe(false);
+  expect(sameArrangement(a, { root: row(['a#1', 'b#1']), sessions: a.sessions })).toBe(false);
+  expect(sameArrangement(a, { ...a, sessions: { 'b#1': 'web' } })).toBe(false);
+  expect(sameArrangement(a, { ...a, sessions: { 'b#1': 'logs', 'a#1': 'api' } })).toBe(false);
+  // A session of a pane that is not in the tree is not part of the arrangement.
+  expect(sameArrangement(a, { ...a, sessions: { 'b#1': 'logs', 'z#1': 'api' } })).toBe(true);
+  expect(sameArrangement({ root: null, sessions: {} }, { root: null, sessions: {} })).toBe(false);
 });

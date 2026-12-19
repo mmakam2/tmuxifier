@@ -62,8 +62,8 @@ import { bumpMru, focusedAgentKey, liveRows, parseMru, switcherRows, LOCAL_BOX, 
 import { planCommit } from './agentSwitcherCommit';
 import { previewText } from './ansiStrip';
 import type { Layout } from './layouts';
-import { draftOfStage, droppedLine, planSelect, stageMatches } from './layoutsView';
-import { openLayoutsManager, type LayoutsHooks } from './layoutsModal';
+import { decodePrevious, draftOfStage, droppedLine, encodePrevious, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, stageMatches, type PreviousStage } from './layoutsView';
+import { openLayoutsManager, type LayoutsHooks, type PreviousCard } from './layoutsModal';
 
 const app = document.getElementById('app')!;
 // Reconcile whatever theme-boot.js stamped pre-paint: applyTheme normalizes
@@ -1244,15 +1244,20 @@ function teardownDash() {
 // the renderer; undocked tabs return to parking. Parking is display:none —
 // the same keep-alive contract as the old display:none tab toggling.
 
-function persistStage() {
-  // Only DOCKED panes' overrides are persisted: the layout payload describes the
-  // stage, and a parked instance is not on it.
+// Only DOCKED panes' overrides: the layout payload describes the stage, and a
+// parked instance is not on it. What the stage persists and what the Previous
+// stage keeps.
+function dockedOverrides(): Record<string, string> {
   const sessions: Record<string, string> = {};
   for (const iid of panesOf(stageRoot)) {
     const s = paneSessions.get(iid);
     if (s) sessions[iid] = s;
   }
-  localStorage.setItem(STAGE_LAYOUT_KEY, serialize(stageRoot, focusedPaneId, sessions));
+  return sessions;
+}
+
+function persistStage() {
+  localStorage.setItem(STAGE_LAYOUT_KEY, serialize(stageRoot, focusedPaneId, dockedOverrides()));
 }
 
 function stageGrid(): HTMLElement { return app.querySelector('.stage-grid') as HTMLElement; }
@@ -2154,6 +2159,7 @@ async function renderDashboard() {
   // via the same repaint path as undocking each pane by hand.
   app.querySelector('#home')!.addEventListener('click', () => {
     if (stageRoot == null) return; // already home
+    keepPrevious(null); // the Layouts manager's Previous stage card puts it back
     stageRoot = null;
     focusedPaneId = null;
     repaintStage();
@@ -3195,6 +3201,9 @@ function applyLayout(layout: Layout): void {
     showToast(`${layout.name}: none of its boxes is in Tmuxifier any more.`, 'error');
     return;
   }
+  // Before anything changes: what this select replaces becomes the Previous stage, unless it is
+  // this layout already (a select of the layout on the stage replaces nothing).
+  if (!stageMatches(layout, stageRoot, paneAgentSession)) keepPrevious(layout.name);
   // keepPane: the stage is replaced below, so closeTab must not undock (and repaint) one by one.
   for (const iid of plan.release) {
     closeTab(iid, { keepPane: true, release: true });
@@ -3214,15 +3223,73 @@ function applyLayout(layout: Layout): void {
   }
 }
 
-// What the Layouts manager asks of the stage. The Previous stage card has no source yet.
+// The Previous stage (layoutsView.ts): the stage a select or the logo is about to replace, kept in
+// this tab's sessionStorage, so a reload keeps it and another tab has its own; never sent to the
+// server. Nothing for an empty stage. Storage can be full or blocked: that loses the card, never
+// the select or the logo click that called this.
+function keepPrevious(before: string | null): void {
+  if (stageRoot == null) return;
+  try {
+    sessionStorage.setItem(PREVIOUS_STAGE_KEY, encodePrevious(serialize(stageRoot, focusedPaneId, dockedOverrides()), before));
+  } catch { /* storage full or blocked */ }
+}
+
+// What this tab kept, pruned of the boxes that are gone; null when nothing usable is there.
+function readPrevious(): PreviousStage | null {
+  let raw: string | null = null;
+  try { raw = sessionStorage.getItem(PREVIOUS_STAGE_KEY); } catch { /* storage blocked */ }
+  return decodePrevious(raw, [...allBoxes.map((b) => b.id), LOCAL_BOX]);
+}
+
+// The Previous stage card's select: the kept stage comes back in one repaint, set as the boot
+// restore sets the stage of the last visit, and the stage it replaces is kept in its place. The
+// same two rules as applyLayout: nothing here touches a box (no PATCH, no create route, the
+// sessions are pane-local overrides), and a docked pane that leaves the stage is closed with a
+// release. A pane whose terminal is on another session than the kept one has it closed first, or
+// ensureTab would reuse it; a pane with no terminal opens on the repaint. No checks, no notices.
+function applyPrevious(): void {
+  const prev = readPrevious();
+  if (!prev) return;
+  if (!sameArrangement(prev, { root: stageRoot, sessions: dockedOverrides() })) keepPrevious(null);
+  const kept = new Set(panesOf(prev.root));
+  // keepPane: the stage is replaced below, so closeTab must not undock (and repaint) one by one.
+  for (const iid of panesOf(stageRoot)) {
+    if (kept.has(iid)) continue;
+    closeTab(iid, { keepPane: true, release: true });
+    paneSessions.delete(iid);
+  }
+  for (const iid of kept) {
+    const session = isLocalPane(iid) ? undefined : prev.sessions[iid];
+    if (tabs.has(iid) && attachedSession(iid) !== (session ?? (boxFor(iid)?.sessionName || 'web'))) closeTab(iid, { keepPane: true });
+    if (session === undefined) paneSessions.delete(iid);
+    else paneSessions.set(iid, session);
+  }
+  stageRoot = prev.root;
+  focusedPaneId = prev.focusedId;
+  repaintStage();
+}
+
+// The Previous stage card: null when nothing is kept or it is the stage already. Each pane's
+// session is the one it shows: its override, else the box's own (`local` for the Host Shell).
+function previousCard(): PreviousCard | null {
+  const prev = readPrevious();
+  if (!prev || sameArrangement(prev, { root: stageRoot, sessions: dockedOverrides() })) return null;
+  const sessions: Record<string, string> = {};
+  for (const iid of panesOf(prev.root)) {
+    sessions[iid] = isLocalPane(iid) ? LOCAL_SESSION : prev.sessions[iid] ?? (boxFor(iid)?.sessionName || 'web');
+  }
+  return { root: prev.root, sessions, before: prev.before };
+}
+
+// What the Layouts manager asks of the stage.
 function layoutsHooks(): LayoutsHooks {
   return {
     boxes: () => allBoxes.map((b) => ({ id: b.id, label: b.label })),
     stageDraft: () => draftOfStage(stageRoot, focusedPaneId, paneAgentSession),
     matches: (l) => stageMatches(l, stageRoot, paneAgentSession),
-    previous: () => null,
+    previous: previousCard,
     onSelect: applyLayout,
-    onSelectPrevious: () => {},
+    onSelectPrevious: applyPrevious,
     toast: showToast,
   };
 }

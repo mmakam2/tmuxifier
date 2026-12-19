@@ -7,7 +7,8 @@ import { onBox } from './agentPaneBox';
 // Fixture facts (test/e2e/global-setup.js): `localhost` and `db-primary` are two ssh names for one
 // fixture tmux server, and both are configured on the same session, so their panes show one
 // session. Every test deletes the layouts it made in a `finally`, and no other spec makes layouts,
-// so the manager lists only the current test's.
+// so the manager lists only the current test's. The Previous stage is kept in the tab's
+// `sessionStorage`, and every test has a page of its own, so each starts with none.
 
 const configured = process.env.E2E_BOX_SESSION!;
 
@@ -132,9 +133,10 @@ test('save a two-pane stage, empty it, and one click brings both panes back', as
     await page.click('#home');
     await expect(page.locator('.stage-pane')).toHaveCount(0);
     await page.click('#layouts');
-    // An empty stage: the focus is on the first card's select key, nothing is ON STAGE, and a
-    // name alone saves nothing.
-    await expect(card.locator('.layout-pick')).toBeFocused();
+    // An empty stage: the focus is on the first card's select key (the Previous stage the logo
+    // kept), nothing is ON STAGE, and a name alone saves nothing.
+    await expect(page.locator('.layouts-grid > .layout-card').first().locator('.layout-pick')).toBeFocused();
+    await expect(page.locator('.layout-card.previous .layout-pick')).toBeFocused();
     await expect(card.locator('.layout-chip.on-stage')).toHaveCount(0);
     await page.fill('.layouts-name', 'Nothing');
     await expect(page.locator('.layouts-save-key')).toBeDisabled();
@@ -468,6 +470,201 @@ test('the pane-focus chord is inert while the manager is open, and the keys stay
   // Long enough for a frame a terminal sent to have been seen: no terminal had the letter.
   await page.waitForTimeout(500);
   expect(typed.filter((d) => d === 'c')).toEqual([]);
+});
+
+test('an edit Save of a layout deleted elsewhere is reported and the list reloads', async ({ page }) => {
+  await login(page);
+  try {
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await openManager(page);
+    await expect(page.locator('.layouts-name')).toHaveAttribute('maxlength', '48');
+    const id = (await (await saveStage(page, 'Doomed')).getAttribute('data-layout-id'))!;
+    const card = page.locator(`.layout-card[data-layout-id="${id}"]`);
+    await card.getByRole('button', { name: 'Edit Doomed' }).click();
+    await expect(card.locator('.layout-rename')).toHaveAttribute('maxlength', '48');
+    await card.locator('.layout-rename').fill('Renamed');
+
+    // Another browser deletes it while the form is open; then the form's Save is pressed here.
+    expect((await page.request.delete(`/api/layouts/${encodeURIComponent(id)}`)).ok()).toBe(true);
+    await card.locator('.layout-commit').click();
+    await expect(page.locator('.layouts-line')).toHaveText('That layout no longer exists.');
+    await expect(page.locator('.layouts-line')).toHaveClass(/err/);
+    await expect(card).toHaveCount(0);
+    await expect(page.locator('.layout-card.editing')).toHaveCount(0);
+    await expect(page.locator('.layouts-empty')).toBeVisible();
+    await expect(page.locator('.modal.layouts-modal')).toBeVisible();
+    expect((await listLayouts(page)).some((l) => l.name === 'Renamed' || l.name === 'Doomed')).toBe(false);
+  } finally {
+    await dropLayouts(page, ['Doomed', 'Renamed']);
+  }
+});
+
+test('an edit Save never writes back the name the form started from over one another browser gave', async ({ page }) => {
+  await login(page);
+  try {
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await openManager(page);
+    const card = await saveStage(page, 'Dusk');
+    const id = (await card.getAttribute('data-layout-id'))!;
+    const mine = page.locator(`.layout-card[data-layout-id="${id}"]`);
+    await mine.getByRole('button', { name: 'Edit Dusk' }).click();
+    await expect(mine.locator('.layout-rename')).toHaveValue('Dusk');
+
+    // Another browser renames it, then a save from this manager reloads the list, which rebuilds
+    // the open form from the fresh record.
+    const renamed = await page.request.patch(`/api/layouts/${encodeURIComponent(id)}`, { data: { name: 'Night' } });
+    expect(renamed.ok()).toBe(true);
+    await saveStage(page, 'Spare');
+    await expect(mine.locator('.layout-rename')).toHaveCount(1);
+
+    // The form's name was not touched: its Save sends no name, and Night stands.
+    await mine.locator('.layout-commit').click();
+    await expect(mine.locator('.layout-rename')).toHaveCount(0);
+    await expect(mine.locator('.layout-name')).toHaveText('Night');
+    // Long enough for a PATCH this Save sent to have been answered.
+    await page.waitForTimeout(500);
+    expect((await listLayouts(page)).find((l) => l.id === id)?.name).toBe('Night');
+  } finally {
+    await dropLayouts(page, ['Dusk', 'Night', 'Spare']);
+  }
+});
+
+test('the logo keeps the stage as Previous stage, a click puts it back, and a reload keeps the card', async ({ page }) => {
+  await login(page);
+  await page.locator('.box .name', { hasText: 'localhost' }).click();
+  await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+  await expect(page.locator('.stage-pane')).toHaveCount(2);
+  await promptIn(paneOf(page, 'localhost'));
+  await promptIn(paneOf(page, 'db-primary'));
+  await page.click('#home');
+  await expect(page.locator('.stage-pane')).toHaveCount(0);
+
+  await openManager(page);
+  const prev = page.locator('.layout-card.previous');
+  await expect(prev).toHaveCount(1);
+  await expect(page.locator('.layouts-grid > .layout-card').first()).toHaveClass(/\bprevious\b/);
+  await expect(prev.locator('.layout-name')).toHaveText('Previous stage');
+  await expect(prev.locator('.layout-cell')).toHaveCount(2);
+  await expect(prev.locator('.layout-cell-title')).toHaveText(['localhost', 'db-primary']);
+  await expect(prev.locator('.layout-cell-sub')).toHaveText([configured, configured]);
+  await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before the dashboard');
+  await expect(prev.locator('.layout-pick')).toHaveAttribute('aria-label', 'Open previous stage');
+  await expect(prev.locator('.layout-edit, .layout-del, .layout-chip')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+
+  // A reload keeps it: the stage comes back empty, as the logo left it, and the card is still there.
+  await page.reload();
+  await expect(page.locator('.box .name', { hasText: 'localhost' })).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('.stage-pane')).toHaveCount(0);
+  await openManager(page);
+  await expect(prev).toHaveCount(1);
+  await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before the dashboard');
+  await prev.locator('.layout-pick').click();
+  await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+  await expect(page.locator('.stage-pane')).toHaveCount(2);
+  await expect(paneOf(page, 'localhost')).toHaveCount(1);
+  await expect(paneOf(page, 'db-primary')).toHaveCount(1);
+  await promptIn(paneOf(page, 'db-primary'));
+
+  // What is on the stage is the Previous stage now, so the manager has no card for it.
+  await openManager(page);
+  await expect(page.locator('.layouts-empty')).toBeVisible();
+  await expect(page.locator('.layout-card.previous')).toHaveCount(0);
+});
+
+test('selecting a layout keeps what it replaced, and selecting Previous stage swaps the two', async ({ page }) => {
+  const sockets = termSockets(page);
+  await login(page);
+  try {
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await promptIn(paneOf(page, 'localhost'));
+    await openManager(page);
+    await saveStage(page, 'Solo');
+    await expect(page.locator('.layout-card.previous')).toHaveCount(0);
+    await page.click('.pve-close');
+    await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    await promptIn(paneOf(page, 'db-primary'));
+
+    await openManager(page);
+    await cardNamed(page, 'Solo').locator('.layout-pick').click();
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await expect(paneOf(page, 'localhost')).toHaveCount(1);
+    await openManager(page);
+    const prev = page.locator('.layout-card.previous');
+    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before Solo');
+    await expect(prev.locator('.layout-cell-title')).toHaveText(['localhost', 'db-primary']);
+    await expect(cardNamed(page, 'Solo').locator('.layout-chip.on-stage')).toBeVisible();
+
+    // Previous stage: both panes again, and the one-pane stage it replaced is the card now.
+    await prev.locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    await expect(paneOf(page, 'localhost')).toHaveCount(1);
+    await expect(paneOf(page, 'db-primary')).toHaveCount(1);
+    const db = paneOf(page, 'db-primary');
+    await promptIn(db);
+    await openManager(page);
+    await expect(prev.locator('.layout-cell')).toHaveCount(1);
+    await expect(prev.locator('.layout-cell-title')).toHaveText(['localhost']);
+    await expect(prev.locator('.layout-meta')).toHaveText('1 pane · before the dashboard');
+    await expect(cardNamed(page, 'Solo').locator('.layout-chip.on-stage')).toHaveCount(0);
+
+    // Once more: one pane, and the pane that left the stage is closed with a release, not parked.
+    const dbId = await boxIdOf(page, 'db-primary');
+    const onDb = (u: string) => u.includes(`box=${encodeURIComponent(dbId)}`);
+    await expect.poll(() => sockets.filter((s) => !s.closed && onDb(s.url)).length).toBe(1);
+    const leaving = sockets.find((s) => !s.closed && onDb(s.url))!;
+    await prev.locator('.layout-pick').click();
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await expect(paneOf(page, 'localhost')).toHaveCount(1);
+    await expect(page.locator('.stage-parking .term')).toHaveCount(0);
+    await expect.poll(() => leaving.closed).toBe(true);
+    await openManager(page);
+    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before the dashboard');
+  } finally {
+    await dropLayouts(page, ['Solo']);
+  }
+});
+
+test('selecting the layout already on the stage leaves no Previous stage card', async ({ page }) => {
+  await login(page);
+  try {
+    await page.locator('.box .name', { hasText: 'localhost' }).click();
+    await promptIn(paneOf(page, 'localhost'));
+    await openManager(page);
+    const card = await saveStage(page, 'Same');
+    await expect(card.locator('.layout-chip.on-stage')).toBeVisible();
+    await card.locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await openManager(page);
+    await expect(card.locator('.layout-chip.on-stage')).toBeVisible();
+    await expect(page.locator('.layout-card.previous')).toHaveCount(0);
+    await page.click('.pve-close');
+
+    // Nor does it replace a Previous stage there is: select Same over two panes, then Same again
+    // while it is on the stage, and the card still holds the two panes.
+    await page.getByRole('button', { name: 'Dock beside current terminal — db-primary' }).click();
+    await expect(page.locator('.stage-pane')).toHaveCount(2);
+    await openManager(page);
+    await card.locator('.layout-pick').click();
+    await expect(page.locator('.stage-pane')).toHaveCount(1);
+    await openManager(page);
+    const prev = page.locator('.layout-card.previous');
+    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before Same');
+    await expect(card.locator('.layout-chip.on-stage')).toBeVisible();
+    await card.locator('.layout-pick').click();
+    await expect(page.locator('.modal.layouts-modal')).toHaveCount(0);
+    await openManager(page);
+    await expect(prev.locator('.layout-meta')).toHaveText('2 panes · before Same');
+    await expect(prev.locator('.layout-cell')).toHaveCount(2);
+  } finally {
+    await dropLayouts(page, ['Same']);
+  }
 });
 
 test('the Layouts key is hidden at phone width', async ({ page }) => {

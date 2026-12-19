@@ -18,6 +18,9 @@
 //   cardOf        the manager's card for a layout and previewOf the tree its preview draws.
 //   agoText, unreadLine, droppedLine   the remaining words: a stamp's age, the boxes a save could not
 //                 read, the boxes a select found gone.
+//   *Previous     the Previous stage: what a select or the logo replaced, as this tab keeps it
+//                 (main.ts reads and writes it), read back as untrusted text; sameArrangement says
+//                 whether it is the stage already, and previousMeta words its card.
 //
 // A slot is one of SLOTS and a stage pane is an instance id (`${box}#${ordinal}`, stageLayout.ts).
 // The Host Shell is single-instance and keeps its own session, so its slot is always
@@ -25,10 +28,14 @@
 import type { Layout, LayoutCreateKind, LayoutDraft, LayoutPane, LayoutShape } from './layouts';
 import type { PanePlace, Status } from './api';
 import { isDuplicateSessionName } from './duplicateSession';
-import { boxOfInstance, instanceId, isSplit, nextOrdinal, ordinalOfInstance, panesOf, undockPane, type PaneNode } from './stageLayout';
+import { isSwitchableSession } from './paneHeader';
+import { boxOfInstance, instanceId, isSplit, nextOrdinal, ordinalOfInstance, panesOf, restore, undockPane, type PaneNode } from './stageLayout';
 import { LOCAL_BOX, LOCAL_SESSION } from './agentSwitcherList';
 
 export const SLOTS = ['p1', 'p2', 'p3', 'p4'] as const;
+
+/** The longest layout name the server stores (MAX_LAYOUT_NAME, layoutStore.js). */
+export const LAYOUT_NAME_MAX = 48;
 
 const mapLeaves = (node: PaneNode, fn: (leaf: string) => string): PaneNode =>
   isSplit(node) ? { ...node, children: node.children.map((c) => mapLeaves(c, fn)) } : fn(node);
@@ -388,4 +395,72 @@ export function unreadLine(names: string[]): string {
 export function droppedLine(layoutName: string, goneNames: string[], opened: number, total: number): string {
   const verb = goneNames.length === 1 ? 'is' : 'are';
   return `${layoutName}: ${goneNames.join(', ')} ${verb} no longer in Tmuxifier. ${opened} of ${total} panes opened.`;
+}
+
+/** The `sessionStorage` key of the Previous stage: one per browser tab, never sent to the server. */
+export const PREVIOUS_STAGE_KEY = 'tmuxifier.previousStage';
+
+/** A Previous stage as read back: the stage's tree of pane ids, its focus, each pane's session
+ *  override, and the name of the layout that replaced it (null for the logo). */
+export interface PreviousStage { root: PaneNode; focusedId: string | null; sessions: Record<string, string>; before: string | null }
+
+/** What is kept: `payload` is what stageLayout's `serialize` wrote for the stage. */
+export function encodePrevious(payload: string, before: string | null): string {
+  return JSON.stringify({ stage: payload, before });
+}
+
+/**
+ * A Previous stage from what `sessionStorage` holds, which can be anything: null for nothing
+ * stored, for what is not what `encodePrevious` writes over a v3 stage, and when no box of it is
+ * left. Never throws. The tree is pruned by `restore` (a box that is gone drops out, the focus
+ * moves to a pane left), every leaf must be a pane id as the stage names one (`${box}#${n}`, each
+ * once), and a session is kept only for a pane in the tree and only when it is a name the stage
+ * takes as an override (`isSwitchableSession`, as the boot restore checks). `before` is shown as
+ * text, cut to the layout name limit.
+ */
+export function decodePrevious(raw: string | null, knownBoxes: string[]): PreviousStage | null {
+  if (!raw) return null;
+  let kept: unknown;
+  let stage: unknown;
+  try {
+    kept = JSON.parse(raw);
+    const k = kept as { stage?: unknown } | null;
+    if (!k || typeof k !== 'object' || typeof k.stage !== 'string') return null;
+    stage = JSON.parse(k.stage);
+  } catch {
+    return null;
+  }
+  const { stage: payload, before } = kept as { stage: string; before?: unknown };
+  if (before !== null && typeof before !== 'string') return null;
+  if ((stage as { v?: unknown } | null)?.v !== 3) return null;
+  const restored = restore(payload, knownBoxes);
+  if (restored.root == null) return null;
+  const leaves = panesOf(restored.root);
+  if (new Set(leaves).size !== leaves.length) return null;
+  if (leaves.some((iid) => iid !== instanceId(boxOfInstance(iid), ordinalOfInstance(iid)))) return null;
+  const sessions: Record<string, string> = {};
+  for (const [iid, name] of Object.entries(restored.sessions)) if (isSwitchableSession(name)) sessions[iid] = name;
+  return { root: restored.root, focusedId: restored.focusedId, sessions, before: before === null ? null : before.slice(0, LAYOUT_NAME_MAX) };
+}
+
+/**
+ * Whether two arrangements are one: the same orientation and nesting, the same pane ids in the
+ * same order, and the same session override (or none) for each pane. Dividers are not compared,
+ * nor a session of a pane that is not in the tree. An empty stage is no arrangement.
+ */
+export function sameArrangement(a: { root: PaneNode | null; sessions: Record<string, string> }, b: { root: PaneNode | null; sessions: Record<string, string> }): boolean {
+  if (a.root == null || b.root == null) return false;
+  const sessionOf = (rec: Record<string, string>, iid: string) => (Object.hasOwn(rec, iid) ? rec[iid] : undefined);
+  const same = (x: PaneNode, y: PaneNode): boolean => {
+    if (!isSplit(x) || !isSplit(y)) return x === y && sessionOf(a.sessions, x as string) === sessionOf(b.sessions, y as string);
+    return x.orientation === y.orientation
+      && x.children.length === y.children.length
+      && x.children.every((c, n) => same(c, y.children[n]));
+  };
+  return same(a.root, b.root);
+}
+
+/** The Previous stage card's meta line: its panes, and what replaced it. */
+export function previousMeta(paneCount: number, before: string | null): string {
+  return `${counted(paneCount, 'pane', 'panes')} · before ${before ?? 'the dashboard'}`;
 }

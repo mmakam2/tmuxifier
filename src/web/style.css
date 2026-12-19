@@ -2492,6 +2492,10 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 .layout-card { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: var(--r-well); background: var(--panel-2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03); }
 .layout-card.on-stage { border-color: color-mix(in srgb, var(--accent) 40%, transparent); box-shadow: inset 2px 0 0 var(--lamp-accent), inset 0 1px 0 rgba(255, 255, 255, 0.03); }
 .layout-card:has(> .layout-pick:hover:not(:disabled)) { border-color: var(--accent-deep); }
+/* The Previous stage: kept by this tab, not saved, so a dashed edge; it has no ✎ ✕ keys, so its
+   head takes the card's full width. */
+.layout-card.previous { border-style: dashed; }
+.layout-card.previous .layout-card-head { padding-right: 0; }
 .layout-pick { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; padding: 10px 12px; border: 0; border-radius: inherit; background: none; color: var(--text); font-family: var(--face); text-align: left; cursor: pointer; }
 .layout-pick:disabled { cursor: default; }
 /* Room on the right for the ✎ ✕ keys, which sit over the card, outside the select key. */
