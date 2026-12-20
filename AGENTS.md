@@ -414,7 +414,8 @@ TypeScript + xterm.js, bundled by Vite. Vitest runs `environment: 'node'` with n
 are split into a pure half (unit-tested) and a DOM half (Playwright).
 
 - **Shell & plumbing** — `main.ts`, `loginRoute.ts`, `api.ts`, `http.ts`, `dom.ts`,
-  `modalRegistry.ts`, `arming.ts`, `fmt.ts`.
+  `modalRegistry.ts`, `arming.ts`, `fmt.ts`, `railNav.ts` (pure: the rail head's drawn marks and
+  its ledger of destinations).
 - **Terminal** — `terminal.ts` (the PTY learns sizes through xterm's own `onResize`: never add a
   separate `sendResize` beside `fit.fit()`), `touchGesture.ts`, `termFont.ts`, `reconnect.ts`,
   `clipboard.ts`, `upload.ts`, `termClose.ts`.

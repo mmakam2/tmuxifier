@@ -219,45 +219,37 @@ async function waitSweeps(page: Page, id: string, n: number) {
 
 const textOf = (page: Page, selector: string) => page.locator(selector).first().evaluate((n) => n.textContent);
 
-// The Messages key is the least used control of the sidebar, so it is an icon key in the brand
-// row beside Settings, not a fleet key: as the keypad's fifth key it took the whole bottom row.
-test('the Messages key is an icon key in the brand row, and the keypad is left to the fleet keys', async ({ page }) => {
+// The Messages key is a row of the rail's ledger, under Events. (It was an icon key in the brand
+// row while the rail had a keypad, where a fifth key took a whole row; a list takes one more row.)
+test('the Messages key is a row of the ledger, lit while its drawer is open, and kept by the collapsed rail', async ({ page }) => {
   await login(page);
-  const key = page.locator('.brand-actions > #messages');
+  const key = page.locator('.rail-nav > #messages');
   await expect(key).toBeVisible();
-  await expect(key).toHaveAttribute('aria-label', 'Messages');
-  await expect(page.locator('.fleet-actions #messages')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Messages', exact: true })).toHaveCount(1);
+  await expect(page.locator('.brand #messages')).toHaveCount(0);
 
-  // Same hit pad as its neighbour, so the brand row stays one row of equal keys.
+  // A row like its neighbours: directly under Events, the same size.
   const box = (await key.boundingBox())!;
-  const gear = (await page.locator('#settings').boundingBox())!;
-  expect({ w: box.width, h: box.height }).toEqual({ w: gear.width, h: gear.height });
-  expect(box.y).toBe(gear.y);
-
-  // The fixture has no Proxmox host, so four fleet keys remain, two rows of two: Events and
-  // Layouts share the bottom row, with no empty socket where the Messages key used to sit.
-  await expect(page.locator('#proxmox')).toBeHidden();
   const events = (await page.locator('#events').boundingBox())!;
-  const layouts = (await page.locator('#layouts').boundingBox())!;
-  const jobs = (await page.locator('#fleet-jobs').boundingBox())!;
-  expect(layouts.y).toBe(events.y);
-  expect(Math.round(layouts.width)).toBe(Math.round(events.width));
-  expect(Math.round(layouts.x + layouts.width)).toBe(Math.round(jobs.x + jobs.width));
+  expect({ x: box.x, w: box.width, h: box.height }).toEqual({ x: events.x, w: events.width, h: events.height });
+  expect(box.y).toBe(events.y + events.height);
 
-  // It opens the drawer and lights while the drawer is open.
-  const lit = () => key.evaluate((n) => getComputedStyle(n).color);
+  // It opens the drawer, and its mark is lit while the drawer is open.
+  const lit = () => key.evaluate((n) => getComputedStyle(n.querySelector('svg')!).color);
+  await page.mouse.move(600, 400); // off the rail: hover has its own colour
   const resting = await lit();
   await key.click();
   await expect(page.locator('#messages-panel')).toHaveClass(/\bopen\b/);
   await expect(key).toHaveClass(/\bactive\b/);
-  await page.mouse.move(0, 0); // off the key: hover has its own colour
+  await page.mouse.move(600, 400);
   await expect.poll(lit).not.toBe(resting);
   await page.locator('#messages-panel .fleet-panel-close').click();
   await expect(key).not.toHaveClass(/\bactive\b/);
 
-  // The keypad is hidden on the collapsed rail; the brand row is not, so the key still works there.
+  // The collapsed rail hides the field and the list and keeps the row as its mark, so the key
+  // still works there.
   await page.locator('#sidebar-toggle').click();
-  await expect(page.locator('.fleet-actions')).toBeHidden();
+  await expect(page.locator('#search')).toBeHidden();
   await expect(key).toBeVisible();
   await key.click();
   await expect(page.locator('#messages-panel')).toHaveClass(/\bopen\b/);

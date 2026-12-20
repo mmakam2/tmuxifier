@@ -51,6 +51,8 @@ test('rows grow a sparkline; a down transition lands in the Events panel and cle
       await page.reload();
       await expect(page.locator('#events-badge')).toBeVisible({ timeout: 6000 });
     }).toPass({ timeout: 30000 });
+    // The key's name says what the pill counts.
+    await expect(page.locator('#events')).toHaveAttribute('aria-label', /^Events, \d+ unseen$/);
 
     await page.locator('#events').click();
     await expect(page.locator('#events-panel .event-row.crit .event-text').first())
@@ -58,6 +60,7 @@ test('rows grow a sparkline; a down transition lands in the Events panel and cle
     // Opening the panel marks everything seen — the badge must clear. The badge
     // is in-app only; the Notification API is never touched.
     await expect(page.locator('#events-badge')).toBeHidden();
+    await expect(page.locator('#events')).toHaveAttribute('aria-label', 'Events');
   } finally {
     // Restore the box for later specs: default port back, backoff cleared.
     await page.request.patch(`/api/boxes/${id}`, { data: { port: null } });

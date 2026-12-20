@@ -130,8 +130,9 @@ what is no longer there is reported on the pane it concerns, with one key that c
 thing, empty ([What a select does](#what-a-select-does), [Notices on a
 pane](#notices-on-a-pane)).
 
-**The manager and saving.** The **Layouts** key sits in the sidebar beside Fleet Command, Fleet
-Jobs, Proxmox and Events and opens the manager as a window over the stage (Escape or ✕ closes it).
+**The manager and saving.** The **Layouts** row is the last of the list at the top of the sidebar,
+under Fleet Command, Fleet Jobs, Events, Messages and Proxmox, and opens the manager as a window
+over the stage (Escape or ✕ closes it).
 To save, type a name in the field at the top and press **Save** (or Enter): the stage as it is now
 becomes a new layout. Save is disabled while the stage is empty or the name is, and a name that is
 taken, or a 51st layout, is refused with a message in the window. Saving looks at each box on the

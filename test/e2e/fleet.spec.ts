@@ -88,13 +88,14 @@ test('a running job is listed apart from history, and Escape closes the drawer',
   await page.getByRole('button', { name: /^Run on 1 box$/ }).click();
 
   // In flight: the ACTIVE section carries it, the archive does not, and the
-  // sidebar key shows the running count even before the job settles.
+  // sidebar row shows the running count even before the job settles.
   const active = page.locator('#fleet-panel .fleet-active');
   await expect(active).toBeVisible();
   await expect(active.locator('.fleet-job-row')).toContainText('ACTIVE_RUN_MARKER');
   await expect(active.locator('.fj-lamp.amber')).toBeVisible();
   await expect(page.locator('#fleet-panel .fleet-history')).not.toContainText('ACTIVE_RUN_MARKER');
-  await expect(page.locator('#fleet-jobs .events-badge')).toHaveText('1');
+  await expect(page.locator('#fleet-jobs .rail-count')).toHaveText('1 running');
+  await expect(page.locator('#fleet-jobs')).toHaveAttribute('aria-label', 'Fleet Jobs, 1 running');
 
   // It moves to the archive on its own once it lands — the list polls itself
   // now, so this needs no click and no reload.

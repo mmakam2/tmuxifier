@@ -1025,8 +1025,8 @@ With `TMUXIFIER_AGENT_MAIL=off` nothing is closed, whatever the setting says.
 
 ### The Messages drawer
 
-The **Messages** button, the envelope beside the Settings gear at the top of the sidebar, opens
-the drawer; it stays there when the sidebar is collapsed. The drawer has three tabs,
+The **Messages** row, in the list under the nameplate at the top of the sidebar, opens the
+drawer; the collapsed sidebar keeps it as its envelope icon. The drawer has three tabs,
 **Threads**, **Files** and **Refused**, and it refreshes every 5 seconds while it is open.
 
 **Threads** lists every thread, newest activity first. Each row shows who started it and who it

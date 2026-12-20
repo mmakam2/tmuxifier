@@ -148,11 +148,20 @@ re-link from the box's Edit dialog afterwards. The tab also lists what the backu
 cover: Proxmox host profiles & presets, service tiles, fleet scripts & job history, NetBox
 settings, passkeys, and voice configuration all live only in `data/` on the Tmuxifier host.
 It carries no SSH secrets; boxes still rely on your keys/agent/`~/.ssh/config` at connect time.
-The sidebar itself and each tag group can be collapsed (‹ next to the brand, click a group
-header); both states persist across reloads. The collapsed sidebar keeps the icons from its top
-row: expand, Messages (when agent messaging is on), Settings and Log out.
+The top of the sidebar is the nameplate row (the home key, the light/dark key, then collapse,
+Settings and Log out) and under it a list, one row per destination: **Fleet Command**, **Fleet
+Jobs** (with the number of running jobs), **Events** (with the unseen count), **Messages** (when
+agent messaging is on), **Proxmox** (once a Proxmox host is set up) and **Layouts** (not on a
+phone). Under the list are the search field and, at its right, the **+** key that opens Add box.
 
-A ⚙ **settings** modal (top of the sidebar) has ten tabs: **Boxes** (box-list export/import,
+The sidebar itself and each tag group can be collapsed (the panel key in the nameplate row, click
+a group header); both states persist across reloads. The collapsed sidebar keeps the nameplate
+row's keys and every row of the list as its icon, with the two counts on their icons; search, the
+**+** key and the boxes are in the open sidebar only. Pressing Fleet Command while the sidebar is
+collapsed opens it, because what Fleet Command turns on (the command bar and the checkboxes) is
+in the open sidebar.
+
+A **settings** modal (the sliders key at the top of the sidebar) has ten tabs: **Boxes** (box-list export/import,
 above), **Services** (the standby dashboard's service tiles — name, URL, icon, group, and the
 liveness check, including the credentialed Pi-hole/TrueNAS/UniFi/Immich kinds), **NetBox** (an http/https selector +
 host and token — the TLS options, including fingerprint pinning for self-signed certs, appear

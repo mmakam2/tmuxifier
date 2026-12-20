@@ -22,7 +22,20 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `close()`, as a modal mounted in `#app` does when a logout or an expired session re-renders it,
   so it cannot stay true with no modal on screen; `onModalClosed` tells `main.ts` after each close
   how many are still open), `modalRegistry.ts` (body-mounted modals register `close()` for logout
-  teardown), `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters).
+  teardown), `arming.ts` (shared arm-then-fire reducer), `fmt.ts` (shared formatters),
+  `railNav.ts` (pure, the rail's head as text: `railIcon`, the drawn marks of its keys, a closed
+  set on one 16-unit grid that `.rail-icon` strokes in the key's own colour, an unknown name
+  throws; `railNavHtml`, the ledger under the nameplate, one `.rail-row` per destination in the
+  order Fleet Command, Fleet Jobs, Events, Messages (only with agent messaging), Proxmox (hidden
+  until `syncProxmoxButton` finds a host profile), Layouts, each under the id the handlers,
+  `CLOSES_DRAWER` and the e2e suite know it by; `fleetJobsCount` and `eventsCount`, the running-jobs
+  and unseen-events counts with the accessible name each gives its row, "Events, 3 unseen", the
+  events pill capped at "99+"). In `main.ts` the Add box key (`#add`) sits beside the
+  search field. The collapsed rail keeps the brand row's keys and every ledger row as its mark:
+  the name is clipped, never `display: none`, so the key keeps its name; the counts become pills
+  on the keys' corners; and Fleet Command pressed there opens the rail before it arms
+  (`setSidebarCollapsed`), because the bar and the checkboxes it reveals are in the open rail.
+  Tests: `test/railNav.test.js`, `test/e2e/rail.spec.ts`.
 - **Terminal** — `terminal.ts` (pane handle with `input(d)`/`appCursor()`, the `transformInput`
   seam; `wireTouchGestures` turns drags into wheels and, on mouse-tracking panes, swallows taps and
   makes a ~500ms hold the click; the PTY learns sizes through xterm's own `onResize`, which also
@@ -551,8 +564,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `index.html`, `#messages` in phone mode's `CLOSES_DRAWER`. On a phone the download key keeps a
   40 px hit area around its drawn 26 px, and in a Files row that area ends where the row's
   open-thread button ends.
-  Its key is an icon key in the brand row (`.brand-actions`, kept on the collapsed rail), not a
-  fleet key.
+  Its key is a row of the rail's ledger (`railNav.ts`), which the collapsed rail keeps as its mark.
   Message bodies and file names come from AI agents on other machines (a file's type and digest
   the host derived from its bytes): `textContent` only, all of it. A file is downloaded only
   through a plain `<a download>` to `GET /api/mail/files/:id`, offered only while its bytes are

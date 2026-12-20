@@ -56,6 +56,7 @@ import { paneHeaderModel, buildPaneHeader, isSwitchableSession, sessionTargets, 
 import { buildSessionPicker } from './sessionPicker';
 import { buildPaneLifecycle } from './paneLifecycle';
 import { createPhoneMode, type PhoneMode } from './phoneMode';
+import { eventsCount, fleetJobsCount, railIcon, railNavHtml } from './railNav';
 import { buildTouchKeyBar, createStickyCtrl } from './touchKeys';
 import { hotkeys } from './hotkeys';
 import { createAgentSwitcher } from './agentSwitcher';
@@ -500,9 +501,11 @@ function writeLastSeenSeq(seq: number) { localStorage.setItem(EVENTS_SEEN_KEY, S
 function updateEventsBadge() {
   const badge = document.getElementById('events-badge');
   if (!badge) return;
-  const n = unseenCountFiltered(latestEvents, readLastSeenSeq(), enabledKinds(loadNotifyPrefs()));
-  badge.hidden = n === 0;
-  badge.textContent = n > 99 ? '99+' : String(n);
+  const c = eventsCount(unseenCountFiltered(latestEvents, readLastSeenSeq(), enabledKinds(loadNotifyPrefs())));
+  badge.hidden = c.hidden;
+  badge.textContent = c.count;
+  // The key's name says what the pill counts.
+  document.getElementById('events')?.setAttribute('aria-label', c.name);
 }
 
 // Paint a box row's status affordances (dot + health meta line) from a status
@@ -2181,18 +2184,19 @@ async function renderDashboard() {
           <button id="home" class="brand-home" type="button" title="Standby dashboard" aria-label="Standby dashboard"><img src="${themedLogo()}" alt="" /><span class="brand-name">tmuxifier</span></button>
           <button id="mode-toggle" class="mode-toggle" type="button" title="${modeToggleLabel(currentMode())}" aria-label="${modeToggleLabel(currentMode())}">${MODE_ICONS}</button>
           <div class="brand-actions">
-            <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${sidebarCollapsed ? 'false' : 'true'}">${sidebarCollapsed ? '›' : '‹'}</button>
-            ${agentMailEnabled ? '<button id="messages" type="button" title="Agent messages between boxes" aria-label="Messages">&#x2709;&#xFE0E;</button>' : ''}
-            <button id="settings" type="button" title="Settings" aria-label="Settings">⚙</button>
-            <button id="logout" title="Log out" aria-label="Log out">⎋</button>
+            <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${sidebarCollapsed ? 'false' : 'true'}">${railIcon('panel')}</button>
+            <button id="settings" type="button" title="Settings" aria-label="Settings">${railIcon('settings')}</button>
+            <button id="logout" type="button" title="Log out" aria-label="Log out">${railIcon('logout')}</button>
           </div>
         </div>
-        <div class="actions"><button id="add">+ Add box</button></div>
-        <div class="fleet-actions"><button id="fleet-toggle" type="button" class="fleet-toggle">Fleet Command</button><button id="fleet-jobs" type="button" class="fleet-jobs-btn" title="Fleet job history">Fleet Jobs</button><button id="proxmox" type="button" class="proxmox-btn" title="Provision Proxmox containers and VMs" hidden>Proxmox</button><button id="events" type="button" class="events-btn" title="Box health events (down/up/needs login/thresholds)">Events<span id="events-badge" class="events-badge" hidden></span></button><button id="layouts" type="button" class="layouts-btn" title="Saved layouts of the stage">Layouts</button></div>
+        ${railNavHtml({ agentMail: agentMailEnabled })}
         <div id="fleet-bar" class="fleet-bar" hidden></div>
-        <div class="search-wrap">
-          <input id="search" class="search" type="text" placeholder="Search…" aria-label="Search boxes" autocomplete="off" />
-          <button id="search-clear" class="search-clear" type="button" title="Clear search" aria-label="Clear search" hidden>✕</button>
+        <div class="search-row">
+          <div class="search-wrap">
+            <input id="search" class="search" type="text" placeholder="Search…" aria-label="Search boxes" autocomplete="off" />
+            <button id="search-clear" class="search-clear" type="button" title="Clear search" aria-label="Clear search" hidden>✕</button>
+          </div>
+          <button id="add" class="add-key" type="button" title="Add box" aria-label="Add box">${railIcon('plus')}</button>
         </div>
         <div id="agent-strip" class="agent-strip" hidden></div>
         <ul id="boxes" class="boxes"></ul>
@@ -2260,17 +2264,19 @@ async function renderDashboard() {
     try { localStorage.setItem(SIGNED_OUT_KEY, '1'); } catch {}
     await renderLogin('logout');
   });
-  app.querySelector('#sidebar-toggle')!.addEventListener('click', () => {
+  // The key's mark is the same drawing either way: its name and aria-expanded say which.
+  const setSidebarCollapsed = (collapsed: boolean) => {
     const layout = app.querySelector('.layout') as HTMLElement;
     const button = app.querySelector('#sidebar-toggle') as HTMLButtonElement;
-    const collapsed = !layout.classList.contains('sidebar-collapsed');
     layout.classList.toggle('sidebar-collapsed', collapsed);
     localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
-    button.textContent = collapsed ? '›' : '‹';
     button.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
     button.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
     button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     window.setTimeout(refitActiveTerminals, 260);
+  };
+  app.querySelector('#sidebar-toggle')!.addEventListener('click', () => {
+    setSidebarCollapsed(!app.querySelector('.layout')!.classList.contains('sidebar-collapsed'));
   });
   (app.querySelector('#phone-switch') as HTMLSelectElement).addEventListener('change', (ev) => {
     focusedPaneId = (ev.target as HTMLSelectElement).value;
@@ -2304,6 +2310,10 @@ async function renderDashboard() {
   app.querySelector('#fleet-toggle')!.addEventListener('click', () => {
     fleetMode = !fleetMode;
     if (!fleetMode) { fleetSelected = new Set(); fleetScriptDraft = ''; }
+    // The collapsed rail keeps this key, but what it reveals (the bar, the
+    // checkboxes) lives in the open rail: arming opens it, as the collapse
+    // key would. Disarming needs nothing shown, so it leaves the rail alone.
+    if (fleetMode && app.querySelector('.layout')?.classList.contains('sidebar-collapsed')) setSidebarCollapsed(false);
     const layout = app.querySelector('.layout');
     if (layout) layout.classList.toggle('fleet-mode', fleetMode);
     (app.querySelector('#fleet-toggle') as HTMLElement).classList.toggle('active', fleetMode);
@@ -2329,8 +2339,8 @@ async function renderDashboard() {
     openLayoutsManager(layoutsHooks());
   });
   // Rendered only while agent messaging is on (agentMailEnabled, read on every
-  // sign-in path before this render). An icon key in the brand row, beside
-  // Settings: the least used control here, and the one the collapsed rail keeps.
+  // sign-in path before this render): a row of the ledger (railNav.ts), which
+  // the collapsed rail keeps as its mark like every other row.
   app.querySelector('#messages')?.addEventListener('click', () => {
     if (messagesOpen()) closeMessagesPanel();
     else openMessagesPanel();
@@ -3040,7 +3050,7 @@ function paint(boxes: Box[], status: Record<string, Status>, searchTerm = getSea
     groupItem.append(header, body);
     list.appendChild(groupItem);
   }
-  // Empty states: a fresh install (no boxes at all) points at + Add box; a
+  // Empty states: a fresh install (no boxes at all) points at the Add box key; a
   // search or agent filter that emptied the list says so instead.
   if (!boxes.length) {
     const li = document.createElement('li');
@@ -3054,8 +3064,8 @@ function paint(boxes: Box[], status: Record<string, Status>, searchTerm = getSea
     } else {
       const kbd = document.createElement('span');
       kbd.className = 'empty-kbd';
-      kbd.textContent = '+ Add box';
-      li.append('No boxes yet — ', kbd, ' connects your first.');
+      kbd.textContent = '+';
+      li.append('No boxes yet. ', kbd, ' beside the search field adds your first.');
     }
     list.appendChild(li);
   }
@@ -5960,17 +5970,15 @@ function showFleetJob(id: string) {
 // expected to start a job and walk away.
 function updateFleetBadge() {
   const btn = document.getElementById('fleet-jobs');
-  if (!btn) return;
-  let badge = btn.querySelector('.events-badge') as HTMLElement | null;
-  if (!badge) {
-    badge = document.createElement('span');
-    badge.className = 'events-badge';
-    btn.appendChild(badge);
-  }
-  const n = runningCount(fleetSummaries);
-  badge.textContent = n ? String(n) : '';
-  badge.hidden = n === 0;
-  btn.title = n ? `Fleet job history — ${n} running` : 'Fleet job history';
+  const meta = btn?.querySelector<HTMLElement>('.rail-count');
+  const figure = meta?.querySelector<HTMLElement>('.rail-count-n');
+  if (!btn || !meta || !figure) return;
+  const c = fleetJobsCount(runningCount(fleetSummaries));
+  figure.textContent = c.count;
+  meta.hidden = c.hidden;
+  btn.title = c.title;
+  // The collapsed rail shows the number alone, so the name carries the unit.
+  btn.setAttribute('aria-label', c.name);
 }
 
 // Keeps the badge honest while the drawer is shut, on the existing status tick.

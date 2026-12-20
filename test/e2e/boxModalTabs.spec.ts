@@ -94,7 +94,7 @@ test('a tab that holds something Save will act on is marked while another tab is
 
 test('Add Box has no Agents tab, shows its default setup selection on the tab, and a refusal returns to the field', async ({ page }) => {
   await login(page);
-  await page.getByRole('button', { name: '+ Add box' }).click();
+  await page.getByRole('button', { name: 'Add box', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Add box' })).toBeVisible();
   const modal = page.locator('.modal.box-modal');
 

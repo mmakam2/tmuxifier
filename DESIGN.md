@@ -329,6 +329,9 @@ lit standby lamp beside it.
   Pick marks the bundled face actually has — a missing one falls through to a
   system face and lands at the wrong size — and pin that face literally for PUA
   codepoints (`.box-meta .nf`), since a theme's chrome face may not carry them.
+  The rail's head goes one step further and types no mark at all: its keys are
+  drawn (`railNav.ts`, `.rail-icon`), so no face, bundled or system, decides their
+  shape or their ink.
 
 ## Layout
 
@@ -358,7 +361,7 @@ Depth is machined, not lit. Three honest moves:
 
 **The Glow Is Power Rule.** Amber emission (`0 0 12–20px` of the accent at 12–35%, mixed from
 `var(--accent)`) appears only on live/engaged elements — the empty-stage standby cursor, focused inputs,
-an engaged Fleet Command key, working-agent chips, the mic button while linked to Claude Code
+the mark of an armed Fleet Command row, working-agent chips, the mic button while linked to Claude Code
 (`● live`). Glow never signals altitude; shadow never decorates.
 
 ## Shapes
@@ -381,11 +384,26 @@ soft glow around it, no offset ring, and keep their raised-key fill.
 - **Commit key** (one per view): solid Safety Orange, near-black legend, extruded with key
   travel; hover deepens to #ff7d38, active presses down. Disabled = unpainted (chassis
   raised, dim legend).
-- **Function keys** (fleet cluster, + Add box, secondary actions): Chassis Raised extrusion,
+- **Function keys** (the fleet bar's keys, Add box, secondary actions): Chassis Raised extrusion,
   putty uppercase legends; hover brightens legend to bone; engaged mode = Gunmetal fill,
-  amber legend, amber lamp dot, faint amber glow.
-- **Icon keys** (row actions ✎ ↻ ✕ ⚷): flat legend-dim glyphs on 4px hit pads; hover
-  raises one chassis step and brightens; destructive hover turns LED Red.
+  amber legend, amber lamp dot, faint amber glow. Add box is the one keycap in the rail's head:
+  a square key with a drawn plus, as tall as the search glass at its left.
+- **Rail rows** (the ledger under the nameplate: Fleet Command, Fleet Jobs, Events, Messages,
+  Proxmox, Layouts): a list, not a keypad, so one more destination is one more 28px row and
+  never an empty socket. Each row is flat, in the icon-key family: a drawn 16px mark in
+  legend-dim, the name in body type (putty, regular case), and at the right edge a count where
+  there is one (running fleet jobs as a readout in the accent's ink, unseen events as the
+  action-colour pill). Hover raises the row one chassis step and brightens name and mark. A row
+  whose drawer is open or whose mode is on stays raised with its mark lit in the accent's ink;
+  the 2px beacon is not used here, it stays the attached box's alone. Fleet Command is the mode
+  row: armed, its name lights too and the mark's glow breathes (steady under reduced motion).
+  The collapsed rail keeps each row as its mark on a 32px pad under a bezel seam, the name
+  clipped but still the key's name, and a count as a small pill on the pad's corner. On a phone
+  a row is 40px tall.
+- **Icon keys** (row actions ✎ ↻ ✕ ⚷; the nameplate row's collapse, Settings and Log out):
+  flat legend-dim glyphs on 4px hit pads; hover raises one chassis step and brightens;
+  destructive hover turns LED Red. The nameplate row's keys and the rail rows share one drawn
+  set (`railNav.ts`): a 16-unit grid, one 1.5 stroke with round caps, no fill, inked by the key.
 - **Box rows** (the fleet cluster): 9px lamp, bone name, readout meta line with LED-colored
   figures, optional amber sparkline (off by default, Settings → Appearance); hover =
   Chassis Raised; attached = Lamp-and-Beacon.
