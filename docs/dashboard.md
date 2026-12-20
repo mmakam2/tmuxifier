@@ -7,7 +7,7 @@ infrastructure readout, and the credentialed tile integrations. Part of the
 When no terminal is docked, the stage shows a standby dashboard instead of a blank screen:
 
 - **Service tiles** — your homelab's web services (Grafana, a NAS UI, anything with a URL),
-  managed under Settings → Services. Each tile is a name, an automatically resolved logo, a
+  managed under Settings (⚙) → Services. Each tile is a name, an automatically resolved logo, a
   parent section (Services or Infrastructure) with an optional category within it (e.g.
   Services → DNS Filtering; under Infrastructure, the categories "Proxmox" and "IPAM" merge
   the tile into those built-in groups), a link that opens in a new tab, and an optional
@@ -80,7 +80,7 @@ count, version, and uptime instead of a plain up/down lamp.
 1. On the Pi-hole, go to **Settings → Web interface / API → Configure app password** and create
    an app password. (The web login password also authenticates, but an app password is scoped to
    the API and keeps working when two-factor authentication is enabled.)
-2. In Tmuxifier, open **Settings → Services**, add or edit the tile, choose the **Pi-hole**
+2. In Tmuxifier, open **Settings (⚙) → Services**, add or edit the tile, choose the **Pi-hole**
    check, and paste the app password. Leave the API base URL blank unless the API lives somewhere
    other than the tile's link URL.
 3. Press **Test connection** to confirm the credential before saving.
@@ -113,7 +113,7 @@ Onboarding needs three things — the NAS URL, the username the API key belongs 
 1. On the TrueNAS, go to **Credentials → Users → API Keys** and create a user-linked key with the
    **READONLY_ADMIN** role. Note which account it belongs to; the login call needs the username
    alongside the key.
-2. In Tmuxifier, open **Settings → Services**, add or edit the tile, choose the **TrueNAS**
+2. In Tmuxifier, open **Settings (⚙) → Services**, add or edit the tile, choose the **TrueNAS**
    check, and fill in the username and key. Leave the API base URL blank unless the API lives
    somewhere other than the tile's link URL.
 3. Press **Test connection** to confirm the credential before saving.
@@ -142,7 +142,7 @@ being reduced to a smaller count.
    local API has **no read-only key scope**, so create it under a **View Only** admin. Tmuxifier's
    client only ever issues `GET` — it can adopt nothing, restart nothing, and change no rule —
    but the key itself is only as limited as the account behind it.
-2. In Tmuxifier, open **Settings → Services**, add or edit the tile, choose the **UniFi**
+2. In Tmuxifier, open **Settings (⚙) → Services**, add or edit the tile, choose the **UniFi**
    check, and paste the key. Leave **Site** blank unless your controller hosts more than one.
 3. Press **Test connection**. It confirms the key, lists the sites it can see, and — in pin mode
    — captures the certificate fingerprint for you.
@@ -173,7 +173,7 @@ one. The chip reports library size and job state.
 1. In Immich, go to **Account Settings → API Keys** and create a key. Immich supports granular
    permissions, so grant only what the card reads: `server.about`, `server.storage`,
    `server.statistics`, `server.versionCheck`, `job.read` and `systemConfig.read`.
-2. In Tmuxifier, open **Settings → Services**, add or edit the tile, choose the **Immich**
+2. In Tmuxifier, open **Settings (⚙) → Services**, add or edit the tile, choose the **Immich**
    check, and paste the key. Leave the API base URL blank to reuse the tile's own link.
 3. Press **Test connection**. It confirms the key and names any permission it could not use.
 

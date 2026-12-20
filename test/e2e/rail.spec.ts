@@ -98,6 +98,32 @@ test('the brand row keys are drawn marks, and the collapse key keeps its mark th
   await expect(page.locator('#sidebar-toggle svg.rail-icon')).toBeVisible();
 });
 
+// Where the collapse key's chevron points, measured on the screen: the x of
+// its point (the middle of the stroke) against the x of its two ends.
+const chevron = (page: Page) => page.locator('#sidebar-toggle svg.rail-icon path').evaluate((el) => {
+  const path = el as SVGPathElement;
+  const toScreen = path.getScreenCTM()!;
+  const length = path.getTotalLength();
+  const x = (at: number) => { const p = path.getPointAtLength(at); return new DOMPoint(p.x, p.y).matrixTransform(toScreen).x; };
+  const [point, a, b] = [x(length / 2), x(0), x(length)];
+  return point < Math.min(a, b) - 1 ? 'left' : point > Math.max(a, b) + 1 ? 'right' : 'neither';
+});
+
+test('the collapse key is an arrow: it points left while the sidebar is open and right while it is collapsed', async ({ page }) => {
+  await login(page);
+  expect(await chevron(page)).toBe('left');
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+  await expect(page.locator('.layout')).toHaveClass(/sidebar-collapsed/);
+  expect(await chevron(page)).toBe('right');
+  // A reload opens the page collapsed: the arrow is right from the first paint.
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible({ timeout: 10000 });
+  expect(await chevron(page)).toBe('right');
+  await page.getByRole('button', { name: 'Expand sidebar' }).click();
+  await expect(page.locator('.layout')).not.toHaveClass(/sidebar-collapsed/);
+  expect(await chevron(page)).toBe('left');
+});
+
 test('the collapsed rail keeps every destination as its mark, named and working', async ({ page }) => {
   await login(page);
   await collapse(page);

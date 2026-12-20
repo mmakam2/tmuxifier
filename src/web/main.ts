@@ -2184,7 +2184,7 @@ async function renderDashboard() {
           <button id="home" class="brand-home" type="button" title="Standby dashboard" aria-label="Standby dashboard"><img src="${themedLogo()}" alt="" /><span class="brand-name">tmuxifier</span></button>
           <button id="mode-toggle" class="mode-toggle" type="button" title="${modeToggleLabel(currentMode())}" aria-label="${modeToggleLabel(currentMode())}">${MODE_ICONS}</button>
           <div class="brand-actions">
-            <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${sidebarCollapsed ? 'false' : 'true'}">${railIcon('panel')}</button>
+            <button id="sidebar-toggle" class="sidebar-toggle" type="button" title="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-label="${sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}" aria-expanded="${sidebarCollapsed ? 'false' : 'true'}">${railIcon('collapse')}</button>
             <button id="settings" type="button" title="Settings" aria-label="Settings">${railIcon('settings')}</button>
             <button id="logout" type="button" title="Log out" aria-label="Log out">${railIcon('logout')}</button>
           </div>

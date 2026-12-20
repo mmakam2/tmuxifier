@@ -138,7 +138,7 @@ IP — and leave it unset when clients connect directly, since trusting forwarde
 non-proxy lets them spoof their IP.
 
 Every other option — status, fleet, and health tuning, terminal fonts, upload and voice limits,
-the full `config.json` key list, and a tour of the settings modal — is in the
+the full `config.json` key list, and a tour of the ⚙ settings modal — is in the
 [configuration reference](docs/configuration.md).
 
 ## Authentication

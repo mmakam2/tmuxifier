@@ -154,14 +154,14 @@ Jobs** (with the number of running jobs), **Events** (with the unseen count), **
 agent messaging is on), **Proxmox** (once a Proxmox host is set up) and **Layouts** (not on a
 phone). Under the list are the search field and, at its right, the **+** key that opens Add box.
 
-The sidebar itself and each tag group can be collapsed (the panel key in the nameplate row, click
-a group header); both states persist across reloads. The collapsed sidebar keeps the nameplate
-row's keys and every row of the list as its icon, with the two counts on their icons; search, the
-**+** key and the boxes are in the open sidebar only. Pressing Fleet Command while the sidebar is
-collapsed opens it, because what Fleet Command turns on (the command bar and the checkboxes) is
-in the open sidebar.
+The sidebar itself and each tag group can be collapsed (the arrow in the nameplate row, which points
+right while the sidebar is collapsed; click a group header); both states persist across reloads. The
+collapsed sidebar keeps the nameplate row's keys and every row of the list as its icon, with the two
+counts on their icons; search, the **+** key and the boxes are in the open sidebar only. Pressing
+Fleet Command while the sidebar is collapsed opens it, because what Fleet Command turns on (the
+command bar and the checkboxes) is in the open sidebar.
 
-A **settings** modal (the sliders key at the top of the sidebar) has ten tabs: **Boxes** (box-list export/import,
+A **settings** modal (the gear key at the top of the sidebar) has ten tabs: **Boxes** (box-list export/import,
 above), **Services** (the standby dashboard's service tiles — name, URL, icon, group, and the
 liveness check, including the credentialed Pi-hole/TrueNAS/UniFi/Immich kinds), **NetBox** (an http/https selector +
 host and token — the TLS options, including fingerprint pinning for self-signed certs, appear

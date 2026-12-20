@@ -567,6 +567,10 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .layout.sidebar-collapsed .brand > span { justify-content: center; }
 .layout.sidebar-collapsed .brand-name { display: none; }
 .layout.sidebar-collapsed .brand-actions { flex-direction: column; }
+/* The collapse key's arrow points where a press sends the sidebar: left while
+   it is open, and its mirror image while it is collapsed. The layout's own
+   class turns it, so the arrow cannot disagree with the sidebar. */
+.layout.sidebar-collapsed .sidebar-toggle .rail-icon { transform: scaleX(-1); }
 .layout.sidebar-collapsed .fleet-bar,
 .layout.sidebar-collapsed .search-row,
 .layout.sidebar-collapsed .agent-strip,
