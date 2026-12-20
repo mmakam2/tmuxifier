@@ -10,6 +10,7 @@ import { buildOpencodePluginInstallScript } from '../src/server/opencodeAgentPlu
 import { buildOscReporterInstallScript } from '../src/server/oscReporter.js';
 import { buildVoiceWriterRemote } from '../src/server/voiceWriter.js';
 import { buildVoiceLinkInstallScript } from '../src/server/claudeVoiceLink.js';
+import { createWorkerBench } from './helpers/workerBench.js';
 
 test('buildEnsureLocalShellScript installs Oh My Zsh without creating a session or killing live windows', () => {
   const script = buildEnsureLocalShellScript('omz');
@@ -98,8 +99,8 @@ test('ensureReady against an isolated tmux socket neither spawns an un-scoped se
   for (const stub of ['chsh', 'sudo']) {
     await fs.promises.writeFile(path.join(stubBin, stub), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   }
-  const { TMUX: _drop, ...cleanEnv } = process.env;
-  const env = { ...cleanEnv, HOME: home, TMUX_TMPDIR: tmuxTmp, PATH: `${stubBin}:${cleanEnv.PATH ?? ''}` };
+  // From scratch, nothing of the runner's: the script sources whatever tmux config it finds.
+  const env = { HOME: home, TMUX_TMPDIR: tmuxTmp, PATH: `${stubBin}:/usr/local/bin:/usr/bin:/bin`, LANG: 'C.UTF-8' };
   const actions = createLocalShellActions({ cwd: home, env, localSession: 'local' });
 
   try {
@@ -257,39 +258,36 @@ test('installOscReporter runs the OSC reporter install script locally with the a
   expect(calls[0].opts.cwd).toBe(os.homedir());
 });
 
+// The bench's server (workerBench.js) is private: its own socket, HOME and environment.
 test('paneSnapshot reads the local session of the tmux server its env points at', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tmuxifier-lsp-'));
-  const env = { ...process.env, TMUX_TMPDIR: tmp };
-  delete env.TMUX;
-  execFileSync('tmux', ['new-session', '-d', '-s', 'local', '-x', '80', '-y', '24', "printf 'SWITCHER_PREVIEW_OK\\n'; sleep 30"], { env });
+  const bench = createWorkerBench({ defaultShell: 'sh' });
   try {
+    bench.tmux('new-session', '-d', '-s', 'local', '-x', '80', '-y', '24', "printf 'SWITCHER_PREVIEW_OK\\n'; sleep 30");
     let snap;
     // The pane's printf races the first capture: poll up to 2 s.
     await expect.poll(async () => {
-      snap = await createLocalShellActions({ env }).paneSnapshot({ lines: 40 });
+      snap = await createLocalShellActions({ env: bench.env }).paneSnapshot({ lines: 40 });
       return snap.content;
     }, { timeout: 2000 }).toContain('SWITCHER_PREVIEW_OK');
     expect(snap.ok).toBe(true);
     expect(snap.width).toBe(80);
   } finally {
-    try { execFileSync('tmux', ['kill-server'], { env }); } catch { /* already gone */ }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await bench.cleanup();
   }
 });
 
 test('paneSnapshot with no local session fails cleanly and does not create one', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tmuxifier-lsp-'));
-  const env = { ...process.env, TMUX_TMPDIR: tmp };
-  delete env.TMUX;
+  const bench = createWorkerBench({ defaultShell: 'sh' });
   try {
-    const snap = await createLocalShellActions({ env }).paneSnapshot({ lines: 40 });
-    expect(snap.ok).toBe(false);
-    let listing = '';
-    try { listing = execFileSync('tmux', ['ls'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* no server: nothing listed */ }
-    expect(listing).toBe('');
+    const listing = () => { try { return bench.tmux('ls'); } catch { return ''; } }; // no server: nothing listed
+    const snapshot = () => createLocalShellActions({ env: bench.env }).paneSnapshot({ lines: 40 });
+    expect((await snapshot()).ok).toBe(false); // a server with no session
+    expect(listing()).toBe('');
+    bench.tmux('kill-server');
+    expect((await snapshot()).ok).toBe(false); // no server at all
+    expect(listing()).toBe('');
   } finally {
-    try { execFileSync('tmux', ['kill-server'], { env, stdio: 'ignore' }); } catch { /* none running */ }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await bench.cleanup();
   }
 });
 

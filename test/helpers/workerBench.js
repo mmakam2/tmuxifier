@@ -5,8 +5,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { CLAUDE_TOKEN_FILE, CLAUDE_TOKEN_RC_LINE } from '../../src/server/aiAuthSeed.js';
 
-// A throwaway "box" for the agent-worker start script: a real tmux server and a HOME shaped
-// like a seeded box, with a stand-in `claude` that records what it was started with.
+// A throwaway "box": a real tmux server and a HOME shaped like a seeded box, with a stand-in
+// `claude` that records what it was started with. Made for the agent-worker start script, and
+// the one to use for any suite that needs a real tmux on this machine.
 //
 // Isolation, same posture as test/osc7501Tmux.integration.test.js: the server is private, on
 // its own socket name (`-L`) under a private TMUX_TMPDIR, with a private HOME and an

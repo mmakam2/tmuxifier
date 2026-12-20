@@ -477,6 +477,10 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   HOME/ZDOTDIR/TMUX_TMPDIR` into a fixture home). It never reads the operator's shell config or
   touches `~/.ssh/authorized_keys`, and `TMUX_TMPDIR` keeps it off the operator's tmux server.
   Pinned by `test/localBox.integration.test.js`; a missing `sshd` fails loudly, never falls back.
+  A test that needs tmux on this machine uses `test/helpers/workerBench.js` (own socket, HOME and
+  environment), never `process.env`. The net under that is vitest's global setup
+  (`test/helpers/vitestTmux.js`): it drops every variable that names the runner's tmux, points
+  `TMUX_TMPDIR` at a directory of the suite's own, and fails the run if a server is left there.
   The e2e **server** gets a private host too (`test/helpers/e2eHost.js`): its own HOME and
   `TMUX_TMPDIR` with `TMUX`/`TMUX_PANE` removed (with `TMUX` set, tmux ignores `TMUX_TMPDIR`), so
   its Host Shell never opens the runner's `local` session; and, because OpenSSH reads the passwd

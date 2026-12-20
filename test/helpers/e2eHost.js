@@ -39,8 +39,14 @@ import { execFileSync } from 'node:child_process';
 //     `#{session_id}\t#{session_name}`. The snapshot therefore passes `-u`, as
 //     the OSC reporter and the OpenCode plugin do for the same reason.
 
+// Every variable that can point a tmux, or a tmux config, at the runner's own server: the two
+// tmux sets itself (fact 1), and the four oh-my-tmux exports into every shell under it. Its
+// config sets TMUX_SOCKET only when that is empty and then runs `tmux -S "$TMUX_SOCKET"`, so a
+// private server that inherited it re-applied the config to the runner's server (#64).
+export const RUNNER_TMUX_ENV = ['TMUX', 'TMUX_PANE', 'TMUX_SOCKET', 'TMUX_CONF', 'TMUX_CONF_LOCAL', 'TMUX_PROGRAM'];
+
 const DROPPED_ENV = [
-  'TMUX', 'TMUX_PANE',            // fact 1
+  ...RUNNER_TMUX_ENV,
   'SSH_AUTH_SOCK',                // the runner's agent keys are not the suite's
   'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', // derived from HOME when unset
 ];
@@ -70,8 +76,7 @@ export function assertPrivateTmuxDir(dir, env = process.env, uid = process.getui
 
 function withoutTmux(base = process.env) {
   const env = { ...base };
-  delete env.TMUX;
-  delete env.TMUX_PANE;
+  for (const key of RUNNER_TMUX_ENV) delete env[key];
   return env;
 }
 

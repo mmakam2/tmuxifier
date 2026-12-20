@@ -1,6 +1,7 @@
 import { test, expect, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { setupLocalBox } from './helpers/localBox.js';
+import { createWorkerBench } from './helpers/workerBench.js';
 import { createSessionManager } from '../src/server/sessions.js';
 import { sshRun } from '../src/server/sshRun.js';
 import { buildProbeArgv, ATTACH_NO_SESSION_EXIT } from '../src/server/sshCommand.js';
@@ -13,28 +14,21 @@ async function waitFor(fn, ms = 8000) {
 }
 
 let active;
-let localSessionCounter = 0;
-let localSessionsTouched = new Set();
 
-function killTmuxSession(sessionName) {
-  try {
-    execFileSync('tmux', ['kill-session', '-t', sessionName], { timeout: 5000, stdio: 'ignore' });
-  } catch {}
-}
-
+// The Host Shell tests' tmux: a private server with its own HOME, never the runner's default one,
+// which is where openLocal's PTY goes with the runner's own environment (#64).
 function createLocalTestManager({ graceSeconds = 1 } = {}) {
-  const localSession = `local-test-${Date.now()}-${++localSessionCounter}`;
-  localSessionsTouched.add(localSession);
-  killTmuxSession(localSession);
+  const bench = createWorkerBench({ defaultShell: 'bash' });
+  active = bench.cleanup;
+  const localSession = 'local-test';
   return {
+    bench,
     localSession,
-    mgr: createSessionManager({ graceSeconds, localSession }),
+    mgr: createSessionManager({ graceSeconds, localSession, spawnEnv: bench.env }),
   };
 }
 
 afterEach(async () => {
-  for (const sessionName of localSessionsTouched) killTmuxSession(sessionName);
-  localSessionsTouched = new Set();
   if (active) await active();
   active = null;
 });
@@ -122,7 +116,7 @@ test('reconnect within grace reuses the same PTY entry', async () => {
 });
 
 test('openLocal spawns a local tmux session and streams data', async () => {
-  const { mgr, localSession } = createLocalTestManager();
+  const { mgr, localSession, bench } = createLocalTestManager();
   const size = { cols: 80, rows: 24 };
   const key = 'local-test-' + Date.now();
 
@@ -130,7 +124,7 @@ test('openLocal spawns a local tmux session and streams data', async () => {
   const buf = [];
   const off = mgr.attach(entry, (d) => buf.push(d));
   await waitFor(() => buf.join('').length > 0);
-  expect(() => execFileSync('tmux', ['has-session', '-t', localSession], { timeout: 5000, stdio: 'ignore' })).not.toThrow();
+  expect(() => bench.tmux('has-session', '-t', `=${localSession}`)).not.toThrow();
 
   mgr.write(entry, 'echo LOCAL_SHELL_TEST\n');
   await waitFor(() => buf.join('').includes('LOCAL_SHELL_TEST'));
