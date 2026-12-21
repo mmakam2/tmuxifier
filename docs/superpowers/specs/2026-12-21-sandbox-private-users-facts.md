@@ -62,8 +62,23 @@ through `/proc/<pid>/fd/<n>`. The list of descriptor numbers could still be read
 
 `systemd-analyze security --offline=true`: 1.6 before, 1.4 after.
 
+## U6. The service itself under the new unit
+
+Installed on the same host the same day and checked for the first minutes: active, no restart,
+`uid_map` as in U3; every box whose guest was running reachable, each with a ControlMaster, the
+same number as before; every agent mail forward answering from its box; no zombies; the Host
+Shell's session untouched by the restart. From outside, a process of the service user can no
+longer open `/proc/<server pid>/root` either.
+
+## U7. An empty unit file is a masked service
+
+The first install put an empty file in place of the unit (the staged copy was empty; why was not
+seen). systemd reported the unit as masked, refused the restart and left the old process running:
+nothing broke, and the service would not have come back after a reboot. The deploy guide's update
+steps now refuse to install an empty staged file.
+
 ## Not measured
 
-- The service itself under the new unit, over hours: the probe ran for seconds.
-- A provision, a voice install, an APK build and an agent mail forward under it.
+- The service under the new unit over days.
+- A provision, a voice install and an APK build under it.
 - Other distributions and older systemd, and a host that is itself a container.

@@ -1851,14 +1851,16 @@ sudo sh -c 'sed -e "s/tmux-1001/tmux-$2/" -e "s/ tmuxifier tmuxifier -\$/ $1 $1 
 sudo diff /etc/tmpfiles.d/tmuxifier.conf "$NEW_TMPF"
 ```
 
-Read every line of both outputs. An empty diff means that file has nothing to reinstall. A line
+Read every line of both outputs. An empty diff means that file has nothing to reinstall. A diff
+that takes every line away means the staged file is empty (a wrong `REPO`, say): stop there,
+because systemd reads an empty unit file as a masked service, which does not start again. A line
 you changed by hand after step 7 (a different node path in `ExecStart=`, say) shows up here too:
 make the same change in the staged file with `sudo nano "$NEW_UNIT"` and compare again. Then, in
 the same shell, install exactly the files you read, and remove them:
 
 ```bash
-sudo install -m 644 -o root -g root "$NEW_UNIT" /etc/systemd/system/tmuxifier.service
-sudo install -m 644 -o root -g root "$NEW_TMPF" /etc/tmpfiles.d/tmuxifier.conf
+sudo test -s "$NEW_UNIT" && sudo install -m 644 -o root -g root "$NEW_UNIT" /etc/systemd/system/tmuxifier.service
+sudo test -s "$NEW_TMPF" && sudo install -m 644 -o root -g root "$NEW_TMPF" /etc/tmpfiles.d/tmuxifier.conf
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/tmuxifier.conf
 sudo systemctl daemon-reload
 sudo systemctl restart tmuxifier
