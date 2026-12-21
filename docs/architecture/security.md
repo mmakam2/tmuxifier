@@ -135,7 +135,7 @@ files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
 under a systemd sandbox (`ProtectSystem=strict`; writable are `data/`, `vendor/whisper` when it
 existed at start, `~/.tmuxifier-uploads`, the Host Shell's tmux socket directory and the
 unit's private `/tmp`; `~/.ssh` is bound read-only and the server's `known_hosts` is
-`data/known_hosts`; `systemd-analyze security` measured 1.6 against 9.4 for the old root unit)
+`data/known_hosts`; `systemd-analyze security` measured 1.4 against 9.4 for the old root unit)
 with `TMUXIFIER_HOST_RUNNER=user-manager`. The Host Shell is that user's shell, outside the
 sandbox: `sudo` asks for its password, and no sudo rule beyond exactly
 `systemctl restart tmuxifier` is documented, because the server can type into that shell
@@ -151,14 +151,17 @@ is already root or still holds a sudo ticket (the install guide asks the operato
 for single commands, `sudo -k` after, and to `exit` any root shell); and root running anything
 from the checkout, which the service user owns (`npm`, `git`, a unit file installed from
 `deploy/`, the sudo helper copied from it). Passkey approval adds a fourth, the borrowed tap
-(below). Without the block it has no way of its own outside the sandbox, on two conditions:
-the fleet key opens no account on the host, and no process of the service user runs outside the
-sandbox. The second is the `/proc` route, measured on 2026-12-16
-(`docs/superpowers/specs/2026-12-16-sandbox-proc-route-facts.md`): the server shares `/proc`
-with that user's other processes, and `/proc/<pid>/root` of one outside the sandbox is the real
-file system, readable and writable as the service user. `ProtectHome=tmpfs` and the read-only
-file system therefore hold for a bug that stays on the paths it was given and not for a read or
-write that can name any path, with or without the block; the unit does not close this yet. What such a read gives
+(below). Without the block it has no way of its own outside the sandbox, on one condition:
+the fleet key opens no account on the host. A second condition, that no process of the service
+user runs outside the sandbox, went with `PrivateUsers=true`: the server shares `/proc` with that
+user's other processes, and `/proc/<pid>/root` of one outside the sandbox is the real file system,
+readable and writable as the service user (measured on 2026-12-16,
+`docs/superpowers/specs/2026-12-16-sandbox-proc-route-facts.md`). `ProtectProc=invisible` and
+`ProtectHome=tmpfs` do not stop that; the unit's own user namespace does (measured on 2026-12-21,
+`docs/superpowers/specs/2026-12-21-sandbox-private-users-facts.md`), so never drop the line, and
+do not swap it for `PrivatePIDs=`, under which `systemctl --user` fails. An install whose unit
+lacks the line still has the route. It does not contain a read that can name any path at the
+paths the unit binds in: `~/.ssh`, the repo folder. What such a read gives
 from the repo folder: `.env` (the password hash, the key that opens every sealed secret, the
 Claude OAuth token, an OIDC provider's client secret) and `data/` (the sealed secrets, the Firebase service account when push is
 set up, and `mcp-token.json`, when the MCP server is enrolled, a device token in plaintext). It no longer gives a browser session (Sessions, above). With the block it can still write `~/.ssh` through

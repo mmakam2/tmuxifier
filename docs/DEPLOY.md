@@ -626,11 +626,14 @@ Check what the running process is, then what systemd scores it:
 ```bash
 P=$(systemctl show tmuxifier -p MainPID --value)
 grep -E 'Uid|NoNewPrivs|CapBnd|Seccomp:' /proc/$P/status   # Uid not 0, NoNewPrivs 1, CapBnd all zeros, Seccomp 2
-systemd-analyze security tmuxifier | tail -1                # 1.6 for the shipped unit
+cat /proc/$P/uid_map                                       # two lines, root and the service user, each ending in 1
+systemd-analyze security tmuxifier | tail -1                # 1.4 for the shipped unit
 ```
 
-The shipped unit measured **1.6 OK** (on systemd 259). The root unit this guide used to ship
-scores 9.4 UNSAFE.
+The shipped unit measured **1.4 OK** (on systemd 259). A `uid_map` of one line ending in
+`4294967295` means the installed unit has no `PrivateUsers=true`, or it did not take effect: [the
+way around through `/proc`](#the-way-around-through-proc) is then open. The root unit this guide
+used to ship scores 9.4 UNSAFE.
 
 Then confirm the service answers. Derive the URL the server actually binds to from your own
 config (scheme from TLS, host/port from `.env`) so the check always hits the
@@ -683,9 +686,10 @@ needs:
   paths the server process cannot rewrite its code or its configuration files, but it can write
   `vendor/whisper`, which holds a binary it runs; what a compromised server can do through the
   Host Shell is in the table below.
-- **Not at its path:** everything else in the service user's home (`ProtectHome=tmpfs`). That
-  is not the same as out of reach: [The way around through `/proc`](#the-way-around-through-proc)
-  applies to this bullet and to the two above it.
+- **Not at its path:** everything else in the service user's home (`ProtectHome=tmpfs`). On
+  its own that hides a path and does not put a file out of reach: `PrivateUsers=true` is what
+  closes [the way around through `/proc`](#the-way-around-through-proc), for this bullet and the
+  two above it.
 - **Added by the host access block:** the two sockets of the service user's systemd manager,
   `/run/user/<uid>/bus` and `/run/user/<uid>/systemd/private`, and the tmux socket directory
   `/tmp/tmux-<uid>`. They are the way out of the sandbox. Through the manager's sockets the
@@ -695,7 +699,9 @@ needs:
 
 The unit also sets `NoNewPrivileges=true`, `PrivateTmp=true`, `PrivateDevices=true`, an empty
 `CapabilityBoundingSet=` and `AmbientCapabilities=`, `SystemCallFilter=@system-service`,
-`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` and `ProtectProc=invisible`.
+`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `ProtectProc=invisible` and
+`PrivateUsers=true`. Inside that last one only root and the service user keep their names: a file
+of any other user shows as `nobody`, and who may open it does not change.
 `AF_NETLINK` is there because `os.networkInterfaces()` throws without it. `MemoryDenyWriteExecute`
 is left out on purpose: it kills Node at start.
 
@@ -724,59 +730,60 @@ Nor is a read of the repo folder stopped, so it is worth knowing what one gives:
 
 #### The way around through `/proc`
 
-**A bug that can name any path is not contained.** The server shares `/proc` with every other
-process of the service user, and `/proc/<pid>/root` of a process outside the sandbox is the file
-system as that process has it: the real home, the checkout, all of it readable and writable as
-the service user. `ProtectProc=invisible` hides other users' processes, not the service user's
-own. Measured on 2026-12-16, from inside the unit's file system view, as the service user with no
-capabilities: the real home was listed through that path, and a file was created in it.
+**Closed by `PrivateUsers=true`, on a unit that has the line.** The server shares `/proc` with
+every other process of the service user, and `/proc/<pid>/root` of a process outside the sandbox
+is the file system as that process has it: the real home, the checkout, all of it readable and
+writable as the service user. `ProtectProc=invisible` hides other users' processes, not the
+service user's own. So on the unit shipped before this line, a read or write that could name any
+path was not contained: it reached the rest of the home, the rc files and the checkout through
+any process of that user outside (the Host Shell's tmux server is always one).
 
-So an arbitrary file read reaches whatever the service user can read (the rest of the home:
-agent logins, shell history, tokens other tools keep there), and an arbitrary file write reaches
-whatever that user can write: its rc files, `~/.ssh`, the checkout and `.env`. A write to an rc
-file is code that runs outside the sandbox the next time that user opens a shell.
+`PrivateUsers=true` gives the service a user namespace of its own, and the kernel then refuses
+that path, and `cwd`, `environ`, `maps`, `mem` and the open files beside it, for every process
+outside. Measured on 2026-12-21 (Ubuntu 26.04, systemd 259), from inside a copy of the unit with
+and without the line: without it every process of the service user opened, the home was listed and
+a file was created in it; with it none did, and `ssh`, the Host Shell and the user manager worked
+as before. An install keeps the old unit until you install the new one ([Updating an existing
+deployment](#updating-an-existing-deployment)).
 
-It takes one ordinary process of the service user running outside the sandbox. The Host Shell's
-tmux server is one, and so is everything started in it; without the host access block, a login
-as the service user (`sudo -iu tmuxifier`, which this guide uses for updates), an agent or a
-scheduled job of that user is one for as long as it runs. The service user's systemd manager
-alone is not: the kernel refuses that path for it.
+What it does not change:
 
-The unit does not close this yet. Closing it takes a namespace the unit does not have today, and
-a later release will measure that against what the server needs.
+- **What the unit binds in.** A read that can name any path still reaches the fleet key in
+  `~/.ssh`, `.env` and `data/`, and a write still reaches `data/`: they are at their own paths.
+- **The way out you gave it.** With the host access block, code running in the server still
+  starts anything through the user manager or types into the Host Shell. See the table below.
+- **Signals and the network.** The server can still signal the service user's processes by
+  number, and still reach a port one of them listens on.
 
 Against *full* code execution in the server it changes the result on the host, not on the fleet:
 
 | A compromised server can… | Host access block present | Block removed |
 | --- | --- | --- |
-| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout. With [passkey approval for sudo](#passkey-approval-for-sudo-optional), a fourth: a borrowed passkey tap | no, on two conditions |
-| run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, on two conditions |
-| change its own code or config | through the Host Shell, when the service user owns the checkout | no, on two conditions |
-| read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no, on two conditions |
+| become root on the host | by three routes: capturing the sudo password wherever the operator types it as the service user (the browser's Host Shell, or any shell of that user, whose rc files the server can edit); typing into a pane that is already root, or that still holds a sudo ticket; or root running something from the checkout. With [passkey approval for sudo](#passkey-approval-for-sudo-optional), a fourth: a borrowed passkey tap | no, on one condition |
+| run code unconfined as the service user | yes, by design: by typing into the Host Shell, or by asking the service user's systemd manager to run anything | no, on one condition |
+| change its own code or config | through the Host Shell, when the service user owns the checkout | no, on one condition |
+| read the rest of the service user's home (agent logins, shell history) | through the Host Shell | no, on one condition |
 | use the fleet SSH key, the sealed secrets, the Proxmox token | yes | yes |
 
-Every "no" in the right-hand column holds only on two conditions:
+Every "no" in the right-hand column holds only on one condition:
 
 - **The fleet key opens no account on this host** (the check in step 9). The last row includes
   this host: an account that lists the fleet key in its `authorized_keys` is one the server can
   `ssh` into from inside the sandbox, with or without the block.
-- **No process of the service user runs outside the sandbox**
-  ([The way around through `/proc`](#the-way-around-through-proc)). It holds only for as long as
-  none does: a shell opened as that user to update the checkout breaks it until it is closed.
 
-Break the first and the server runs code unconfined as the account the key opens, and from there
+Break it and the server runs code unconfined as the account the key opens, and from there
 the rows above follow as in the left-hand column: such code owns the checkout, reads the home,
-and can edit the rc files and wait for the sudo password. Break the second and the server reads
-and writes that user's files through the other process, the checkout and the rc files included,
-with the same end.
+and can edit the rc files and wait for the sudo password.
 
-The conditions are not the whole list. [Limits to know](#limits-to-know) still applies with the
+The condition is not the whole list. [Limits to know](#limits-to-know) still applies with the
 block removed, and one limit there is a way out of its own: the server can write
 `vendor/whisper`, and whoever later runs that tree by hand runs what the server left in it.
 
-There used to be another condition. The unit bound `~/.ssh` read-write, so the server could
-write `~/.ssh/config`, and what it put there ran outside the sandbox the next time anyone ran
-ssh as the service user. The unit now binds the directory read-only. An install still on the
+There used to be two more conditions. One was that no process of the service user ran outside the
+sandbox, because of [the way around through `/proc`](#the-way-around-through-proc); it still
+applies to an install whose unit has no `PrivateUsers=true`. The other: the unit bound `~/.ssh`
+read-write, so the server could write `~/.ssh/config`, and what it put there ran outside the
+sandbox the next time anyone ran ssh as the service user. The unit now binds the directory read-only. An install still on the
 earlier unit keeps that condition until the unit is installed again ([Updating an existing
 deployment](#updating-an-existing-deployment)), and a `config` written before then is still
 there: read it once.
@@ -816,8 +823,8 @@ box list) is a way back to the host that no unit file can close.
   the second runs the next time anyone runs `ssh`, `scp` or git over ssh as the service user.
   With the block present, look at `~/.ssh/config` before you run ssh by hand as the service
   user; better, distribute box keys from another account. Without the block the server has no
-  way to write either file while no process of the service user runs outside the sandbox
-  ([The way around through `/proc`](#the-way-around-through-proc)).
+  way to write either file, on a unit with `PrivateUsers=true` ([The way around through
+  `/proc`](#the-way-around-through-proc)).
 - **The server can read the fleet key and rewrite its own `known_hosts`.** Read-only is not
   hidden: the private key in `~/.ssh` is readable, with or without the block. And
   `data/known_hosts` is the server's to write, as `~/.ssh/known_hosts` was, so a compromised
@@ -1676,9 +1683,8 @@ dialog again.
 
 A deployment that does not want the Host Shell can remove the host access block and get a server
 with no way of its own to run anything outside the sandbox (what remains is under [What it
-protects against](#what-it-protects-against): an account on this host that trusts the fleet key,
-and any process of the service user that runs outside the sandbox, for as long as it runs). In `/etc/systemd/system/tmuxifier.service`, delete every line from the
-one that contains `host access: BEGIN` through the one that contains
+protects against](#what-it-protects-against): an account on this host that trusts the fleet key).
+In `/etc/systemd/system/tmuxifier.service`, delete every line from the one that contains `host access: BEGIN` through the one that contains
 `host access: END`:
 
 ```text
@@ -1889,6 +1895,15 @@ unit; and the server refuses to start, with a line that says so, if the path of 
 folder holds anything but ASCII letters, digits and `_ . @ + , -` (ssh could not be given such
 a path). If you ever go back to an earlier version, put the earlier unit back with it: earlier
 code under the read-only unit cannot record a new box's key or forget an old one.
+
+**The unit now sets `PrivateUsers=true`.** It closes [the way around through
+`/proc`](#the-way-around-through-proc). If your installed unit does not have the line, the
+comparison above shows it as added: install the unit as above, then run the checks under
+[Verify](#verify). Nothing in the app depends on it, so an earlier version runs under the new unit
+and this version under the earlier one; until you install it, the way around stays open. If the
+service does not start with the line (it was measured on one distribution, on a virtual machine;
+a container may refuse the namespace), `systemctl status tmuxifier` says so: remove the line, run
+`sudo systemctl daemon-reload`, and start it again.
 
 **An install that runs as root keeps working.** The unit you installed is a copy in
 `/etc/systemd/system/`, `git pull` does not touch it, and without

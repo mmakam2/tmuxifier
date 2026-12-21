@@ -98,6 +98,12 @@ SystemCallArchitectures=native
 # AF_NETLINK is required: without it os.networkInterfaces() throws.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectProc=invisible
+# ProtectProc hides other users' processes, not this user's own, and through
+# /proc/<pid>/root of one outside this sandbox the real home and checkout are
+# readable and writable. With a user namespace of its own the service cannot
+# open that path. Only root and User= keep their names inside: files of anyone
+# else show as "nobody", and access to them is unchanged.
+PrivateUsers=true
 # MemoryDenyWriteExecute is deliberately absent: it kills Node's JIT.
 
 # --- host access: BEGIN (delete through END, and the two user@ lines of [Unit], for a server that cannot start anything outside the sandbox; the Host Shell and the APK build stop working) ---

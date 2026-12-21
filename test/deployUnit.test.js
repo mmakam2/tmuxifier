@@ -110,7 +110,7 @@ describe('the sandbox', () => {
       'ProtectControlGroups', 'ProtectClock', 'ProtectHostname', 'RestrictSUIDSGID', 'LockPersonality',
       'RestrictRealtime', 'RestrictNamespaces', 'CapabilityBoundingSet', 'AmbientCapabilities',
       'SystemCallFilter', 'SystemCallErrorNumber', 'SystemCallArchitectures', 'RestrictAddressFamilies',
-      'ProtectProc',
+      'ProtectProc', 'PrivateUsers',
     ];
     expect([...new Set(service.map((e) => e.name))].sort()).toEqual([...names].sort());
   });
@@ -157,6 +157,17 @@ describe('the sandbox', () => {
     for (const [name, value] of Object.entries(pinned)) {
       expect({ name, values: valuesOf(name) }).toEqual({ name, values: [value] });
     }
+  });
+
+  // ProtectProc=invisible hides other users' processes, not the service user's own, and the
+  // /proc/<pid>/root of one of those outside the sandbox is the real file system: the home and the
+  // checkout, writable. A user namespace of the unit's own is what refuses that. Measured in the
+  // real unit: docs/superpowers/specs/2026-12-21-sandbox-private-users-facts.md. PrivatePIDs= shuts
+  // the same path but breaks `systemctl --user` (how hostRunner.js stops a unit).
+  test('PrivateUsers=true closes the /proc/<pid>/root way around, outside the removable block', () => {
+    expect(valuesOf('PrivateUsers')).toEqual(['true']);
+    expect(service.filter((e) => e.name === 'PrivateUsers').every((e) => !inBlock(e))).toBe(true);
+    expect(service.some((e) => e.name === 'PrivatePIDs')).toBe(false);
   });
 
   test('the home directory is reached only through the measured binds', () => {
