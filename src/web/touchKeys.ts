@@ -128,7 +128,7 @@ export function buildTouchKeyBar(
   mount.appendChild(row.el);
   let composeBtn: HTMLButtonElement | null = null;
   let composing = false;
-  const setComposing = (on: boolean) => {
+  const setComposing = (on: boolean, byPage = false) => {
     if (composing === on) return;
     composing = on;
     // The disarm lives HERE, not in the cap's fire() branch: the top-bar
@@ -141,7 +141,9 @@ export function buildTouchKeyBar(
     composeBtn?.setAttribute('aria-pressed', String(on));
     // Focus is the point of the toggle: open puts the soft keyboard on a real
     // field the IME can safely word-replace in; close hands it back to xterm.
-    if (on) row.field.focus(); else deps.focusTerminal?.();
+    // Not a close by the page: no press asked for it, and a window opened since
+    // can have the keyboard (main.ts's repaint decides, right after).
+    if (on) row.field.focus(); else if (!byPage) deps.focusTerminal?.();
     deps.onLayoutChange?.();
   };
   for (const k of TOUCH_KEYS) {
@@ -198,7 +200,7 @@ export function buildTouchKeyBar(
     syncCap: paint,
     composer: {
       isOpen: () => composing,
-      close: () => setComposing(false), // main.ts force-closes on a flip to desktop
+      close: () => setComposing(false, true), // main.ts force-closes on a flip to desktop
       appendDraft: row.appendDraft,
     },
   };

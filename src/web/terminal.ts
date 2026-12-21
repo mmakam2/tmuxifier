@@ -24,24 +24,29 @@ function phoneCoarse(): boolean {
 
 // Synchronous execCommand('copy') used when the async Clipboard API is missing
 // (insecure context) or rejects (document not focused). A hidden textarea is the
-// only portable way to drive execCommand.
+// only portable way to drive execCommand. It has to take the focus, so the focus
+// goes back to what had it: a copy can come with no press behind it (a dictation a
+// busy pane refused, a program's OSC 52), while the operator types in a window or
+// in the terminal, and removing the focused textarea would leave it on nothing.
 function execCommandCopy(text: string): boolean {
+  const keep = document.activeElement as HTMLElement | null;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '0';
+  ta.style.opacity = '0';
+  ta.style.pointerEvents = 'none';
   try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.top = '0';
-    ta.style.left = '0';
-    ta.style.opacity = '0';
-    ta.style.pointerEvents = 'none';
     document.body.appendChild(ta);
     ta.focus();
     ta.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok;
+    return document.execCommand('copy');
   } catch {
     return false;
+  } finally {
+    ta.remove();
+    keep?.focus({ preventScroll: true });
   }
 }
 

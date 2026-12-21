@@ -47,7 +47,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   `reconnect.ts`, `clipboard.ts` (which key copies or pastes, by the browser's platform:
   `clipboardEnvFor`; a `native-paste` key, Ctrl+V on Windows, is kept from xterm but never
   cancelled, or the browser fires no `paste` event and neither text nor `upload.ts`'s images
-  arrive; pinned with real key presses by `test/e2e/windowsPaste.spec.ts`), `upload.ts`.
+  arrive; pinned with real key presses by `test/e2e/windowsPaste.spec.ts`; `terminal.ts`'s
+  `execCommandCopy`, the copy where the async clipboard is missing or refuses, takes the focus for a
+  hidden field and gives it back to what had it), `upload.ts`.
 - **Stage & panes** — `stageLayout.ts` (pure split tree of instance leaves `${box}#${ordinal}`;
   v3 serialization with per-pane session overrides; v1/v2 migrate by appending `#1`;
   `phonePaneOf`), `stagePanes.ts` (split DOM, ARIA splitters, drop targets, `focusMove`, which
@@ -57,11 +59,12 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   to the box. Two things ask it: `repaintStage`, which puts the focus in the focused pane's
   terminal, and a terminal's own `mayFocus`, for an upload or a dictation that ends under a window
   opened since it began; the calls that follow a press of the operator's (a jump, the chord, the
-  phone composer's close) focus the terminal directly. A refused focus is held, and a close that
+  phone composer's key) focus the terminal directly. The composer the page closes itself, when a
+  touch screen turns wider than the phone layout, takes no focus: the repaint after it asks. A refused focus is held, and a close that
   leaves no modal open and the focus nowhere, its opener drawn again meanwhile, gives it to the
   focused pane's terminal; a close whose focus lands somewhere forgets it; pinned by `test/e2e/layouts.spec.ts`, the keys typed in the manager's name field through a
   repaint and Edit Box closed after one, by `test/e2e/terminalFocus.spec.ts`, the keys typed there
-  while an upload and a dictation end, and by `test/e2e/teardown.spec.ts`, the chord after an expiry
+  while an upload and a dictation end, a refused dictation is copied and the screen turns, and by `test/e2e/teardown.spec.ts`, the chord after an expiry
   re-rendered a modal away),
   `paneHeader.ts` (view-model: chip precedence pane-state > connection > agent; the agent chip is
   the worst state among the agents `visible` in this pane's session, i.e. what the terminal shows;

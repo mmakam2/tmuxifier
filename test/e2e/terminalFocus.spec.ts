@@ -7,6 +7,10 @@ import { test, expect, type Page, type Locator, type Route } from '@playwright/t
 // be a token or a password: it must not go to the box. The stage repaint's half of the same rule
 // is in layouts.spec.ts.
 //
+// Two more ways the focus left an open window: the phone composer, closed by the page when the
+// screen turns wider than the phone layout, handed the keyboard to the terminal; and the copy that
+// saves a dictation a busy pane refused took it for a hidden field and left it on nothing.
+//
 // The fake microphone is for the dictation case (see voice.spec.ts for the two flags).
 test.use({
   permissions: ['microphone'],
@@ -47,13 +51,14 @@ function termInput(page: Page): string[] {
 const letters = (typed: string[]) => typed.filter((d) => /^[a-z ]+$/.test(d));
 
 // Holds every request to `glob` until release(), so the job that made it ends when the test says.
-// began() resolves once the page has sent one: the job is under way and waits for its answer.
-async function hold(page: Page, glob: string) {
+// began() resolves once the page has sent one: the job is under way and waits for its answer,
+// which is the server's unless `answer` gives another.
+async function hold(page: Page, glob: string, answer: (route: Route) => Promise<void> = (route) => route.continue()) {
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
   let sent!: () => void;
   const began = new Promise<void>((r) => { sent = r; });
-  await page.route(glob, async (route: Route) => { sent(); await held; await route.continue(); });
+  await page.route(glob, async (route: Route) => { sent(); await held; await answer(route); });
   return { release, began: () => began };
 }
 
@@ -147,4 +152,114 @@ test('a dictation that ends under an open window leaves the focus and every key 
   } finally {
     await clearPrompt(page, pane);
   }
+});
+
+// What the server answers for a dictation whose text a busy pane did not take: the page copies it.
+const REFUSED = 'kept from a busy pane';
+const refuse = (route: Route) => route.fulfill({ json: { text: REFUSED, injected: false, mode: 'busy' } });
+
+// Dictates into the pane; the answer waits for release().
+async function dictate(page: Page, pane: Locator) {
+  const mic = pane.locator('.voice-btn');
+  await expect(mic).toBeVisible({ timeout: 10000 });
+  await expect(mic).toBeEnabled();
+  const voice = await hold(page, '**/api/voice*', refuse);
+  const done = answered(page, '/api/voice');
+  await mic.dispatchEvent('pointerdown');
+  await page.waitForTimeout(500); // capture a little synthetic audio
+  await mic.dispatchEvent('pointerup');
+  await voice.began();
+  return { release: voice.release, done };
+}
+
+test('a dictation a busy pane refuses under an open window is copied and leaves the focus in that window', async ({ page }) => {
+  // Plain HTTP off localhost has no async clipboard, so the copy goes through a hidden field.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+  const typed = termInput(page);
+  const pane = await openLocalhost(page);
+  try {
+    const voice = await dictate(page, pane);
+    const field = await openManager(page);
+    await page.keyboard.type('before');
+    voice.release();
+    await voice.done();
+    await expect(pane.locator('.xterm-rows')).toContainText('pane busy');
+
+    await page.keyboard.type(' after ');
+    await expect(field).toHaveValue('before after ');
+    await expect(field).toBeFocused();
+    // The copy itself still works: the transcript is what a paste gives.
+    await page.keyboard.press('Control+V');
+    await expect(field).toHaveValue(`before after ${REFUSED}`);
+    await page.waitForTimeout(500);
+    expect(letters(typed)).toEqual([]);
+  } finally {
+    await clearPrompt(page, pane);
+  }
+});
+
+test('a dictation a busy pane refuses leaves the keyboard in the terminal when the browser rejects the copy', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new DOMException('not allowed', 'NotAllowedError'));
+  });
+  const pane = await openLocalhost(page);
+  try {
+    const voice = await dictate(page, pane);
+    voice.release();
+    await voice.done();
+    await expect(pane.locator('.xterm-rows')).toContainText('pane busy');
+    await expect(pane.locator('.xterm-helper-textarea')).toBeFocused();
+  } finally {
+    await clearPrompt(page, pane);
+  }
+});
+
+// The composer's bar shows on a touch screen no wider than the phone breakpoint. A phone turned to
+// landscape and a foldable opened are both wider than that: the page closes the composer by itself.
+test.describe('a touch screen turned wider than the phone layout', () => {
+  const WIDE = { width: 844, height: 390 };
+  test.use({ viewport: WIDE, hasTouch: true, isMobile: true });
+
+  // A docked pane in portrait with the composer open and the keyboard in its field.
+  async function composeInPortrait(page: Page): Promise<Locator> {
+    const pane = await openLocalhost(page);
+    await page.setViewportSize({ width: WIDE.height, height: WIDE.width });
+    await page.click('.touch-keys > button[aria-label="compose"]');
+    await expect(page.locator('.composer-field')).toBeFocused();
+    return pane;
+  }
+
+  async function turnWide(page: Page) {
+    await page.setViewportSize(WIDE);
+    await expect(page.locator('.touch-keys')).toBeHidden();
+    await expect(page.locator('.touch-keys')).not.toHaveClass(/composing/);
+  }
+
+  test('closes the composer and leaves the focus and every key typed in an open window', async ({ page }) => {
+    const typed = termInput(page);
+    const pane = await composeInPortrait(page);
+    try {
+      await page.click('#phone-menu');
+      await page.click('#add');
+      const field = page.locator('.modal.box-modal').getByLabel('Host or alias');
+      await field.click();
+      await page.keyboard.type('before');
+
+      await turnWide(page);
+
+      await page.keyboard.type(' after');
+      await expect(field).toHaveValue('before after');
+      await expect(field).toBeFocused();
+      await page.waitForTimeout(500);
+      expect(letters(typed)).toEqual([]);
+    } finally {
+      await clearPrompt(page, pane);
+    }
+  });
+
+  test('closes the composer and gives the keyboard to the terminal when no window is open', async ({ page }) => {
+    const pane = await composeInPortrait(page);
+    await turnWide(page);
+    await expect(pane.locator('.xterm-helper-textarea')).toBeFocused();
+  });
 });

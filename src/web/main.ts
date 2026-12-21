@@ -1977,7 +1977,7 @@ function touchBarShown(): boolean {
 // (repaintStage) and by a terminal's own jobs that end some time after they began, an upload and
 // a dictation (terminal.ts, `mayFocus`). A refusal is held for the close (onModalClosed below).
 // Not asked by the calls that follow a press of the operator's (a jump, the pane-focus chord, the
-// phone composer's close), which focus the terminal directly.
+// phone composer's key), which focus the terminal directly.
 function terminalMayFocus(): boolean {
   if (!modalOpen()) return true;
   stageFocusHeld = true;
@@ -2230,7 +2230,8 @@ async function renderDashboard() {
     onFlip: () => {
       // A composer left open in the (now display:none) bar would keep the
       // voice sink active on desktop, silently rerouting pane dictation
-      // into an invisible draft.
+      // into an invisible draft. This close leaves the focus alone: the repaint
+      // gives it to the terminal, unless a window is open (terminalMayFocus).
       if (!phoneCtl?.matches()) touchComposer?.close();
       repaintStage();
     },
