@@ -105,7 +105,7 @@ async function boot({ withWorkers = true, withMail = false, starter = null, refr
   const deviceStore = createDeviceStore({ dataDir: dir });
   app = buildServer({
     config, store, deviceStore, sessions, statusPoller, setupManager, removeBox,
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     // The worker routes read only whether messaging is on.
     agentMail: withMail ? { kick: async () => {} } : null,
     agentWorkers,

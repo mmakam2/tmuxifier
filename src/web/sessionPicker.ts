@@ -1,5 +1,5 @@
 // The session/window picker: a trigger button plus an anchored popup whose rows
-// each carry a kill ×. Replaces the native <select> both surfaces used, which
+// each carry a kill ×. The pane header's. Replaces a native <select>, which
 // could not host a per-row control — an <option> takes no markup, no click
 // handler and no styling.
 //
@@ -81,9 +81,7 @@ export interface SessionPickerDeps {
   // report of what is on the box, not a wish.
   onKill: (t: SessionTarget) => Promise<void>;
   onWillOpen?: (opts?: { waitMs?: number }) => Promise<void>;
-  // Whether a row may be killed at all. Defaults to true. The Edit Box modal
-  // uses it to exempt its synthetic Create New Session… row, which names no
-  // session on the box and so has nothing to kill.
+  // Whether a row may be killed at all. Defaults to true.
   canKill?: (t: SessionTarget) => boolean;
   // The create row's name field was submitted: make the session. Receives the
   // trimmed name, already past sessionNameProblem. Rejects on failure, and the
@@ -92,10 +90,8 @@ export interface SessionPickerDeps {
   onCreate?: (name: string) => Promise<void>;
   // A hollow star was clicked: make that session the box's default. Stars are
   // drawn only when this is given, on the rows canStarTarget allows: filled on
-  // the row marked `isDefault`, which is a statement and not a control. The
-  // Edit Box modal passes none: there the pick itself is the default.
+  // the row marked `isDefault`, which is a statement and not a control.
   onMakeDefault?: (t: SessionTarget) => void;
-  className?: string;
 }
 
 export interface SessionPicker {
@@ -114,7 +110,7 @@ export interface SessionPicker {
 
 export function buildSessionPicker(deps: SessionPickerDeps): SessionPicker {
   const el = document.createElement('div');
-  el.className = `session-picker${deps.className ? ' ' + deps.className : ''}`;
+  el.className = 'session-picker';
 
   const trigger = document.createElement('button');
   trigger.type = 'button';

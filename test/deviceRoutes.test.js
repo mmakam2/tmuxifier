@@ -19,7 +19,7 @@ beforeEach(async () => {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   deviceStore = createDeviceStore({ dataDir: dir });
   app = buildServer({
     config, store: createStore({ dataDir: dir }), sessions, statusChecker,
@@ -188,7 +188,7 @@ test('apk build routes: browser-only start, 409 when busy, pollable status', asy
     },
     store: createStore({ dataDir: dir }),
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     passkeyStore: createPasskeyStore({ dataDir: dir }), deviceStore, apkBuildManager: fakeManager,
   });
   const login = await app2.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
@@ -224,7 +224,7 @@ test('fcm-config serves the operator client config, auth-gated, absent-fails-sof
   const app2 = buildServer({
     config: config2, store: createStore({ dataDir: dir }),
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     passkeyStore: createPasskeyStore({ dataDir: dir }), deviceStore,
   });
   const login = await app2.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
@@ -249,7 +249,7 @@ test('OAuth mode: password enroll still 501s but a pairing code enrolls', async 
   const sessions2 = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
   const app2 = buildServer({
     config: config2, store: createStore({ dataDir: dir }), sessions: sessions2,
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     passkeyStore: createPasskeyStore({ dataDir: dir }), deviceStore, sessionStore: sessionStore2,
   });
   const h = { cookie: sessionCookie(sessionStore2, 'test-secret', 'oidc') };
@@ -269,7 +269,7 @@ test('Bearer device tokens are restricted to the Android + MCP allowlist; host, 
     },
     store: createStore({ dataDir: dir }),
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, closeGroup() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     passkeyStore: createPasskeyStore({ dataDir: dir }),
     deviceStore,
     lifecycleManager: {
@@ -363,7 +363,7 @@ async function buildGuardedApp() {
     },
     store,
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, closeGroup() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     passkeyStore: createPasskeyStore({ dataDir: dir }),
     deviceStore,
     setupManager: {
@@ -484,7 +484,7 @@ test('a device token may POST /api/boxes/:id/agent-seen', async () => {
     },
     store: createStore({ dataDir: dir }),
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     passkeyStore: createPasskeyStore({ dataDir: dir }),
     deviceStore,
     history: { getSeries: () => [], getEvents: () => ({ events: [], latestSeq: 0 }), record() {}, onEvent() {}, markSeen: (...a) => { seen.push(a); return true; } },

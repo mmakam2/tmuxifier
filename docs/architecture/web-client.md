@@ -595,14 +595,14 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (`createTarget()` in `paneHeader.ts`: `value` `create:`, `session: ''`), under the same rule:
   every consumer of a pick or a kill handles the kind itself. `paneHeaderModel` appends it after
   the session and window rows wherever it offers a picker, so `main.ts`'s start rows follow it;
-  `sessionTargets` never emits it, so the Edit Box modal keeps its own Create New Session… row.
+  `sessionTargets` never emits it.
   The picker renders it only when given `onCreate`, and its pick opens the name field instead of
   selecting. `createPaneSession` in `main.ts` calls `POST /api/boxes/:id/sessions` and only then
   `switchPaneSession`: the terminal never creates a session it does not own, so a switch first
   would close the pane with `4005`. Tests: `test/paneHeader.test.js`,
   `test/sessionPicker.test.js`, `test/e2e/paneSessionCreate.spec.ts`.
   The pane picker's **default star**: `sessionTargets` marks the configured session's row
-  `isDefault` (only when given `configured`, so never in the Edit Box modal), and the picker,
+  `isDefault` (only when given `configured`), and the picker,
   only when given `onMakeDefault`, leads every row `canStarTarget` allows (a session row that is
   not `disabled`) with a star: a `<span>` on the default, which is a statement and not a
   control, a `<button>` on the others. `renderKey` carries `isDefault`, or a moved star would
@@ -672,14 +672,17 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (generation-guarded), `fleetJobs.ts` (drawer view-model), `fleetScripts.ts`/`fleetScriptRail.ts`
   (a run carries `scriptName` only while the buffer equals the saved body).
 - **Box modal** — the Add/Edit Box modal in `main.ts` is three tabs under one Save, over the pure
-  `boxModalView.ts`: **Box** (connection fields, session picker, Proxmox association), **Setup**
+  `boxModalView.ts`: **Box** (connection fields, Proxmox association, and in Add only a plain session name field), **Setup**
   (the shared setup form) and **Agents** (messaging + workers; Edit only). Panels are built once
   and hidden, never re-rendered, so every tab keeps its state. A tab is marked while it holds
   something Save will act on (`setupSelectionCount`, the sections' `changed()`); a refusal brings
   its own tab back (`refuse` for the Box fields, `committing` for a section's commit). Edit-save
   always runs setup, which the Setup tab's first line says. The panel hangs from its top edge
   (`align-self: flex-start`) because the tabs differ in height. e2e: `test/e2e/boxModalTabs.spec.ts`;
-  specs that reach a setup option or an agent section click its tab first.
+  specs that reach a setup option or an agent section click its tab first. Sessions are the pane
+  header's business: Edit has no session control and its PATCH carries no `sessionName`, so a save
+  can never move the default. Add's name is refused when `sessionNameProblem` refuses it and left
+  out of the request when empty (`test/e2e/boxModalSession.spec.ts`).
 - **Setup & Proxmox** — `setupOptions.ts` (shared setup form; post-setup script is an id lookup;
   sections are borderless `fieldset.setup-section` with a floated legend, the hub's seam-and-eyebrow
   dialect), `provisionTools.ts` (the Tools checklist in two groups, `TOOL_GROUPS`, each a contiguous

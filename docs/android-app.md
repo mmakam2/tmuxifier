@@ -97,7 +97,7 @@ Sign out only forgets the token locally.
   shows, and reads its screen and sends its keys there. The box's default session, the browser's
   panes and your other devices stay where they are, so opening a worker's agent from a
   notification never changes what the browser's Reconnect leads to. The default changes only in
-  the browser's **Edit Box**. When the session the phone was showing ends (a worker finishes),
+  the browser, with the star in a pane's session dropdown. When the session the phone was showing ends (a worker finishes),
   the phone goes back to the box's default on its next refresh. Until the app is updated its
   session sheet still says a switch "repoints this box everywhere"; with this server it does
   not. Switching a **window** moves every viewer of that session, the browser included, and

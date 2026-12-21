@@ -46,7 +46,7 @@ async function build(configExtra = {}) {
     localShell: 'none', configPath: path.join(dir, 'config.json'), ...configExtra,
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const host = { id: 'h1', name: 'lab', endpoint: 'pve.example.com:8006', tokenId: 't@pam!x', tokenSecret: 's', verifyMode: 'insecure' };
   const proxmoxStore = {
     getHost: async () => host,

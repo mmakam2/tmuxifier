@@ -44,7 +44,7 @@ async function boot({ withMail = true, kick = async () => { kicks++; }, mailStor
   app = buildServer({
     config, store, deviceStore,
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     agentMail: withMail ? { hub: h.hub, store: mailStore(h.store), policyStore: h.policyStore, forward, kick, files: h.files, maxTotalBytes: MAX_TOTAL } : null,
     log: (line) => logs.push(line),
   });

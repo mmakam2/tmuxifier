@@ -58,7 +58,7 @@ beforeEach(async () => {
       localShell: 'none', configPath: path.join(dir, 'config.json'),
     },
     store, sessions, boxActions, deviceStore,
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     statusPoller: { getSnapshot: () => snapshot },
     setupManager: { currentForBox: () => null },
     passkeyStore: createPasskeyStore({ dataDir: dir }),
@@ -186,7 +186,6 @@ test('a failed read keeps the view unless the box was seen up without that sessi
   await kept(undefined);                                                                       // never read
   await kept({ reachable: true, tmux: true, sessions: [{ name: 'main' }, { name: 'worker-site-1' }] }); // still listed
   await kept({ reachable: false, sessions: [] });                                              // box down
-  await kept({ reachable: true, tmux: true, inUse: true, sessions: [] });                      // not a real listing
   await kept({ reachable: true, needsAuth: true, sessions: [] });
   await kept({ reachable: true, tmux: true });                                                 // no listing at all
   await kept({ reachable: true, tmux: true, sessions: Array.from({ length: 200 }, (_, i) => ({ name: `s${i}` })) }); // capped

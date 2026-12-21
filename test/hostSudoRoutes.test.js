@@ -65,7 +65,7 @@ async function boot({ withRelay = true, config: configOverrides = {} } = {}) {
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {}, closeGroup() {} };
   app = buildServer({
     config, store, deviceStore, sessions, hostSudo: withRelay ? hostSudo : null,
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     log: () => {},
   });
   const login = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });

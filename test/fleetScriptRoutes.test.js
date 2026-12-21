@@ -18,7 +18,7 @@ beforeEach(async () => {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const boxStore = createStore({ dataDir: dir });
   const fleetManager = createFleetManager({
     store: boxStore,

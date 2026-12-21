@@ -354,7 +354,7 @@ test('sessionTargets itself never emits a create row (Edit Box reads it directly
 test('only the configured session row is marked default, and only when configured is given', () => {
   const rows = sessionTargets(liveSessions('api', 'web'), 'api', 'web');
   expect(rows.filter((t) => t.isDefault).map((t) => t.value)).toEqual(['s:web']);
-  // The Edit Box modal passes no configured session: no row carries the key at all.
+  // No configured session given: no row carries the key at all.
   expect(sessionTargets(liveSessions('api', 'web'), 'web').some((t) => 'isDefault' in t)).toBe(false);
 });
 

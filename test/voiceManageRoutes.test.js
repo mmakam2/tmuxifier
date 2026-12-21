@@ -17,7 +17,7 @@ async function makeApp(over = {}) {
     cookieSecret: 'c'.repeat(32), voiceMaxBytes: 1024, voiceMaxSeconds: 120,
   };
   const store = { listBoxes: async () => [], getBox: async () => null };
-  const statusChecker = { checkBox: async () => ({}), listSessions: async () => ({ sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({}) };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
 
   const voiceStore = {

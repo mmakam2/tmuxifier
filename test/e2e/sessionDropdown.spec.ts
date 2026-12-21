@@ -6,9 +6,8 @@ import { test, expect } from '@playwright/test';
 // Its rows are rendered from the status snapshot, which is a server-side
 // cache read on a client-side interval (30s each in production). A window
 // opened on the box with `prefix-c` was therefore invisible here for up to a
-// minute — and the current row went on naming a window that was no longer
-// active — while the Edit Box modal, which probes live, showed it
-// immediately. Reaching for the picker now re-probes that box first.
+// minute, and the current row went on naming a window that was no longer
+// active. Reaching for the picker now re-probes that box first.
 //
 // This is the only level at which any of this can be tested: vitest runs
 // without a DOM, so the pointer wiring in sessionPicker.ts has no unit-test

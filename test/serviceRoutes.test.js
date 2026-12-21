@@ -34,7 +34,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(catalogDir, 'unifi.svg'), '<svg id="unifi"/>');
   iconStore = createIconStore({ catalogDir, cacheDir: path.join(dir, 'icons') });
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   app = buildServer({
     config, store: createStore({ dataDir: dir }), sessions, statusChecker, servicesStore, serviceChecker, iconStore,
     // The truenas test route refuses http:, so a fake server on loopback cannot

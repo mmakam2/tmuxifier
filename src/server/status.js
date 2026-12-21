@@ -466,7 +466,6 @@ export function createStatusChecker({
   // (resetBackoff from /term) must not also forget what the last check found.
   const lastFailure = new Map();
   const inflight = new Map(); // key -> Promise<status> for a probe already running
-  const sessInflight = new Map(); // key -> Promise for an in-flight listSessions() fetch
   const cpuPrev = new Map(); // key -> { usageUsec, atMs } last cgroup CPU sample
   const keyFor = (box) => box.id || box.host;
 
@@ -558,7 +557,7 @@ export function createStatusChecker({
           return { reachable: false, needsAuth: true };
         }
         // Master is up: a probe multiplexes over it as a separate channel without
-        // disturbing the terminal (same as listSessions), so the box you're working
+        // disturbing the terminal, so the box you're working
         // in still gets live metrics. Bypasses backoff — an in-use box is reachable.
         const result = await probe(box);
         if (result.reachable) lastFailure.delete(key); // it answered: the old failure is history
@@ -596,37 +595,6 @@ export function createStatusChecker({
           return paused ? { ...result, paused: true, nextProbeAt } : result;
         })().finally(() => inflight.delete(key));
         inflight.set(key, pending);
-      }
-      return pending;
-    },
-    // On-demand fetch of a box's live tmux sessions for the Add/Edit dialog. User
-    // triggered (the ⟳ button), so it ignores the poll backoff, rides the shared
-    // ControlMaster, and coalesces concurrent fetches. When a terminal is open we
-    // still refresh: once that session's ControlMaster is established, `tmux ls`
-    // multiplexes over it as a separate channel without disturbing the terminal.
-    // We skip the probe only in the narrow mid-login window — session open but the
-    // master not up yet — where a BatchMode probe would race the login; then we
-    // report inUse and the dialog keeps its cached pre-fill. A socket-only
-    // `masterAlive` check (no network/auth) tells the two apart; if it isn't wired
-    // we can't confirm the master is up, so we skip conservatively.
-    async listSessions(box) {
-      if (hasLiveSession && hasLiveSession(box)) {
-        const alive = masterAlive ? await masterAlive(box) : false;
-        if (!alive) return { reachable: true, tmux: true, inUse: true, sessions: [] };
-      }
-      const key = keyFor(box);
-      let pending = sessInflight.get(key);
-      if (!pending) {
-        pending = probe(box)
-          .then((result) => {
-            // A user-triggered probe that reaches the box proves it is back up:
-            // clear the poll backoff so the dot recovers on the next tick
-            // instead of waiting out the (up to 5m) pause.
-            if (result && result.reachable) { backoff.delete(key); lastFailure.delete(key); }
-            return result;
-          })
-          .finally(() => sessInflight.delete(key));
-        sessInflight.set(key, pending);
       }
       return pending;
     },

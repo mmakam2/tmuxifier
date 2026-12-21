@@ -40,8 +40,8 @@ more than one pane docked). Picking a window of a different session does both: t
 selected first, then this pane reattaches to it. A finished turn in the window that session had in
 front before the pick is not marked seen on the way; the agents in the window you picked are,
 once the terminal shows it. To change what a box opens to by default, star a session in this
-dropdown (see [The default session](#the-default-session) below) or use the session field in the
-box's Edit dialog — those are the two places a session choice is global. Agents are
+dropdown (see [The default session](#the-default-session) below); that is the one place a session
+choice is global. Agents are
 tracked in every session of the box, whichever one a pane shows. The header's agent chip is the
 most urgent state among the agents you can see in that terminal: the panes of the window in
 front, or only the zoomed one when a pane is zoomed. Agents in the session's other windows are
@@ -61,8 +61,7 @@ see [Layouts](#layouts)); docked boxes' sidebar rows show the cyan beacon,
 with the focused one at full strength.
 
 **Killing a session or window.** Each row in that same dropdown carries its own **×** beside the
-name — reach the picker the same way whether you're in a pane header or the Add/Edit Box
-dialog. The × takes two clicks: the first arms it (the row's label changes to say what it's
+name. The × takes two clicks: the first arms it (the row's label changes to say what it's
 about to do — "kill session web?", or "kill 2: bash?" for a window) and the second, within a
 few seconds, commits; clicking anywhere else, pressing Escape, or just waiting cancels it with
 nothing killed. Killing a session's **last** window ends the session itself — that's tmux's own
@@ -83,12 +82,13 @@ only: no other pane moves and the session the box opens to by default is unchang
 the row back; a click outside the list closes it and discards the name. A name that is already a
 session on the box creates nothing and simply takes the pane there. A box that is still being set
 up refuses, and says so. The row is not offered in phone mode or on the Host Shell, which have no
-dropdown.
+dropdown: to create, kill or star a session from a phone's browser, use a window wider than 720px
+(turning the phone sideways is usually enough).
 
 <a id="the-default-session"></a>
 **The default session.** Every session row in the dropdown carries a star: filled on the session
 the box opens to by default, hollow on the others. Click a hollow star and that session becomes
-the default, the same change as saving it in the box's Edit dialog. Nothing you are looking at
+the default. Nothing you are looking at
 moves: every pane of the box stays on the session it shows, including a pane that was on the old
 default, and a reload keeps it there. What changes is where the box opens from then on, wherever
 it is not already open. Four things to know:
@@ -101,7 +101,7 @@ it is not already open. Four things to know:
 - "Nothing moves" is this browser. Another browser or tab showing the box with no session picked
   of its own follows the new default (its terminal reconnects there at once; its header catches
   up on a reload), and so does the Android app on a phone that has not picked a session for the
-  box, exactly as after an Edit dialog change.
+  box.
 - A pane left on the old default is from then on a pane on *another* session than the box's own.
   Its **Reconnect** button kills that session and takes the pane to the new default, instead of
   giving the session back fresh (see [When a pane's session ends](#when-a-panes-session-ends)),
@@ -394,7 +394,7 @@ on the stage, not for adding to it.
 ### When a pane's session ends
 
 A pane's terminal creates two kinds of session when it attaches and finds none: the box's own
-(the **tmux session** set in Edit Box) and the `<name>-2`, `<name>-3`… sessions of its duplicate
+(the [default](#the-default-session), `web` unless you chose another) and the `<name>-2`, `<name>-3`… sessions of its duplicate
 panes. So a pane on one of those always has a session: after a box reboot, a kill, or the
 session's last shell exiting, the reconnect starts it again, fresh and empty.
 
@@ -412,8 +412,8 @@ The picker always lists the box's own session, whether or not it is running at t
 pane that is on another session has a row that leads back. Picking it attaches, and starts the
 session if the box has none by that name.
 
-Which session is the box's own changes only when you save it in Edit Box or star it in a pane's
-session dropdown. Nothing does it for
+Which session is the box's own changes only when you star it in a pane's session
+dropdown. Nothing does it for
 you: not agent messaging, not a worker starting, and not the [Android app](android-app.md),
 whose session switch (the one it makes when you open a worker's agent from a notification
 included) is that phone's own and leaves the box and the browser alone.

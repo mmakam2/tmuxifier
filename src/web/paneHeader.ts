@@ -31,8 +31,8 @@ export interface PaneHeaderInput {
   // back; picking it attaches, and creates it when tmux no longer has it.
   configuredSession?: string;
   // Phone mode (≤720px). The session picker is dropped entirely there: the
-  // header row is the most contested space in the app, and sessions are
-  // managed from the Edit Box modal off the box list instead.
+  // header row is the most contested space in the app. Managing sessions from a
+  // browser takes a wider window.
   phone?: boolean;
 }
 
@@ -140,8 +140,8 @@ export const CREATE_LABEL = '+ New session…';
 export function createTarget(): SessionTarget {
   return { kind: 'create', value: CREATE_VALUE, label: CREATE_LABEL, session: '' };
 }
-// Appended by the pane header's model only: the Edit Box modal reads
-// sessionTargets() directly and keeps its own Create New Session… row.
+// Appended by the pane header's model only: sessionTargets()
+// lists what is on the box, and this row is an action.
 function withCreateRow(list: SessionTargetList): SessionTargetList {
   return { ...list, options: [...list.options, createTarget()] };
 }

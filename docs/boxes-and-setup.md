@@ -5,8 +5,9 @@ Code statusline push, and AI CLI auth seeding. Part of the [Tmuxifier docs](../R
 
 The Add box and Edit box dialogs are laid out as tabs under one **Save** (or **Add**):
 
-- **Box**: how the box is reached (host, label, tag, user, port, ProxyJump), its tmux session,
-  and its [Proxmox association](proxmox.md) when a Proxmox host is configured.
+- **Box**: how the box is reached (host, label, tag, user, port, ProxyJump), its
+  [Proxmox association](proxmox.md) when a Proxmox host is configured, and, in Add, the name of its
+  tmux session.
 - **Setup**: what the setup job installs: the terminal options, the tools checklist, AI CLI auth
   seeding and the post-setup script, all described below.
 - **Agents** (Edit only): [agent messaging](agent-messaging.md) and [agent workers](#agent-workers).
@@ -32,36 +33,19 @@ also says what that setting allows).
 
 Each terminal runs `ssh -tt <box> "tmux -u new-session -A -s <session>"` (`-u` forces UTF-8
 output so glyphs survive a C/POSIX locale). `<session>` is the box's tmux session
-name — set per box in the Add/Edit dialog's **tmux session** dropdown, or with the star in a
-pane's [session dropdown](terminal.md#the-default-session), defaulting to `web`.
+name, `web` by default. Name another in the Add dialog's **tmux session** field, or change it later
+with the star in a pane's [session dropdown](terminal.md#the-default-session).
 (A pane you point at a session the terminal did not create, a worker's or one of your own,
 attaches to it and never creates it: see
 [When a pane's session ends](terminal.md#when-a-panes-session-ends).)
-The dropdown carries the same hierarchy as the [pane header's](terminal.md): every live
-session (from the cached status snapshot, or a fresh probe via ⟳) with its windows indented
-beneath it, plus a `Create New Session…` row that reveals a free-text field for a session that
-doesn't exist yet. Because tmux runs on the box, the session and its processes survive
+Because tmux runs on the box, the session and its processes survive
 disconnects. A 45s server-side grace window makes brief reconnects seamless; after that the
 local ssh process is dropped while the on-box session keeps running.
 
-Editing a box refreshes the dropdown automatically from the host, so sessions and windows
-created outside Tmuxifier — including from the command line — show up without clicking ⟳.
-Picking a window row there acts immediately: it's a live tmux window-select on the box, not
-form state, so it doesn't wait on Save — the session half is still written on Save like any
-other field, and a failed live switch snaps the dropdown back rather than saving a change
-that never happened. Picking a window that belongs to a *different* session moves that
-session's window on the box straight away too, but the pane won't show it until Save
-switches the box over, which is what the hint under the dropdown says. Add mode has no box
-yet to run a live window-select against, so once you ⟳ a host's sessions their windows
-appear in the dropdown for orientation but disabled — `web (default)` and `Create New Session…`
-are the only rows you can actually pick until the box exists.
-
-The Edit dialog can also **create** a session on the box right away (detached, without
-switching to it): type a name below the dropdown and hit Create. It appears in the dropdown
-and in the [pane header's](terminal.md), ready to be switched to. Switching the active
-session — by saving the dialog with a different pick, or from the pane header's dropdown —
-reconnects every open terminal for that box to the new session; the old session keeps
-running on the box.
+Sessions are managed from the [pane header's dropdown](terminal.md): switch, create, kill, and star
+the one the box opens to. The Edit dialog has no session setting, and saving it leaves the default
+as it is. The Add dialog's field takes 1-64 letters, digits, `_` or `-` and refuses anything else;
+setup creates the session under that name as its last step.
 
 ## The setup job
 

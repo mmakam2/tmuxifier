@@ -44,7 +44,7 @@ async function fixture(extra = {}) {
     config, store, sessions, liveHub, voiceLinks: fakeLinks(frames), history: createHealthHistory({ now: () => 1 }),
     sessionStore, sessionSockets,
     statusPoller: { getSnapshot: () => ({ [saved.id]: { reachable: true } }) },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     ...extra,
   });
   await app.listen({ host: '127.0.0.1', port: 0 });

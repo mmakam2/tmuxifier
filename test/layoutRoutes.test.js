@@ -46,7 +46,7 @@ async function build({ withStore = true, withActions = true } = {}) {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const layoutActions = createLayoutActions({
     boxStore,
     layoutStore,

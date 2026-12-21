@@ -26,7 +26,7 @@ async function build(overrides = {}, serverOverrides = {}) {
     ...overrides,
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   return buildServer({ config, store: createStore({ dataDir: dir }), sessions, statusChecker, passkeyStore, ...serverOverrides });
 }
 
@@ -443,7 +443,7 @@ test('arming passkey-only blocks both Google routes, callback included', async (
     rpId: RP, rpIdError: null, passkeyOnlyKillSwitch: false,
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const gapp = buildServer({ config, store: createStore({ dataDir: dir }), sessions, statusChecker, passkeyStore, oidcClients: new Map([['google', google]]) });
   await enroll(passkeyStore);
   await passkeyStore.setPasskeyOnly(true);

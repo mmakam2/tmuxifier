@@ -31,7 +31,7 @@ beforeEach(async () => {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   // The Host Shell's own series, keyed by pane: %2 is the session's active pane,
   // %4 an agent in its other window, %3 a pane of another session (which the
   // poller's narrowing keeps out of the real series; here it is the proof that
@@ -123,7 +123,7 @@ test('503 when the capture action is not wired', async () => {
       passwordHash: await hashPassword('pw'), cookieSecret: 'test-secret', dataDir: dir, localShell: 'none', configPath: path.join(dir, 'config.json') },
     store: createStore({ dataDir: dir }),
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     boxActions: {}, history: { getSeries: () => [], getEvents: () => ({ events: [], latestSeq: 0 }), record() {}, onEvent() {} },
   });
   const login = await bare.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
@@ -211,7 +211,7 @@ test('?pane= answers 404 when there is no history to name the pane', async () =>
       passwordHash: await hashPassword('pw'), cookieSecret: 'test-secret', dataDir: dir, localShell: 'none', configPath: path.join(dir, 'config.json') },
     store: createStore({ dataDir: dir }),
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     boxActions: {}, localShellActions: createLocalShellActions({ run: async (s) => { scripts.push(s); return runResult; }, cwd: dir, env: {} }),
   });
   const login = await bare.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
@@ -383,7 +383,7 @@ test('POST /api/local-shell/window is 503 when the action is not wired', async (
       passwordHash: await hashPassword('pw'), cookieSecret: 'test-secret', dataDir: dir, localShell: 'none', configPath: path.join(dir, 'config.json') },
     store: createStore({ dataDir: dir }),
     sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
-    statusChecker: { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
     boxActions: {}, history: { getSeries: () => [], getEvents: () => ({ events: [], latestSeq: 0 }), record() {}, onEvent() {} },
   });
   const login = await bare.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });

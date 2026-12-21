@@ -39,7 +39,7 @@ async function build(dataDir, extra = {}) {
     localShell: 'none', configPath: path.join(dataDir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const app = buildServer({ config, store: createStore({ dataDir }), sessions, statusChecker, ...extra });
   await app.ready();
   return app;

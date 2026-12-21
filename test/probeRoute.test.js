@@ -33,7 +33,7 @@ beforeEach(async () => {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   // Shaped like the real poller's probeOne (statusPoller.js).
   const statusPoller = {
     getSnapshot: () => ({}),
@@ -102,7 +102,7 @@ test('POST probe 503s where no status poller is wired', async () => {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const bare = buildServer({ config, store, sessions, statusChecker, setupManager: { currentForBox: () => null } });
   const res0 = await bare.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
   const c = res0.cookies.find((x) => x.name === 'tmuxifier_session');
@@ -122,7 +122,7 @@ test('POST probe is not gated by a running setup job', async () => {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const statusPoller = { getSnapshot: () => ({}), probeOne: async (id) => { probed.push(id); return probeResult; } };
   const busy = buildServer({
     config, store, sessions, statusChecker, statusPoller,

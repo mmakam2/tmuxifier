@@ -114,7 +114,7 @@ tmx fetch <file-id>                download a file a message carries; prints whe
 `--attach` and `fetch` are about files; see [Sending files](#sending-files).
 
 A target is a box's label, in any case, which means that box's configured tmux session (the
-**tmux session** field of its Edit dialog); `box/session` for another session on that box; or
+one [starred](terminal.md#the-default-session) in a pane's session dropdown); `box/session` for another session on that box; or
 `./session` for another session on the agent's own box. When the box has no agent in its
 configured session, a bare box name goes to the one agent running elsewhere on the box, or starts
 one (see [Starting an agent on a box that has none](#starting-an-agent-on-a-box-that-has-none)).

@@ -20,7 +20,7 @@ beforeEach(async () => {
     localShell: 'none', configPath: path.join(dir, 'config.json'),
   };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   baseDeps = {
     config, store: createStore({ dataDir: dir }), sessions, statusChecker, netboxStore,
     netboxTest: async (candidate) => { testCalls.push(candidate); return { ok: true, version: '4.3.2' }; },

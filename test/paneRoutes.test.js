@@ -74,7 +74,7 @@ beforeEach(async () => {
     },
   };
   const setupManager = { currentForBox: () => (setupRunning ? { status: 'running' } : null) };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ reachable: true, sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   // Pane-keyed, as the history keeps it: a capture reports which pane it read
   // and the answer carries THAT pane's entry. `%1` is main's active pane (what
   // the default capture reads); `%12` is a pane of another session the browser

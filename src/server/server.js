@@ -867,7 +867,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     const snapshot = statusPoller?.getSnapshot?.();
     if (!snapshot || !Object.hasOwn(snapshot, boxId)) return false;
     const entry = snapshot[boxId];
-    if (!entry || entry.reachable !== true || entry.inUse || entry.needsAuth) return false;
+    if (!entry || entry.reachable !== true || entry.needsAuth) return false;
     if (!Array.isArray(entry.sessions) || entry.sessions.length >= 200) return false;
     return !entry.sessions.some((s) => s?.name === name);
   }
@@ -1220,21 +1220,6 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     if (removeBox) return removeBox(req.params.id);
     await store.removeBox(req.params.id);
     return { ok: true };
-  });
-  // Read-only: list a box's live tmux sessions to populate the Add/Edit session
-  // dropdown. Accepts an unsaved spec (add mode) or a saved box's fields + id
-  // (edit mode — id lets listSessions apply the live-session guard). assertBoxSafe
-  // rejects unsafe connection fields up front; the probe itself is BatchMode +
-  // ConnectTimeout bounded and rides the shared ControlMaster.
-  app.post('/api/boxes/probe-sessions', { preHandler: requireAuth }, async (req, reply) => {
-    const { id, host, user, port, proxyJump } = req.body || {};
-    const spec = { id, host, user, port, proxyJump };
-    try {
-      assertBoxSafe(spec);
-    } catch (e) {
-      return reply.code(400).send({ error: e.message });
-    }
-    return statusChecker.listSessions(spec);
   });
   // Create a tmux session on the box, detached, without switching the box to
   // it. Runs the same ensure-session remote the setup job and (via -A) the

@@ -40,7 +40,7 @@ export interface TmuxWindow { id: string; index: number; name: string; active: b
 // only when the listing was complete, so its absence means "could not be read", never "no panes".
 export interface TmuxPaneRow { session: string; windowId: string; pane: string; index: number; active: boolean; zoomed: boolean; cmd: string }
 export interface Status {
-  reachable: boolean; tmux?: boolean; needsAuth?: boolean; inUse?: boolean; paused?: boolean;
+  reachable: boolean; tmux?: boolean; needsAuth?: boolean; paused?: boolean;
   hostKeyChanged?: boolean;
   nextProbeAt?: number; sessions?: { name: string; windows: number; attached?: boolean; activity?: number; paneCmd?: string; windowList?: TmuxWindow[] }[];
   panes?: TmuxPaneRow[];
@@ -320,9 +320,6 @@ export const api = {
   async forgetHostKey(id: string) { return j<{ ok: boolean }>(await fetch(`/api/boxes/${id}/forget-hostkey`, { method: 'POST' })); },
   async seedAiAuth(id: string) { return j<{ results: SeedResult[] }>(await fetch(`/api/boxes/${id}/seed-ai-auth`, { method: 'POST' })); },
   async aiAuthStatus() { return j<AiAuthStatus>(await fetch('/api/ai-auth/status')); },
-  async probeSessions(spec: { id?: string; host: string; user?: string; port?: number; proxyJump?: string }) {
-    return j<Status>(await fetch('/api/boxes/probe-sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(spec) }));
-  },
   // Re-probe ONE box now, answering in the same id-keyed shape as
   // `status()` so the caller merges it with a spread. /api/status serves a
   // cache that only moves on the server's poll interval, so this is what a

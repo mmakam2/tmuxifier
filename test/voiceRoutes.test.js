@@ -27,7 +27,7 @@ async function makeApp(over = {}) {
     getBox: async (id) => (id === 'b1'
       ? { id: 'b1', name: 'web', host: 'h', user: 'u', sessionName: 'web' } : null),
   };
-  const statusChecker = { checkBox: async () => ({ reachable: true }), listSessions: async () => ({ sessions: [] }) };
+  const statusChecker = { checkBox: async () => ({ reachable: true }) };
   const sessions = { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} };
   const boxActions = {
     injectText: async (_box, _session, text) => { injected.push(text); return { injected: true, mode: 'claude' }; },

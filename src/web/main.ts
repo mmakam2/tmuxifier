@@ -52,8 +52,8 @@ import { goneBoxPanes, statusLostBox, goneBoxesLine } from './goneBoxes';
 import { type PaneNode, type Edge, type DropSpec, panesOf, phonePaneOf, movePane, undockPane, replacePane, setRatio, toggleOrientation, serialize, restore, instanceId, boxOfInstance, ordinalOfInstance, nextOrdinal } from './stageLayout';
 import { chooseDuplicateSession, sessionAfterReconnect, overrideAfterDefaultChange } from './duplicateSession';
 import { renderStagePanes, applyRatios, focusMove, dropTargets, type PaneHooks, type PaneRect } from './stagePanes';
-import { paneHeaderModel, buildPaneHeader, isSwitchableSession, sessionTargets, SESSION_NAME_RE, WINDOW_INDENT, type PaneConn, type PaneHeaderModel, type SessionTarget } from './paneHeader';
-import { buildSessionPicker } from './sessionPicker';
+import { paneHeaderModel, buildPaneHeader, isSwitchableSession, type PaneConn, type PaneHeaderModel, type SessionTarget } from './paneHeader';
+import { sessionNameProblem } from './sessionPicker';
 import { buildPaneLifecycle } from './paneLifecycle';
 import { createPhoneMode, type PhoneMode } from './phoneMode';
 import { eventsCount, fleetJobsCount, railIcon, railNavHtml } from './railNav';
@@ -1562,8 +1562,8 @@ function switchPaneSession(iid: string, name: string) {
 const defaultingBoxes = new Set<string>();
 
 // A star in the pane picker was clicked: make `t.session` the box's default
-// session and move nothing. The write is the one Edit Box's Save makes, PATCH
-// /api/boxes/:id from this browser session, carrying only the session name.
+// session and move nothing. The write is PATCH /api/boxes/:id from this browser
+// session, carrying only the session name; nothing else in the app changes it.
 //
 // Every pane of the box in this browser keeps the session it shows
 // (overrideAfterDefaultChange), in two steps, so that no moment in between is
@@ -4208,378 +4208,11 @@ function buildBoxDialog(box?: Box) {
     return wrap;
   }
 
-  // tmux session: a dropdown over the cached status snapshot (0 new SSH);
-  // the ⟳ button does a user-triggered live probe. Empty submits as 'web'
-  // (the store default).
-  const sessionWrap = document.createElement('label');
-  sessionWrap.className = 'field';
-  const sessionSpan = document.createElement('span');
-  sessionSpan.textContent = 'tmux session';
-  const sessionRow = document.createElement('div');
-  sessionRow.className = 'session-row';
-  const sessionInput = document.createElement('input');
-  sessionInput.type = 'text';
-  sessionInput.placeholder = 'new session name';
-  // sessionWrap is a <label>, and a label binds to the FIRST labelable element
-  // it contains — which is now the dropdown below, not this input. Without its
-  // own name the revealed new-session field would be announced by its
-  // placeholder alone (and by nothing at all once typed into).
-  sessionInput.setAttribute('aria-label', 'New tmux session name');
-  // Starts EMPTY, deliberately. This input was the session field itself until
-  // the dropdown took that job, and it was pre-filled with box.sessionName so
-  // it could show the current value. Under Create New Session… that pre-fill
-  // is actively wrong: it opens the field holding the name of the session the
-  // box already has, so Create no-ops against the existing session (the remote
-  // is has-session-else-create) and Save "switches" to where it already was.
-  // Blank still submits as 'web', the store default.
-  const sessionRefresh = document.createElement('button');
-  sessionRefresh.type = 'button';
-  sessionRefresh.className = 'session-refresh';
-  sessionRefresh.title = 'Fetch live tmux sessions from the host';
-  sessionRefresh.setAttribute('aria-label', 'Fetch live tmux sessions from the host');
-  sessionRefresh.textContent = '⟳';
-  const sessionHint = document.createElement('span');
-  sessionHint.className = 'session-hint';
-  sessionHint.setAttribute('aria-live', 'polite');
-
-  // One control for the whole choice: every live session with its windows
-  // indented beneath it (the pane header's own pure model, reused so the two
-  // surfaces cannot drift), plus a Create New Session… row that reveals the
-  // free-text input for a session that does not exist yet. This is the same
-  // widget the pane header uses (Task 7), so a session behaves identically
-  // wherever it is met — Create New Session… stays a ROW in this list, and
-  // `customRow` (the text field it reveals) stays OUTSIDE the picker's popup,
-  // exactly where it sits below the control today: a field mounted inside the
-  // popup would vanish the moment picking the row closed the popup, precisely
-  // when the operator starts typing into it.
-  const CUSTOM = '__custom__';
-  let targets: SessionTarget[] = [];
-  // The last selection Save is allowed to see as committed. A session-row or
-  // Custom pick commits immediately (pure form state); a window-row pick
-  // commits only once api.selectWindow actually succeeds, so a failed live
-  // switch can snap the picker back rather than leaving Save to silently
-  // persist a switch that never happened (mirrors selectTarget()/
-  // switchPaneSession() above reverting via updatePaneHeaders() on catch).
-  let lastPick = '';
-  // True between firing api.selectWindow and its settling. applySessions() runs
-  // on its own schedule (the automatic probe, the ⟳ button, Create), and while a
-  // switch is outstanding the picker is already showing the PENDING pick — so
-  // committing that as lastPick would make the .catch() below "revert" to the
-  // very pick that just failed.
-  let windowPending = false;
-  // What the picker currently shows selected — this widget's analogue of the
-  // old <select>'s own .value. Unlike a native <select>, the picker cannot be
-  // nudged in place: every spot that used to assign sessionSelect.value now
-  // sets this and calls picker.update() (via applySessions/customRowTarget)
-  // to repaint.
-  let picked = '';
-
-  // The synthetic Create row, carried in the options list exactly as the
-  // <option> was, so `picked === CUSTOM` still drives syncCustom() unchanged.
-  // Factored out so createSessionNow() can re-render without re-deriving
-  // targets from a status snapshot (see its own comment below).
-  function customRowTarget(): SessionTarget {
-    return { kind: 'session', value: CUSTOM, label: 'Create New Session…', session: '' };
-  }
-
-  // The indent is part of the label so a row reads as a tree; strip it for a
-  // sentence, where it would otherwise leave a stray arrow ("switching to →
-  // 2: bash…" / "killing → 2: bash…") since .trim() only eats whitespace.
-  // Matches this file's own established idiom (WINDOW_INDENT) rather than
-  // importing sessionPicker.ts's regex-based equivalent (killLegend), so
-  // main.ts keeps one label-cleaning idiom instead of two.
-  function cleanLabel(label: string): string {
-    return label.startsWith(WINDOW_INDENT) ? label.slice(WINDOW_INDENT.length) : label.trim();
-  }
-
-  // Every place that changes `picked` or `targets` must call this to actually
-  // repaint — unlike the native <select> it replaced, the picker has no
-  // browser-provided instant-update; render() only reflects whatever
-  // update() was last called with. Defaults to rebuilding rows from the
-  // current `targets` (correct whenever targets itself hasn't changed, which
-  // is every caller except applySessions, which passes its own freshly built
-  // `rows` to avoid constructing it twice).
-  function renderPicker(rows: SessionTarget[] = [...targets, customRowTarget()]) {
-    picker.update({ options: rows, value: picked });
-  }
-
-  const picker = buildSessionPicker({
-    className: 'session-select',
-    // The Create row names no session on the box, so it gets no ×. Add mode
-    // gets no × on any row either: probeAndApply() (the ⟳ button) can list
-    // real live sessions on a host that isn't a box yet, but this widget's
-    // onKill always no-ops in that mode (there is no box id, so no api call
-    // is valid) — rendering the control anyway made it a destructive-looking
-    // button that silently did nothing.
-    canKill: (t) => isEdit && t.value !== CUSTOM,
-    onSelect: (t) => { picked = t.value; onPick(t); },
-    onKill: async (t) => {
-      // Add mode has no box id, so there is no live tmux to kill and no api
-      // call is valid.
-      if (!isEdit) return;
-      // Defense in depth alongside api.ts's own windowId !== undefined fix: a
-      // malformed window target with no id must never fall back to killing
-      // the whole session it belongs to.
-      if (t.kind === 'window' && !t.windowId) {
-        sessionHint.textContent = 'missing window id';
-        sessionHint.className = 'session-hint err';
-        return;
-      }
-      sessionHint.className = 'session-hint';
-      sessionHint.textContent = `killing ${cleanLabel(t.label)}…`;
-      try {
-        await api.killTarget(box!.id, t.session, t.kind === 'window' ? t.windowId : undefined);
-        // Deliberately NOT clearing `picked`/`lastPick` here even though the
-        // row they may name just stopped existing. probeAndApply() below only
-        // repaints (via applySessions) on two of its six outcomes — the
-        // "tmux not running" and success branches — and does nothing at all
-        // on the other four (empty host, in-use, needs-auth, unreachable, or
-        // its own catch). Clearing unconditionally used to leave `picked`
-        // sitting at '' with no repaint on exactly those four paths, so
-        // sessionFieldValue()'s `|| 'web'` fallback silently wrote a session
-        // name the operator never chose (kill `work`, box goes unreachable,
-        // Save writes 'web'). Leaving `picked` alone instead means: on those
-        // four no-repaint paths it still names the box's own session (the
-        // common case, since a row is normally only killable while selected
-        // if it WAS the current session/window) and Save keeps writing that
-        // name — which is correct, not stale, because sessionTargets() always
-        // emits the box's own configured session as a row even once tmux no
-        // longer lists it, and the attach path's `new-session -A` recreates
-        // it empty exactly like the Reconnect button already does. On the two
-        // paths that DO repaint, applySessions()'s own re-derivation (it
-        // keeps `picked` if the row still exists, else snaps to that same
-        // box-owned session row) makes any manual clearing redundant anyway.
-        await probeAndApply();
-      } catch (e: any) {
-        sessionHint.textContent = e?.message || 'kill failed';
-        sessionHint.className = 'session-hint err';
-      }
-    },
-  });
-
-  function onPick(t: SessionTarget) {
-    syncCustom();
-    // A window pick acts immediately, exactly as it does in the pane header —
-    // it is a live tmux action, not form state, and nothing about it is saved.
-    // The session half still rides Save like every other field.
-    if (isEdit && t.kind === 'window' && t.windowId) {
-      const label = cleanLabel(t.label);
-      // A window in a session this box is NOT attached to does move on the box
-      // right now, but the pane will not show it until Save switches the box to
-      // that session — so the success line says "will show", not "showing".
-      const elsewhere = (box!.sessionName || 'web') !== t.session;
-      sessionHint.className = 'session-hint';
-      sessionHint.textContent = `switching to ${label}…`;
-      windowPending = true;
-      api.selectWindow(box!.id, t.session, t.windowId)
-        .then(() => {
-          windowPending = false;
-          lastPick = t.value;
-          // Repaint: the picker has no native-<select> instant-update, so
-          // without this the trigger/current-row keep showing whatever they
-          // were painted with last (the PREVIOUS session/window) even though
-          // this switch just succeeded and `picked` already names the new one.
-          renderPicker();
-          sessionHint.textContent = elsewhere ? `will show ${label} — Save to switch session` : `showing ${label}`;
-        })
-        .catch((e: any) => {
-          windowPending = false;
-          // Snap back to the last selection Save is allowed to see, the same
-          // guard selectTarget()/switchPaneSession() apply to the pane header's
-          // own dropdown: a failed live switch must not leave the picker (and
-          // therefore Save) showing a change that never happened.
-          picked = lastPick;
-          applySessions(latestStatus[box!.id]);
-          syncCustom();
-          sessionHint.textContent = e?.message || 'window switch failed';
-          sessionHint.className = 'session-hint err';
-        });
-    } else {
-      // A session-row pick (or Custom) is pure form state — no live call — so
-      // it commits immediately. Same repaint requirement as the window-switch
-      // success path above: `picked` was already updated by onSelect before
-      // onPick ran, but the trigger/current-row won't reflect it until
-      // update() is called.
-      lastPick = t.value;
-      renderPicker();
-      // Create New Session… reveals the name field via syncCustom() above,
-      // but the picker's own pick handler already called closePop() before
-      // invoking onSelect (which is what runs onPick), and closePop() sends
-      // focus back to the trigger by default — so without this the field is
-      // revealed and immediately abandoned. Restores what the pre-picker
-      // <select> handler did directly (`sessionSelect.value === CUSTOM` ->
-      // sessionInput.focus()).
-      if (t.value === CUSTOM) sessionInput.focus();
-    }
-  }
-
-  function applySessions(status: Status | undefined) {
-    // The old focused-select guard is gone: the widget holds its own
-    // armed-row invariant, and a popup we own can be repopulated while it is
-    // open — the lesson paneHeader.ts's own update() already learned for the
-    // header's picker.
-    const current = sessionInput.value.trim() || (isEdit ? box!.sessionName : '') || 'web';
-    targets = sessionTargets(status, current);
-    // Add mode has no box to run select-window against, so a window is shown
-    // for orientation but cannot be picked — disabled-not-hidden, the same
-    // treatment an unswitchable session name gets: the window is real, just
-    // not actionable from a box that does not exist yet.
-    if (!isEdit) {
-      for (const t of targets) {
-        if (t.kind === 'window' && !t.disabled) {
-          t.disabled = true;
-          t.title = 'add the box first, then switch windows from the pane header';
-        }
-      }
-    }
-    const rows: SessionTarget[] = [...targets, customRowTarget()];
-    // Re-derive picked exactly like the old sessionSelect.value assignment
-    // did: keep it if the row it names still exists (rows, not just targets,
-    // so CUSTOM counts as "still exists" the same way `keep === CUSTOM` did),
-    // otherwise snap to the box's own session row, else the row of the session
-    // the list was built for (sessionTargets always emits it, but in name
-    // order, not first), else the first target. This runs on every
-    // probe/refresh, not only when picked is empty, so a session killed from
-    // outside the picker (an ssh session exiting, someone killing it from a
-    // terminal) cannot leave the trigger pointing at a row that no longer
-    // exists.
-    if (!rows.some((t) => t.value === picked)) {
-      picked = targets.find((t) => t.session === (isEdit ? box!.sessionName : ''))?.value
-        ?? targets.find((t) => t.kind === 'session' && t.session === current)?.value
-        ?? targets[0]?.value ?? '';
-    }
-    if (!windowPending) lastPick = picked;
-    renderPicker(rows);
-  }
-
-  // The new-session row is only in play under Create New Session…; otherwise the
-  // selected row IS the value, so leaving the input visible would present two
-  // fields that disagree. `hidden` needs the [hidden] rule in style.css to
-  // land: this row carries .session-row, whose `display: flex` outranks the UA
-  // stylesheet's `[hidden] { display: none }` (author beats user-agent), so
-  // without that rule the attribute is set and nothing happens.
-  function syncCustom() {
-    customRow.hidden = picked !== CUSTOM;
-  }
-
-  // What Save writes. One reader for both submit branches so add and edit
-  // cannot drift.
-  function sessionFieldValue(): string {
-    if (picked === CUSTOM) return sessionInput.value.trim() || 'web';
-    return targets.find((t) => t.value === picked)?.session || 'web';
-  }
-
-  // One text input for the whole idea of "a session that isn't in the list":
-  // the field is the NAME (what Save writes, created lazily by the attach
-  // path's `new-session -A`), and the Create key beside it is the optional
-  // verb — make it exist on the box right now, detached, without switching to
-  // it. These were two stacked text inputs until they were merged: naming a
-  // session and creating one produce the same box state in the common case, so
-  // the pair read as duplicates of each other.
-  //
-  // The key is edit mode only — an unsaved box has no ControlMaster to run
-  // over — and its whole apparatus (element, listener, closure) is built under
-  // that guard, so `box.id` inside it is provably defined rather than
-  // assertion-guarded from afar. In add mode the row is the bare input, which
-  // is exactly what that mode needs.
-  const customRow = document.createElement('div');
-  customRow.className = 'session-row session-create';
-  customRow.hidden = true;
-  customRow.append(sessionInput);
-  if (isEdit) {
-    const createBtn = document.createElement('button');
-    createBtn.type = 'button';
-    createBtn.className = 'session-refresh';
-    createBtn.textContent = 'Create';
-    createBtn.title = 'Create this tmux session on the box now, without switching to it';
-    customRow.append(createBtn);
-    const boxId = box!.id;
-    async function createSessionNow() {
-      const name = sessionInput.value.trim();
-      if (!SESSION_NAME_RE.test(name)) {
-        sessionHint.textContent = 'session names: 1-64 letters, digits, _ or -';
-        sessionHint.className = 'session-hint err';
-        return;
-      }
-      createBtn.disabled = true;
-      sessionHint.className = 'session-hint';
-      sessionHint.textContent = `creating ${name}…`;
-      try {
-        await api.createSession(boxId, name);
-        // Re-probe so the new session lands in the dropdown (and the count
-        // updates), then select it — having to hunt for the session you just
-        // created would be a step for nothing. Selecting it also hides this row
-        // via syncCustom(), which is the cue that the name is now a real
-        // session rather than a string waiting to be saved.
-        await probeAndApply();
-        if (targets.some((t) => t.value === `s:${name}`)) {
-          picked = `s:${name}`;
-          lastPick = picked;
-          // Re-render with the targets probeAndApply() just fetched live —
-          // NOT a fresh applySessions(latestStatus[...]) call, which would
-          // recompute from the periodic status cache and could still be
-          // missing the session this instant just created. renderPicker()'s
-          // default rebuilds rows from that same fresh `targets`.
-          renderPicker();
-          syncCustom();
-        }
-      } catch (e: any) {
-        sessionHint.textContent = e?.message || 'create failed';
-        sessionHint.className = 'session-hint err';
-      } finally {
-        createBtn.disabled = false;
-      }
-    }
-    createBtn.addEventListener('click', () => void createSessionNow());
-    // Deliberately no Enter handler on the field. It is the session-name field
-    // now, so Enter submits the modal like every other field in this form;
-    // creating a session ON THE BOX is an explicit click, never a keystroke
-    // that happens to land here.
-  }
-
-  sessionRow.append(picker.el, sessionRefresh);
-  sessionWrap.append(sessionSpan, sessionRow, customRow, sessionHint);
-  // Pre-fill from cached status (edit mode only — an unsaved box has no snapshot).
-  applySessions(isEdit ? latestStatus[box!.id] : undefined);
-
-  async function probeAndApply() {
-    const host = fields.host.value.trim();
-    if (!host) { sessionHint.textContent = 'enter a host first'; sessionHint.className = 'session-hint err'; return; }
-    sessionRefresh.disabled = true;
-    sessionHint.className = 'session-hint';
-    sessionHint.textContent = 'fetching…';
-    try {
-      const spec: { id?: string; host: string; user?: string; port?: number; proxyJump?: string } = { host };
-      if (isEdit) spec.id = box!.id;
-      const user = fields.user.value.trim(); if (user) spec.user = user;
-      const jump = fields.proxyJump.value.trim(); if (jump) spec.proxyJump = jump;
-      const portRaw = fields.port.value.trim(); if (portRaw) spec.port = Number(portRaw);
-      const res = await api.probeSessions(spec);
-      if (res.inUse) {
-        sessionHint.textContent = 'terminal still connecting — retry shortly';
-      } else if (res.needsAuth) {
-        sessionHint.textContent = 'needs login — open the terminal';
-        sessionHint.className = 'session-hint err';
-      } else if (!res.reachable) {
-        sessionHint.textContent = "couldn't reach host";
-        sessionHint.className = 'session-hint err';
-      } else if (res.tmux === false) {
-        applySessions(undefined);
-        sessionHint.textContent = 'tmux not running';
-      } else {
-        applySessions(res);
-        const names = (res.sessions ?? []).length;
-        const wins = (res.sessions ?? []).reduce((n, s) => n + (s.windowList?.length ?? 0), 0);
-        sessionHint.textContent = names ? `${names} session${names === 1 ? '' : 's'}, ${wins} window${wins === 1 ? '' : 's'}` : 'no sessions yet';
-      }
-    } catch (e: any) {
-      sessionHint.textContent = e?.message || 'fetch failed';
-      sessionHint.className = 'session-hint err';
-    } finally {
-      sessionRefresh.disabled = false;
-    }
-  }
-  sessionRefresh.addEventListener('click', () => void probeAndApply());
+  // Add only: setup creates the box's session last, so this is the one moment a
+  // box can start under another name than `web`. From then on sessions, the
+  // default included, are the pane header's business (makeDefaultSession), and
+  // Edit's Save says nothing about them.
+  const sessionField = isEdit ? null : field('sessionName', 'tmux session (optional)', { placeholder: 'web' });
 
   // Shared setup-options component (Terminal / Tools / AI auth seeding).
   // Edit mode defaults Oh My Tmux off — the box already went through setup.
@@ -4627,7 +4260,7 @@ function buildBoxDialog(box?: Box) {
 
   // Three tabs, one Save (boxModalView.ts): the box's record, the setup run,
   // and what its agents may do. On the Box tab the compact fields pair up
-  // (Host|Label, Tag|User, Port|ProxyJump) and the session picker and Proxmox
+  // (Host|Label, Tag|User, Port|ProxyJump) and Add's session name and the Proxmox
   // section span full width. Title, tab strip, err and actions sit outside the
   // scroll region, so they stay put whichever tab is open.
   const fieldGrid = document.createElement('div');
@@ -4654,7 +4287,7 @@ function buildBoxDialog(box?: Box) {
   paintSetupLead();
 
   const panels: Record<BoxModalTab, HTMLElement> = {
-    box: el('div', { class: 'box-tab-panel' }, [fieldGrid, tagDatalist, sessionWrap, proxmoxAssociation.element]),
+    box: el('div', { class: 'box-tab-panel' }, [fieldGrid, tagDatalist, ...(sessionField ? [sessionField] : []), proxmoxAssociation.element]),
     setup: el('div', { class: 'box-tab-panel' }, [setupLead, setupForm.element]),
     agents: el('div', { class: 'box-tab-panel' }, [...(mailSection ? [mailSection.element] : []), ...(workersSection ? [workersSection.element] : [])]),
   };
@@ -4708,41 +4341,21 @@ function buildBoxDialog(box?: Box) {
     fields.label.value = box!.label !== box!.host ? box!.label : '';
     fields.tag.value = primaryTag(box!);
     // What is stored, including nothing: the Add form's `root` left in place for
-    // a box with no user made the ⟳ probe connect as root and Save write
-    // `user: root` into it (#38).
+    // a box with no user made Save write `user: root` into it (#38).
     fields.user.value = box!.user ?? '';
     if (box!.port) fields.port.value = String(box!.port);
     if (box!.proxyJump) fields.proxyJump.value = box!.proxyJump;
   }
 
-  // picker.destroy() tears down the document-level click listener the picker
-  // registers — otherwise the closure and its detached popup subtree outlive
-  // this dialog. onClose fires exactly once on every close path openModal
-  // recognizes: Escape, a genuine backdrop click, and the explicit close()
-  // below (Cancel and a successful Save).
-  //
-  // This modal is mounted under `mount: app` (not document.body), so — unlike
-  // the body-mounted modals modalRegistry.ts's own comment describes
-  // (Proxmox hub, settings) — it is normally NOT reached by closeAllModals().
-  // But the picker's document click listener is new in this diff, and a
-  // logout/401 expiry re-renders #app out from under an open modal without
-  // ever calling its close(), which would leak that listener plus its
-  // closure over box/api/targets and the detached popup. registerModal is a
-  // plain Set of idempotent closers regardless of mount point, so registering
-  // here costs nothing on the normal close paths and closes this one gap:
-  // teardownWorkspace() calls closeAllModals() before renderLogin() replaces
-  // #app, so this modal's close() — and therefore picker.destroy() — now runs
-  // on that path too.
-  const { close } = openModal({ modal: form, mount: app, onClose: () => { unregister(); picker.destroy(); proxmoxAssociation.destroy(); } });
+  // onClose fires exactly once on every close path openModal recognizes: Escape,
+  // a genuine backdrop click, and the explicit close() below (Cancel and a
+  // successful Save). registerModal covers the one it does not: a logout or 401
+  // re-renders #app (this modal's mount) from under it, and teardownWorkspace()
+  // calls closeAllModals() first, so the Proxmox section is torn down there too.
+  const { close } = openModal({ modal: form, mount: app, onClose: () => { unregister(); proxmoxAssociation.destroy(); } });
   const unregister = registerModal(close);
   fields.host.focus();
   cancel.addEventListener('click', close);
-
-  // Edit mode: refresh the session dropdown from the box automatically. The
-  // cached-status pre-fill above paints instantly but can be a poll interval
-  // stale (or empty after a backoff/mid-login poll), which is how a session
-  // created from the command line failed to show until ⟳ was clicked.
-  if (isEdit) void probeAndApply();
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -4755,7 +4368,6 @@ function buildBoxDialog(box?: Box) {
         const jump = fields.proxyJump.value.trim(); patch.proxyJump = jump || null;
         const tag = canonicalTagForInput(fields.tag.value);
         patch.tags = tag ? [tag] : [];
-        patch.sessionName = sessionFieldValue();
         const portRaw = fields.port.value.trim();
         if (portRaw) {
           const port = Number(portRaw);
@@ -4796,7 +4408,13 @@ function buildBoxDialog(box?: Box) {
         const spec: AddBoxSpec = { host };
         const label = fields.label.value.trim(); if (label) spec.label = label;
         const tag = canonicalTagForInput(fields.tag.value); if (tag) spec.tags = [tag];
-        spec.sessionName = sessionFieldValue();
+        // Refused rather than sent: the store would rewrite a bad name into another.
+        const sessionName = fields.sessionName.value.trim();
+        if (sessionName) {
+          const problem = sessionNameProblem(sessionName);
+          if (problem) { refuse(problem, fields.sessionName); return; }
+          spec.sessionName = sessionName;
+        }
         const user = fields.user.value.trim(); if (user) spec.user = user;
         const jump = fields.proxyJump.value.trim(); if (jump) spec.proxyJump = jump;
         const portRaw = fields.port.value.trim();
