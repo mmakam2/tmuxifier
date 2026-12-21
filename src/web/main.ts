@@ -3,7 +3,7 @@ import { api, onUnauthorized, type AddBoxSpec, type AuthInfo, type AgentState, t
 import { AGENT_LABEL, agentChipText, agentCounts, agentFilterEmptyText, agentFilterMatches, agentStripStates, latestAgents, latestPanes, paneRows, paneRowTag, toggleAgentFilter, visibleDone, type PaneRow } from './agentState';
 import { createSeenHold, HOLD_MAX_MS, jumpTargetOf, needsSelect, panePlaces, sidebarAgents, sidebarSeries, type JumpTarget } from './agentJump';
 import { openTerminal, openProvisionTerminal, setTerminalFont, setTerminalUploads } from './terminal';
-import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal } from './setupStatus';
+import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal, setupLeadText, setupSkippedText, type SetupAsk } from './setupStatus';
 import { dotClassFor, dotTitleFor, metaSegmentsFor, metaSeparator } from './statusDot';
 import { buildClawd, setClawdVariant, hasStoredClawdPref, loadClawdVariant, clawdMigrationPatch } from './clawd';
 import { applyMode, applyTheme, currentMode, currentTheme, themedLogo } from './theme';
@@ -541,7 +541,7 @@ function applyRowStatus(li: HTMLElement, _id: string, st: Status | undefined) {
 }
 
 // Transient bottom-center notice; auto-dismisses. Used for import results/errors.
-function showToast(message: string, kind: 'info' | 'error' = 'info') {
+function showToast(message: string, kind: 'info' | 'error' = 'info', ms = 3500) {
   const el = document.createElement('div');
   el.className = `toast toast-${kind}`;
   // role=status implies a polite live region, so insertion announces the toast.
@@ -549,7 +549,7 @@ function showToast(message: string, kind: 'info' | 'error' = 'info') {
   el.textContent = message;
   document.body.appendChild(el);
   window.setTimeout(() => el.classList.add('show'), 10);
-  window.setTimeout(() => { el.classList.remove('show'); window.setTimeout(() => el.remove(), 300); }, 3500);
+  window.setTimeout(() => { el.classList.remove('show'); window.setTimeout(() => el.remove(), 300); }, ms);
 }
 
 // A line about something this tab did not do itself (a box removed in another tab or browser). The
@@ -4001,7 +4001,12 @@ function closeProvisionPanel() {
 // existing WS PTY (openProvisionTerminal) so the user can type it in; the
 // server marks the job's outcome from that session (markInteractiveResult),
 // so polling simply keeps going until the status changes.
-function openProvisionPanel(box: Box, options: SetupOptionsValues) {
+//
+// The server refuses the job with 409 when the box's linked guest is stopped. That is no failure:
+// the panel goes and one notice says setup did not run, in words for what `ask`ed. `hold` is for a
+// guest last read as stopped, where that is the answer to expect: the panel stays closed until the
+// server has answered, so it does not flash open for a job that never starts.
+function openProvisionPanel(box: Box, options: SetupOptionsValues, { ask, hold }: { ask: 'saved' | 'added'; hold: boolean }) {
   const panel = document.getElementById('provision-panel')!;
   const title = panel.querySelector('.provision-title')!;
   const status = panel.querySelector('.provision-status')!;
@@ -4015,7 +4020,7 @@ function openProvisionPanel(box: Box, options: SetupOptionsValues) {
   status.textContent = '';
   status.className = 'provision-status';
   container.innerHTML = '';
-  panel.classList.add('open');
+  if (!hold) panel.classList.add('open');
 
   // Every option the form collected rides along to the server: seedAiAuth is
   // what makes the setup job seed itself on completion, the `claude` tools
@@ -4031,6 +4036,8 @@ function openProvisionPanel(box: Box, options: SetupOptionsValues) {
   container.append(log, actions);
 
   let currentJobId: string | null = null;
+  // Closed, or taken over by another box's run: an answer that lands later leaves the shared panel alone.
+  let ended = false;
   let autoCloseTimer: number | undefined;
   // One interactive session at a time: a second "Finish interactively" click
   // must not start a concurrent setup script run on the same box.
@@ -4080,6 +4087,7 @@ function openProvisionPanel(box: Box, options: SetupOptionsValues) {
     },
   });
   const stop = () => {
+    ended = true;
     poller.stop();
     if (autoCloseTimer) clearTimeout(autoCloseTimer);
     // Disposes a live interactive session; no-op when its own onComplete
@@ -4095,7 +4103,7 @@ function openProvisionPanel(box: Box, options: SetupOptionsValues) {
     actions.replaceChildren();
     for (const a of setupActions(jobStatus)) {
       if (a === 'close') actions.append(btn('Close', () => closeProvisionPanel()));
-      else if (a === 'retry') actions.append(btn('Retry', () => { void begin(); }, 'pve-primary'));
+      else if (a === 'retry') actions.append(btn('Retry', () => { void begin('retry'); }, 'pve-primary'));
       else if (a === 'remove') actions.append(btn('Remove box', async () => {
         if (!confirm(`Remove box ${box.label}?`)) return;
         await api.removeBox(box.id);
@@ -4132,12 +4140,22 @@ function openProvisionPanel(box: Box, options: SetupOptionsValues) {
     }));
   }
 
-  async function begin() {
+  async function begin(asked: SetupAsk) {
     try {
       const s = await api.startSetup(box.id, opts);
+      if (ended) return;
+      panel.classList.add('open');
       currentJobId = s.id;
       poller.start();
     } catch (e) {
+      if (statusOf(e) === 409) {
+        if (!ended) closeProvisionPanel();
+        // Two sentences and something to do: longer than a toast's usual stay.
+        showToast(setupSkippedText(asked), 'info', 9000);
+        return;
+      }
+      if (ended) return;
+      panel.classList.add('open');
       status.textContent = e instanceof Error ? e.message : 'Failed to start setup';
       status.className = 'provision-status error';
       renderActions('error');
@@ -4151,7 +4169,7 @@ function openProvisionPanel(box: Box, options: SetupOptionsValues) {
   // close the panel over a newer run.
   closeBtn.style.display = '';
   (closeBtn as HTMLButtonElement).onclick = () => closeProvisionPanel();
-  void begin();
+  void begin(ask);
 }
 
 // Edit opens from a freshly fetched copy of the box: the server rewrites a
@@ -4600,7 +4618,7 @@ function buildBoxDialog(box?: Box) {
     hInput.style.opacity = '0.6';
   }
 
-  const proxmoxAssociation = createProxmoxAssociationEditor(box ?? null);
+  const proxmoxAssociation = createProxmoxAssociationEditor(box ?? null, () => paintSetupLead());
   // Edit mode only: messaging policy belongs to an existing box (its own route).
   const mailSection = isEdit && agentMailEnabled ? createAgentMailSection(box!, allBoxes) : null;
   // Edit mode only, shown whether or not messaging is on (its own route).
@@ -4624,11 +4642,15 @@ function buildBoxDialog(box?: Box) {
     field('proxyJump', 'ProxyJump (optional)', { placeholder: 'jump host this server can reach' }),
   );
 
-  // Edit-save always runs setup (see the submit handler), which the form's
-  // position on its own tab would otherwise hide: the Setup tab says so first.
-  const setupLead = el('p', { class: 'setup-hint' }, [isEdit
-    ? 'Save reruns setup on this box. Anything ticked here is installed if it is missing.'
-    : 'Setup runs once the box is added. Anything ticked here is installed if it is missing.']);
+  // Edit-save always asks for setup (see the submit handler), which the form's
+  // position on its own tab would otherwise hide: the Setup tab says so first,
+  // or that it will not run while the linked guest is stopped.
+  const setupLead = el('p', { class: 'setup-hint' });
+  function paintSetupLead() {
+    const text = setupLeadText({ isEdit, stopped: proxmoxAssociation.guestStopped() });
+    if (setupLead.textContent !== text) setupLead.textContent = text;
+  }
+  paintSetupLead();
 
   const panels: Record<BoxModalTab, HTMLElement> = {
     box: el('div', { class: 'box-tab-panel' }, [fieldGrid, tagDatalist, sessionWrap, proxmoxAssociation.element]),
@@ -4665,7 +4687,7 @@ function buildBoxDialog(box?: Box) {
   // Every edit inside the body is one of these three events; the sections'
   // own handlers run first (they are on the targets), so the marks read the
   // state the event just produced.
-  for (const type of ['change', 'input', 'click']) modalBody.addEventListener(type, paintTabMarks);
+  for (const type of ['change', 'input', 'click']) modalBody.addEventListener(type, () => { paintTabMarks(); paintSetupLead(); });
   selectTab('box');
   paintTabMarks();
 
@@ -4741,6 +4763,7 @@ function buildBoxDialog(box?: Box) {
         } else {
           patch.port = null;
         }
+        const guestStopped = proxmoxAssociation.guestStopped();
         const updatedBox = await api.updateBox(box!.id, patch);
         // The box is saved; a section that then refuses is shown with its own
         // tab open, since the footer message names a setting on it.
@@ -4758,13 +4781,14 @@ function buildBoxDialog(box?: Box) {
         close();
         await refresh();
         const so = setupForm.values();
-        // Always run setup on edit-save — even with every checkbox clear. The
+        // Always ask for setup on edit-save — even with every checkbox clear. The
         // option-gated guard that used to live here predates the always-on
         // setup phases (framework-update clamps, the agent-state hooks push):
         // an all-unchecked run now does real work, and skipping it silently
         // was exactly how a box missed the hook while its operator believed
-        // Edit → Save had installed it.
-        openProvisionPanel(updatedBox, so);
+        // Edit → Save had installed it. Only the server skips it, for a linked
+        // guest that is stopped, and openProvisionPanel says so.
+        openProvisionPanel(updatedBox, so, { ask: 'saved', hold: guestStopped });
       } else {
         const host = fields.host.value.trim();
         if (!host) { refuse('Host is required', fields.host); return; }
@@ -4780,6 +4804,7 @@ function buildBoxDialog(box?: Box) {
           if (!Number.isInteger(port) || port < 1 || port > 65535) { refuse('Port must be 1–65535', fields.port); return; }
           spec.port = port;
         }
+        const guestStopped = proxmoxAssociation.guestStopped();
         const newBox = await api.addBox(spec);
         // The box now exists. A link failure must not fall through to the outer
         // catch (which re-enables submit — a second click would re-add a
@@ -4792,7 +4817,7 @@ function buildBoxDialog(box?: Box) {
           return;
         }
         close();
-        openProvisionPanel(newBox, setupForm.values());
+        openProvisionPanel(newBox, setupForm.values(), { ask: 'added', hold: guestStopped });
       }
     } catch (e: any) {
       err.textContent = e?.message || `Could not ${isEdit ? 'save' : 'add'} box`;

@@ -17,7 +17,8 @@ import { execFileSync } from 'node:child_process';
 // resize, start, the guest agent's interfaces, and a task's status (always finished OK)
 // and log, and a node's guest lists (its VMs; it has no containers). A template is
 // `{ vmid, name, node, config }`, and `guests` takes plain VMs of the same shape plus a
-// `status`; moveGuest() puts one on another node, as a migration leaves it. It also answers
+// `status`; moveGuest() puts one on another node, as a migration leaves it, and
+// setGuestStatus() powers one on or off. It also answers
 // the token's own privileges on a path (`tokenPrivileges`, Sys.Console by default;
 // setTokenPrivileges() changes them) and keeps the HA resources added through
 // POST /cluster/ha/resources (haResources() lists them, seedHaResource() defines one
@@ -210,6 +211,12 @@ export async function startFakePve({ version = '8.2.4', nodes = ['pve-a'], templ
       const guest = guests.get(vmid);
       if (!guest || !nodes.includes(node)) throw new Error(`fake PVE cannot move ${vmid} to ${node}`);
       guest.node = node;
+    },
+    /** Powers one guest on or off behind Tmuxifier's back ('running' or 'stopped'). */
+    setGuestStatus(vmid, status) {
+      const guest = guests.get(vmid);
+      if (!guest) throw new Error(`fake PVE has no guest ${vmid}`);
+      guest.status = status;
     },
     setTokenPrivileges(next) { privileges = { ...next }; },
     haResources: () => [...haResources.values()],

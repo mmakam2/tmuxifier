@@ -135,3 +135,82 @@ test('a setup body with no script selection forwards undefined, not a stray valu
   expect(sm._started[0].options.scriptId).toBeUndefined();
   expect(sm._started[0].options.scriptName).toBeUndefined();
 });
+
+// #63: a box whose linked Proxmox guest is powered off cannot be set up, and the server can know
+// that before it runs ssh. Only a guest read as `stopped` just now skips the job: a guest whose
+// state cannot be read, or that is gone, must keep reporting a real failure.
+const LINKED = { ...BOX, id: 'b2', proxmox: { hostId: 'h1', node: 'pve-a', vmid: 140, kind: 'qemu' } };
+
+async function linkedApp(refreshBox, { boxes = [BOX, LINKED], ...extra } = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-setupr-'));
+  const manager = fakeSetupManager();
+  const asked = [];
+  const held = new Map(boxes.map((b) => [b.id, b]));
+  const linked = buildServer({
+    config: {
+      bindAddress: '127.0.0.1', port: 0, hostKeyPolicy: 'accept-new', graceSeconds: 45,
+      passwordHash: await hashPassword('pw'), cookieSecret: 'test-secret', dataDir: dir,
+      localShell: 'none', configPath: path.join(dir, 'config.json'),
+    },
+    store: { getBox: async (id) => held.get(id) ?? null, removeBox: async () => {} },
+    sessions: { open() {}, attach() {}, write() {}, resize() {}, detach() {}, close() {}, onExit() {} },
+    statusChecker: { checkBox: async () => ({ reachable: true }) },
+    setupManager: manager,
+    proxmoxInventory: { refreshBox: async (box) => { asked.push(box.id); return refreshBox(box, held); } },
+    ...extra,
+  });
+  const login = await linked.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw' } });
+  const c = login.cookies.find((x) => x.name === 'tmuxifier_session');
+  const setup = (id) => linked.inject({ method: 'POST', url: `/api/boxes/${id}/setup`, headers: { cookie: `${c.name}=${c.value}` }, payload: { tools: ['git'] } });
+  return { setup, manager, asked };
+}
+
+test('a linked box whose guest is stopped is refused with 409 and no job is started', async () => {
+  const { setup, manager } = await linkedApp(async () => ({ state: 'stopped' }));
+  const res = await setup('b2');
+  expect(res.statusCode).toBe(409);
+  expect(res.json().error).toBe('the box is stopped, so setup did not run: start it, then run setup again');
+  expect(manager._started).toEqual([]);
+});
+
+test.each(['running', 'unknown', 'missing', 'mismatch'])('a linked box whose guest reads %s runs setup', async (state) => {
+  const { setup, manager } = await linkedApp(async () => ({ state }));
+  expect((await setup('b2')).statusCode).toBe(201);
+  expect(manager._started.length).toBe(1);
+});
+
+test('a power state that cannot be read runs setup', async () => {
+  const { setup, manager } = await linkedApp(async () => { throw new Error('PVE is down'); });
+  expect((await setup('b2')).statusCode).toBe(201);
+  expect(manager._started.length).toBe(1);
+});
+
+test('a power state that does not arrive in time runs setup', async () => {
+  const { setup, manager } = await linkedApp(() => new Promise(() => {}), { setupPowerCheckMs: 20 });
+  expect((await setup('b2')).statusCode).toBe(201);
+  expect(manager._started.length).toBe(1);
+});
+
+test('a box with no Proxmox link is never asked about', async () => {
+  const { setup, manager, asked } = await linkedApp(async () => ({ state: 'stopped' }));
+  expect((await setup('b1')).statusCode).toBe(201);
+  expect(asked).toEqual([]);
+  expect(manager._started.length).toBe(1);
+});
+
+test('a setup job already running is answered as it is, without asking Proxmox', async () => {
+  let state = 'running';
+  const { setup, asked } = await linkedApp(async () => ({ state }));
+  await setup('b2');
+  state = 'stopped';
+  const res = await setup('b2');
+  expect(res.statusCode).toBe(201);
+  expect(res.json().id).toBe('j1');
+  expect(asked).toEqual(['b2']);
+});
+
+test('a box removed while its guest is being read starts no job', async () => {
+  const { setup, manager } = await linkedApp(async (box, held) => { held.delete(box.id); return { state: 'running' }; });
+  expect((await setup('b2')).statusCode).toBe(404);
+  expect(manager._started).toEqual([]);
+});

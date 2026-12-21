@@ -24,7 +24,12 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `POST /api/devices/pair` is browser-session only (a device must not mint invites).
 - **Setup.** `POST /api/boxes/:id/setup`, `GET /api/setup[/:id]`, `GET /api/boxes/:id/setup`;
   `/term?mode=provision` is the interactive fallback for sudo/password boxes, reporting via
-  `setupManager.markInteractiveResult`. `GET /api/ai-auth/status` feeds the readiness rows.
+  `setupManager.markInteractiveResult`. The POST answers 409, and starts no job, when the box's
+  linked guest reads `stopped` from its cluster at that moment (`proxmoxInventory.refreshBox`,
+  given 5 s); any other state, a failed read or a late one runs setup, and a job already running
+  is answered as it is. 409 has no other meaning on this route: the web client goes by the status
+  alone (`openProvisionPanel`). Pinned by `test/setupRoutes.test.js` and
+  `test/e2e/setupStoppedGuest.spec.ts`. `GET /api/ai-auth/status` feeds the readiness rows.
 - **tmux.** Sessions, window, kill and `pane-kind` answer 409 `box setup is still running`
   while that box's setup job is `running`. `POST /api/boxes/:id/sessions` creates a detached session (via
   `buildEnsureSessionRemote` with the box's `startupCommand`). `POST /api/boxes/:id/window`

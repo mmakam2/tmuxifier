@@ -14,8 +14,15 @@ The Add box and Edit box dialogs are laid out as tabs under one **Save** (or **A
 Save applies every tab at once, whichever one is open. A tab that is not open shows a mark while
 it holds something Save will act on: **Setup** shows how many things are ticked (a new box starts
 with one, Oh My Tmux), and **Agents** shows `edited` when its settings were changed. If a setting
-is refused, its tab is brought back with the message under it. Saving an existing box always runs
-its setup job again, ticked or not, which the Setup tab says in its first line.
+is refused, its tab is brought back with the message under it. Saving an existing box runs its
+setup job again, ticked or not, which the Setup tab says in its first line.
+
+The one exception is a box linked to a Proxmox guest that is **stopped**: there is nothing to set up
+over SSH, so Save keeps your changes, starts no setup job, and says so. The Setup tab says it before
+you save. What was ticked there is not remembered: start the guest and save again. Tmuxifier asks
+the cluster at that moment, and only a guest it reports as stopped is skipped. When the cluster
+cannot be reached, the guest is missing, or the box has no link, setup runs and reports what it
+finds.
 
 With **Oh My Tmux** ticked, setup installs it when it is not there yet, turns a `set -g mouse on`
 line in its `~/.tmux.conf.local` off, and adds `set -s set-clipboard on` there unless the file

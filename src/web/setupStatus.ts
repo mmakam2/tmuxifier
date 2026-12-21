@@ -110,3 +110,29 @@ export function formatVoiceLinkResult(voiceLink: VoiceLinkResult | null | undefi
 export function blocksTerminal(status?: SetupStatus | null): boolean {
   return status === 'running';
 }
+
+// The first line of the box modal's Setup tab. Save always runs setup, except on a box whose linked
+// guest is stopped, where the server refuses the job (409) and nothing ticked on the tab is
+// installed. `stopped` is the last reading, so this is what to expect; the server decides.
+export function setupLeadText({ isEdit, stopped }: { isEdit: boolean; stopped: boolean }): string {
+  if (stopped) {
+    return isEdit
+      ? 'This box is stopped, so Save will not run setup and nothing ticked here is installed. Start it first.'
+      : 'This guest is stopped, so setup will not run once the box is added and nothing ticked here is installed. Start it first.';
+  }
+  return isEdit
+    ? 'Save reruns setup on this box. Anything ticked here is installed if it is missing.'
+    : 'Setup runs once the box is added. Anything ticked here is installed if it is missing.';
+}
+
+// What the operator reads when the server refused a setup job because the guest is stopped, by what
+// asked for the job: Save in Edit box, Add box, or Retry in the setup panel. Not an error: what was
+// saved is saved.
+export type SetupAsk = 'saved' | 'added' | 'retry';
+export function setupSkippedText(ask: SetupAsk): string {
+  switch (ask) {
+    case 'saved': return 'Saved. The box is stopped, so setup did not run. Start it and save again to run setup.';
+    case 'added': return 'Box added. It is stopped, so setup did not run. Start it, then save it in Edit box to run setup.';
+    case 'retry': return 'The box is stopped, so setup did not run. Start it, then save it in Edit box to run setup.';
+  }
+}

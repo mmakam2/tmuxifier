@@ -711,8 +711,11 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   starts: a linked box's summary reads `GET /api/boxes/:id/proxmox` when it is built and every 10 s
   while the summary is what the section shows, so a migrated guest's node appears without a reload,
   and Save compares against the link as it stands. Once the picker is open or Unlink is pressed
-  nothing repaints. `destroy()` ends the reads; pure half `associationSummary`, e2e
-  `test/e2e/boxProxmoxNode.spec.ts`),
+  nothing repaints. `destroy()` ends the reads; `guestStopped()` says whether the guest Save would
+  leave the box linked to was last read as stopped, which words the Setup tab's first line
+  (`setupLeadText`) and keeps the setup panel closed until the server has answered
+  (`setupSkippedText` is the notice for its 409); pure half `associationSummary`, e2e
+  `test/e2e/boxProxmoxNode.spec.ts` and `test/e2e/setupStoppedGuest.spec.ts`),
   `freshBox.ts` (Edit Box opens from a freshly fetched box — the server moves links on its own).
   e2e: `test/e2e/proxmoxVmPreset.spec.ts` against `test/helpers/fakePve.js` (template VMs, clone,
   config, resize, agent, the token's privileges and HA resources).

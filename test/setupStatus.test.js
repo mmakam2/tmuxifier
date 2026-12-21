@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal } from '../src/web/setupStatus.ts';
+import { setupStatusText, setupStatusTone, setupActions, setupBadge, formatSeedResults, formatStatuslineResult, formatVoiceLinkResult, blocksTerminal, setupLeadText, setupSkippedText } from '../src/web/setupStatus.ts';
 
 test('status text covers each state', () => {
   expect(setupStatusText({ status: 'running', phase: 'waiting-ssh' })).toMatch(/waiting/i);
@@ -183,4 +183,19 @@ test('formatStatuslineResult renders a saved-script result under the script own 
   expect(formatStatuslineResult({ target: 'bootstrap', ok: false, skipped: 'saved script no longer exists' }))
     .toBe('bootstrap skipped (saved script no longer exists)');
   expect(formatStatuslineResult(null)).toBe('');
+});
+
+// #63: a linked guest that is powered off is not set up on Save, and the operator is told so both
+// before (the Setup tab's first line) and after (the notice), in words that say what to do.
+test('the notice for a skipped setup says what was kept and what to do next', () => {
+  expect(setupSkippedText('saved')).toBe('Saved. The box is stopped, so setup did not run. Start it and save again to run setup.');
+  expect(setupSkippedText('added')).toBe('Box added. It is stopped, so setup did not run. Start it, then save it in Edit box to run setup.');
+  expect(setupSkippedText('retry')).toBe('The box is stopped, so setup did not run. Start it, then save it in Edit box to run setup.');
+});
+
+test('the Setup tab says before Save whether setup will run', () => {
+  expect(setupLeadText({ isEdit: true, stopped: false })).toBe('Save reruns setup on this box. Anything ticked here is installed if it is missing.');
+  expect(setupLeadText({ isEdit: false, stopped: false })).toBe('Setup runs once the box is added. Anything ticked here is installed if it is missing.');
+  expect(setupLeadText({ isEdit: true, stopped: true })).toBe('This box is stopped, so Save will not run setup and nothing ticked here is installed. Start it first.');
+  expect(setupLeadText({ isEdit: false, stopped: true })).toBe('This guest is stopped, so setup will not run once the box is added and nothing ticked here is installed. Start it first.');
 });

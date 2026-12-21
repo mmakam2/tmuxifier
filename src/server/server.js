@@ -211,7 +211,7 @@ function holdEarlyFrames(socket) {
   };
 }
 
-export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, layoutStore = null, layoutActions = null, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
+export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, layoutStore = null, layoutActions = null, setupPowerCheckMs = 5000, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
   const httpsOpts =
     config.tlsCert && config.tlsKey
       ? { https: { key: fs.readFileSync(config.tlsKey), cert: fs.readFileSync(config.tlsCert) } }
@@ -2103,8 +2103,21 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   });
 
   // --- Box setup jobs (server-side, resumable) ---
+  // Whether the box's linked guest is confirmed powered off, read from its cluster now: the last
+  // sweep may still say `stopped` just after the guest was started. Anything else, a cluster that
+  // fails or does not answer within `setupPowerCheckMs` included, is "not confirmed" and setup
+  // runs, so a running box that cannot be reached is still reported as the failure it is.
+  async function guestConfirmedStopped(box) {
+    if (!box.proxmox || !proxmoxInventory) return false;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, setupPowerCheckMs, null); });
+    try { return (await Promise.race([proxmoxInventory.refreshBox(box), late]))?.state === 'stopped'; }
+    catch { return false; }
+    finally { clearTimeout(timer); }
+  }
+
   app.post('/api/boxes/:id/setup', { preHandler: requireAuth }, async (req, reply) => {
-    const box = await store.getBox(req.params.id);
+    let box = await store.getBox(req.params.id);
     if (!box) return reply.code(404).send({ error: 'unknown box' });
     const b = req.body || {};
     // Seeding copies the host's AI credentials to the box: browser-only, refused
@@ -2123,6 +2136,17 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
       seedAiAuth: !!b.seedAiAuth, claudeStatusline: !!b.claudeStatusline,
       scriptId: b.scriptId, scriptName: b.scriptName,
     };
+    // A guest that is shut down cannot be set up: refused before any job exists, so nothing is
+    // recorded as failed (#63). 409 is this route's answer for that and nothing else; the web
+    // client reads the status alone. A job already running is answered as it is, by start().
+    if (box.proxmox && setupManager.currentForBox(box.id)?.status !== 'running') {
+      if (await guestConfirmedStopped(box)) {
+        return reply.code(409).send({ error: 'the box is stopped, so setup did not run: start it, then run setup again' });
+      }
+      // That read can take seconds, and a box removed meanwhile must not get a job.
+      box = await store.getBox(req.params.id);
+      if (!box) return reply.code(404).send({ error: 'unknown box' });
+    }
     return reply.code(201).send(setupManager.start(box, options));
   });
   app.get('/api/setup', { preHandler: requireAuth }, async () => setupManager.listJobs());

@@ -81,7 +81,11 @@ const REREAD_MS = 10_000;
 // section is theirs: an answer still updates `current`, and paints nothing.
 // The caller ends the re-reads with destroy(); a section that has left the
 // page ends them by itself.
-export function createProxmoxAssociationEditor(box: Box | null) {
+//
+// `guestStopped()` is whether the guest Save would leave the box linked to was last read as
+// stopped (the summary's own reading, or the picker's selected row); `onReading` runs when that
+// answer may have changed without the operator doing anything.
+export function createProxmoxAssociationEditor(box: Box | null, onReading: () => void = () => {}) {
   let current = box?.proxmox;
   const draftOf = (link: PveBoxLink | undefined): Draft => (link
     ? { mode: 'linked', hostId: link.hostId, node: link.node, vmid: link.vmid, kind: link.kind }
@@ -90,6 +94,8 @@ export function createProxmoxAssociationEditor(box: Box | null) {
   let view: 'summary' | 'picker' | 'unlinking' = 'summary';
   let details: HTMLElement | null = null;
   let reading: Promise<void> | null = null;
+  let guestState: string | null = null;   // of the linked guest, as last read
+  let pickerRows: PveNodeGuest[] = [];    // the guests the picker offers
   let timer: ReturnType<typeof setInterval> | null = null;
   const section = el('section', { class: 'box-pve-association' });
   const message = el('div', { class: 'pve-err' });
@@ -115,6 +121,7 @@ export function createProxmoxAssociationEditor(box: Box | null) {
   }
   async function loadGuests(selected = 0) {
     const rows = await pve.nodeGuests(host.value, node.value);
+    pickerRows = rows;
     guest.replaceChildren(...rows.map((item: PveNodeGuest) => el('option', {
       value: guestOptionValue(item),
       disabled: guestOptionDisabled(item, box?.id),
@@ -130,6 +137,7 @@ export function createProxmoxAssociationEditor(box: Box | null) {
       guest.value = match ? guestOptionValue(match) : '';
     }
     syncDraft();
+    onReading();
   }
   const syncDraft = () => {
     const parsed = parseGuestOption(guest.value);
@@ -157,6 +165,8 @@ export function createProxmoxAssociationEditor(box: Box | null) {
       .then(({ link, guest }) => {
         if (!link) return;
         current = link;
+        guestState = guest.state;
+        onReading();
         if (view !== 'summary' || !details) return;
         draft = draftOf(link);
         const text = associationSummary(link, guest);
@@ -229,6 +239,12 @@ export function createProxmoxAssociationEditor(box: Box | null) {
   return {
     element: section,
     destroy: stopRereads,
+    guestStopped(): boolean {
+      if (view === 'summary') return !!current && guestState === 'stopped';
+      if (view === 'unlinking' || draft.mode !== 'linked') return false;
+      const { vmid, kind } = draft;
+      return pickerRows.some((item) => item.vmid === vmid && item.kind === kind && item.state === 'stopped');
+    },
     async commit(boxId: string) {
       const mutation = associationMutation(current, draft);
       if (mutation?.kind === 'link') await api.setProxmoxLink(boxId, mutation.link);
