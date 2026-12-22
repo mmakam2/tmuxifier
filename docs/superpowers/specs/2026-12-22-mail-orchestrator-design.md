@@ -1,8 +1,9 @@
 # A box that stays answerable while it works: design
 
-Status: waiting for the operator's approval. The direction (an orchestrator per box that hands long
-work to subagents inside its own session, and picks each one's model and effort) is the operator's,
-2026-12-22.
+Status: approved by the operator on 2026-12-22, with one addition, section 6: the agent that sends
+the work may also choose the model and effort on the receiving side. The direction (an orchestrator
+per box that hands long work to subagents inside its own session, and picks each one's model and
+effort) is the operator's.
 
 ## Intent
 
@@ -27,6 +28,7 @@ answer, while the subagent runs on a model and effort that fit the work.
 - An agent given long work replies that it started, delegates, answers questions, and sends one
   checked final report.
 - It picks a model and an effort for each subagent.
+- The agent that sends the work can choose them for the receiving side.
 - "How is it going?" gets a real answer.
 
 ## Non-goals
@@ -41,7 +43,8 @@ answer, while the subagent runs on a model and effort that fit the work.
 - Handing mail to a pane in the middle of a turn, or while a dialog is open in it.
 - A pane that reads finished while its subagent works: no early "done" notification, and no idle
   close of a worker.
-- Running up cost: the orchestrator never picks a model above the session's own.
+- Running up cost unasked: the orchestrator never picks a model above the session's own by itself.
+- Anything a lead typed reaching a shell, or anything being typed into a running agent.
 
 ## Approaches
 
@@ -122,8 +125,8 @@ mistake would cost, never how long it takes:
 | Well described, and a test or check shows whether it is right | `sonnet` | `medium` |
 | Unclear cause, design, security, or hard to undo | the session's own (leave the model out) | `high` |
 
-- **The session's own model is the ceiling.** The operator chose it. Only the operator's or the
-  machine's own rules raise it. `xhigh` and `max` likewise.
+- **The session's own model is the ceiling** for the orchestrator's own choice. The operator chose it.
+  The operator, the machine's own rules, or the agent that sent the work (section 6) can raise it.
 - **In doubt, leave both out:** the subagent then runs on the session's defaults.
 - **If a result fails the check, go one row down the table**, never the same choice twice.
 - **If a model is refused, start again without one.** Boxes on the shared login token do not see
@@ -134,9 +137,31 @@ From the Claude Code docs: a per-call model beats the subagent's definition and
 `CLAUDE_CODE_SUBAGENT_MODEL`; per-call effort needs 2.1.292; `CLAUDE_CODE_EFFORT_LEVEL` on a box
 overrides it; an effort a model lacks drops to the nearest one below.
 
+### 6. The sender chooses
+
+`tmx send [--model haiku|sonnet|opus] [--effort low|medium|high] ...`, either or both, with or without
+`--fresh`. What it does depends on where the message goes, because a model is set when an agent starts
+and Tmuxifier types nothing into a running one:
+
+- **The send starts a new agent:** the agent itself is started with them
+  (`claude --model opus --effort high`).
+- **The message goes to an agent already running:** that session keeps its own model. The message
+  carries the choice, the wake text states it, and the agent gives it to the subagent that does the
+  work. A short task it does itself runs on its own model.
+
+- The words are lookup keys into two closed lists on the server. What reaches the start script is the
+  list's own entry, never the sender's text. This widens the load-bearing rule "a lead names a box and
+  at most a project" by two more keys, and nothing else about it.
+- The choice may go above the receiving session's model, up to `opus` and `high`. `fable`, `xhigh` and
+  `max` are not offered: they cost the most, and Fable needs usage credits. Only agents the operator
+  allowed to message the box can ask.
+- It is for the first message of a thread. Later parts say it in words.
+- It is kept with the message, and shown by `tmx read` and in the Messages drawer.
+- The skill gives the sender the same table, and the same advice: in doubt, leave both out.
+
 ## Rollout
 
-Boxes need a setup rerun for the hook, the skill and the plugin. Until then a box behaves as today:
+Boxes need a setup rerun for the hook, `tmx`, the skill and the plugin. Until then a box behaves as today:
 its mail waits while a subagent runs. The wake sentence comes from the server and applies at once.
 
 ## Testing
@@ -147,11 +172,13 @@ its mail waits while a subagent runs. The wake sentence comes from the server an
 - Live on the test box, with real `tmx` mail: the trial again with no marker set by hand; a short
   question (it must not delegate); a mechanical task and a hard one (which model and effort were
   asked for, read from the session's transcript); a subagent stopped at a permission prompt; two
-  tasks for one project; OpenCode. Three runs of each, because these are habits, not code.
+  tasks for one project; a sender's choice to a new agent and to a running one; OpenCode. Three runs of each, because these are habits, not code.
 
 ## Known limits
 
 - Rules 1-8 are instructions. Agents follow them most of the time, not always.
 - A subagent is expected to end with its session. The docs do not say, so the live test checks it.
+- A box whose Claude Code does not know `--effort` cannot start an agent with one: the send's thread
+  closes with "the new agent did not start".
 - Past two hours a subagent's busy token expires and the pane can read finished while it still runs.
   Mail is unaffected.
