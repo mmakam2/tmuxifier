@@ -552,3 +552,11 @@ test('fileHref: a link only for a file id (f- and 8 of the store alphabet), neve
     'f-k7qm2rxl', 'f-k7qm2rxi', 'f-k7qm2rxo', 'f-k7qm2rx1', 'f-k7qm2rx0', 'f-k7qm2rx/', ' f-k7qm2rxa', 'f-k7qm2rxa\n', '__proto__',
   ]) expect(fileHref(id), JSON.stringify(id)).toBe(null);
 });
+
+test('messageRow: what the message asked for, or what the new agent runs on, in the words tmx read uses', () => {
+  const t = { ...thread(), v: 1, messages: [] };
+  const row = (ask) => messageRow({ id: 'm-a', kind: 'task', from: 'starter', body: 'x', at: 1, state: 'queued', ...(ask ? { ask } : {}) }, t, boxes);
+  expect(row({ model: 'opus', effort: 'high', via: 'launch' }).ask).toBe('runs on opus, high effort');
+  expect(row({ model: 'haiku', via: 'subagent' }).ask).toBe('asked for haiku');
+  expect(Object.hasOwn(row(null), 'ask')).toBe(false);
+});

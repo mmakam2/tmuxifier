@@ -2461,6 +2461,8 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 .mail-msg-who { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 12.5px; }
 .mail-msg-when { flex: 0 0 auto; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
 .mail-msg-state { flex: 0 0 auto; color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; white-space: nowrap; }
+/* What the sender asked the work to run on, under the head: secondary, and it may wrap. */
+.mail-msg-ask { margin: -2px 0 4px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .mail-msg-state.handed { color: var(--accent); }
 .mail-msg-state.delivered { color: var(--ok); }
 .mail-msg-state.dropped { color: var(--warn); }

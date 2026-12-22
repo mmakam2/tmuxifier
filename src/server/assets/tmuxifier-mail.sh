@@ -181,9 +181,11 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   tmx who [box]                      who this session may message, and who is listening
-  tmx send [--attach <path>]... [--fresh [--project <name>]] <target> ["text"]
+  tmx send [--attach <path>]... [--fresh [--project <name>]] [--model <m>] [--effort <e>] <target> ["text"]
                                      start a thread; text from the argument or stdin; prints the id
                                      --fresh starts a new agent on the box
+                                     --model haiku|sonnet|opus, --effort low|medium|high: what the
+                                     work runs on there
   tmx reply [--attach <path>]... <thread> ["text"]
                                      answer, or ask a question back
   tmx wait <thread>... [-t seconds]  block until a reply arrives on any of them (default 90 s)
@@ -591,15 +593,18 @@ cmd_who() {
   exit 0
 }
 
-# tmx send [--attach <path>]... [--fresh [--project <name>]] <target> ["text"]. --fresh asks the
+# tmx send [--attach <path>]... [--fresh [--project <name>]] [--model <m>] [--effort <e>] <target>
+# ["text"]. --fresh asks the
 # box for a new agent (the `fresh` field: empty, or the project name). The name is checked here
 # for its characters, its first one and its length, as a courtesy that says so before any
 # request: the listener is the authority (PROJECT_NAME_RE). --attach (up to 5, in any order with
 # the others) attaches a file (see the header). An option after the target is refused rather
-# than sent as the message text (only an argument that is exactly `--fresh`, `--project` or
-# `--attach`: a text that merely starts with one is a text).
+# than sent as the message text (only an argument that is exactly one of the option words: a text
+# that merely starts with one is a text). --model and --effort say what the work should run on at the
+# other end, a new agent or a running one's subagent; the words are the listener's lists
+# (AGENT_MODELS, AGENT_EFFORTS), checked here too so that a wrong one says so before any request.
 cmd_send() {
-  _fresh= _project= _named=
+  _fresh= _project= _named= _model= _effort=
   while [ "$#" -gt 0 ]; do
     case $1 in
       --attach)
@@ -625,6 +630,16 @@ cmd_send() {
         _named=1 _project=$2
         shift 2
         ;;
+      --model)
+        [ -z "$_model" ] || misuse '--model is given more than once'
+        case ${2-} in haiku|sonnet|opus) _model=$2 ;; *) misuse 'a model is haiku, sonnet or opus' ;; esac
+        shift 2
+        ;;
+      --effort)
+        [ -z "$_effort" ] || misuse '--effort is given more than once'
+        case ${2-} in low|medium|high) _effort=$2 ;; *) misuse 'an effort is low, medium or high' ;; esac
+        shift 2
+        ;;
       *) break ;;
     esac
   done
@@ -634,13 +649,13 @@ cmd_send() {
     for _opt in "$@"; do
       case $_opt in
         --attach) misuse 'options come before the target: tmx send --attach <path> <target> "text"' ;;
-        --fresh|--project) misuse 'options come before the target' ;;
+        --fresh|--project|--model|--effort) misuse 'options come before the target' ;;
       esac
     done
   fi
   case $# in 1|2) ;; *) usage ;; esac
   if [ "$#" = 2 ]; then
-    case $2 in --fresh|--project|--attach) misuse 'options come before the target' ;; esac
+    case $2 in --fresh|--project|--model|--effort|--attach) misuse 'options come before the target' ;; esac
   fi
   _target=$1
   if [ -n "$_named" ] && [ -z "$_fresh" ]; then
@@ -657,6 +672,8 @@ cmd_send() {
   ONCE='ask the operator, or look for an answer with "tmx inbox"'
   set -- --data-urlencode "to=$_target"
   [ -z "$_fresh" ] || set -- "$@" --data-urlencode "fresh=$_project"
+  [ -z "$_model" ] || set -- "$@" --data-urlencode "model=$_model"
+  [ -z "$_effort" ] || set -- "$@" --data-urlencode "effort=$_effort"
   [ -z "$FILE_IDS" ] || set -- "$@" --data-urlencode "files=$FILE_IDS"
   request POST /v1/threads 30 "$@"
   finish

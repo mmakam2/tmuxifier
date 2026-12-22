@@ -6,7 +6,7 @@ import { SESSION_NAME_RE } from './sshCommand.js';
 import { THREAD_ID_RE, MSG_ID_RE, FILE_ID_RE } from './agentMailStore.js';
 import { MAX_BODY_BYTES, refusalText } from './agentMailText.js';
 import { MAX_FILES_PER_MESSAGE, isFileName } from './agentMailFiles.js';
-import { PROJECT_NAME_RE } from './agentWorkerRules.js';
+import { AGENT_EFFORTS, AGENT_MODELS, PROJECT_NAME_RE } from './agentWorkerRules.js';
 
 // The per-box agent-mail listener (design 6.4, 6.5): plain HTTP on a unix socket, one per box,
 // forwarded onto the box as ~/.tmuxifier-mail/sock. The socket a request arrives on IS the box:
@@ -18,7 +18,7 @@ import { PROJECT_NAME_RE } from './agentWorkerRules.js';
 // Wire format (the box-side `tmx` client is written against exactly this):
 //   GET  /v1/ping?n=<16 lowercase hex>          200 ok (n optional; the last 8 are kept for sawNonce)
 //   GET  /v1/who?session=                       200 | 403
-//   POST /v1/threads            session,to,body[,fresh][,files] 200 | 403
+//   POST /v1/threads            session,to,body[,fresh][,model][,effort][,files] 200 | 403
 //   POST /v1/threads/<id>/messages session,body[,files] 200 | 403
 //   GET  /v1/threads/<id>?session=              200 | 403
 //   GET  /v1/inbox?session=                     200 | 403
@@ -34,7 +34,9 @@ import { PROJECT_NAME_RE } from './agentWorkerRules.js';
 // UTF-8 percent-encoding, decoded with URLSearchParams. A parameter given twice is refused.
 // `fresh` (agent workers spec 5.3) asks for a new agent on the target box: absent is not asking,
 // empty is the box's default project, anything else must be a project name (PROJECT_NAME_RE) and
-// is only a lookup key for the hub; any other value is a 400 before the hub is called. `files`
+// is only a lookup key for the hub; any other value is a 400 before the hub is called. `model` and
+// `effort` say what the work should run on there: a word of AGENT_MODELS or AGENT_EFFORTS, or absent;
+// anything else, empty included, is a 400 before the hub is called. `files`
 // (attachments design 5.2) is 1 to MAX_FILES_PER_MESSAGE file ids (FILE_ID_RE), comma separated,
 // none repeated; anything else is a 400 before the hub is called. Every response but a download's
 // 200 is text/plain; charset=utf-8 and ends in exactly one newline (204 has no body). Bad
@@ -222,6 +224,12 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
     const all = params.getAll(name);
     if (all.length > 1) throw new BadRequest(`${name} is given more than once`);
     return all[0];
+  }
+  // A parameter that is absent or one of `list`'s own words.
+  function oneOf(params, name, list) {
+    const v = one(params, name);
+    if (v !== undefined && !list.includes(v)) throw new BadRequest(`${name} is not one of ${list.join(', ')}`);
+    return v;
   }
   function sessionOf(params) {
     const s = one(params, 'session');
@@ -431,8 +439,10 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
         const me = caller();
         const fresh = one(params, 'fresh');
         if (fresh !== undefined && fresh !== '' && !PROJECT_NAME_RE.test(fresh)) throw new BadRequest('fresh is not a project name');
+        const model = oneOf(params, 'model', AGENT_MODELS);
+        const effort = oneOf(params, 'effort', AGENT_EFFORTS);
         const files = fileIdsOf(params);
-        return text(await hub.send(me, one(params, 'to') ?? '', one(params, 'body') ?? '', { fresh, files }));
+        return text(await hub.send(me, one(params, 'to') ?? '', one(params, 'body') ?? '', { fresh, model, effort, files }));
       }
       case 'reply': {
         const me = caller();

@@ -36,6 +36,11 @@
 // `WORKER_ORIGINS` is the closed list of ways a worker comes to be, for whoever records or reads
 // one: a message started it (`mail`) or the operator pressed Start (`operator`). Nothing in this
 // module records an origin.
+//
+// `AGENT_MODELS` and `AGENT_EFFORTS` are what an agent that sends work may ask for it to run on
+// (`tmx send --model`, `--effort`): Claude Code's own words, and deliberately not all of them. They
+// are lookup keys like every other list here: the listener, the store and the start script each
+// check a word against them, and the script writes the table's word, never the sender's.
 
 import { agentKindOf } from './agentKind.js';
 import { SESSION_NAME_RE } from './sshCommand.js';
@@ -66,6 +71,10 @@ export const WORKER_AGENTS = Object.freeze({
 // How a worker came to be: a message started it (`mail`), or the operator pressed Start
 // (`operator`). A closed list, so a value read back from a file is looked up, never trusted.
 export const WORKER_ORIGINS = Object.freeze(['mail', 'operator']);
+
+// The model aliases and effort levels a sender may name (see the header).
+export const AGENT_MODELS = Object.freeze(['haiku', 'sonnet', 'opus']);
+export const AGENT_EFFORTS = Object.freeze(['low', 'medium', 'high']);
 
 export const EMPTY_WORKERS = Object.freeze({
   projects: Object.freeze([]),

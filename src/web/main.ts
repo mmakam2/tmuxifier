@@ -5256,6 +5256,7 @@ function renderMailThread(content: HTMLElement, id: string) {
       el('span', { class: 'mail-msg-when' }, [r.when]),
       el('span', { class: r.tone ? `mail-msg-state ${r.tone}` : 'mail-msg-state' }, [r.state]),
     ]),
+    ...(r.ask ? [el('div', { class: 'mail-msg-ask' }, [r.ask])] : []),
     el('pre', { class: 'mail-msg-body' }, [r.body]),
     // The message's files under its text (none: nothing, so such a message paints as before).
     ...(r.files.length ? [el('ul', { class: 'mail-msg-files', 'aria-label': 'Files with this message' }, r.files.map((f) => el('li', { class: 'mail-msg-file', 'data-id': f.id }, [

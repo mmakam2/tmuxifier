@@ -216,8 +216,9 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   still holds names a path nothing binds. Never keep a listener across a change of connection
   fields, and never name a box's socket from its id alone.
 - **A worker is started by a script that holds nothing a lead sent.** A lead names a box and at
-  most a project; the project is a lookup key into the box's record (`PROJECT_NAME_RE`), never a
-  path. The directory is the operator's, validated on write and re-validated (`isWorkerDir`)
+  most a project, a model and an effort. The project is a lookup key into the box's record
+  (`PROJECT_NAME_RE`), never a path; the model and effort are keys into `AGENT_MODELS` and
+  `AGENT_EFFORTS`, and the launch line is written from the lists' own words. The directory is the operator's, validated on write and re-validated (`isWorkerDir`)
   immediately before it is single-quoted into the script. The launch word is a constant looked up
   in `WORKER_AGENTS`, and the message is never in the script or typed into a terminal. No worker
   starts while the box's setup job runs. No persisted registry of workers is kept: the box's own

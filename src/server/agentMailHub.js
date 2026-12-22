@@ -22,7 +22,7 @@ import {
 //   caller everywhere is { boxId, session }
 //   who(caller)                    sessions this one may start a thread with, and boxes it may
 //                                  start an agent on
-//   send(caller, target, body, { fresh, files })
+//   send(caller, target, body, { fresh, files, model, effort })
 //                                  the caller's send switch, then the target, the policy and
 //                                  room in the store; new thread, first message queued. May
 //                                  start a worker for it (below). `files`: staged file ids (Files)
@@ -117,6 +117,10 @@ import {
 // stuck }, `at` being when the start returned. A box whose record has `mailStart` on but no
 // project starts nothing: a bare send there is `no-agent` (`no-other-agent`) and a fresh one
 // with no project name `workers-off`; `no-project` is only for a project named and not there.
+// `model` and `effort` (already words of the closed lists: the listener checks them) are what the
+// sender wants the work to run on. The start this send itself begins is launched with them, and the
+// message records `via: 'launch'`; for a session that is already there, or a start this send only
+// joins, they are recorded `via: 'subagent'`, and the wake asks that agent to use them.
 // Once the start resolves, `send` reads the boxes and the policies again: a box no longer listed
 // is `unknown-box`, a pair `mayStart` no longer allows is refused with its code, and either way
 // the worker is left up and no thread is made. A joined entry that a `boxChanged` during those
@@ -778,7 +782,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // Asks the starter for a worker on `box`. Resolves `{ entry }` (the new `starts` entry) or
   // `{ code }`. The entry is pushed, and a bare start stops being under way, in one step, so a
   // bare send always finds one or the other.
-  function beginStart(box, fresh) {
+  function beginStart(box, fresh, runOn) {
     const bare = fresh === undefined;
     const removed = removals.get(box.id) ?? 0;
     const done = (res) => {
@@ -791,7 +795,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       return { entry };
     };
     // Marked `mail`: only such a worker may be closed for idleness (header: Idle workers).
-    const job = new Promise((resolve) => { resolve(workers.start(box, { project: bare ? undefined : fresh || undefined, origin: MAIL_ORIGIN })); })
+    const job = new Promise((resolve) => { resolve(workers.start(box, { project: bare ? undefined : fresh || undefined, origin: MAIL_ORIGIN, ...runOn })); })
       .then(done, () => done(null));
     if (bare) bareStarting.set(box.id, job);
     return job;
@@ -814,13 +818,15 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // The worker a send that found no agent goes to: `{ entry }`, or `{ text }`, the refusal.
+  // The worker a send that found no agent goes to: `{ entry, began }` (`began`: this send started
+  // it, with `runOn`, rather than joining another's start), or `{ text }`, the refusal.
   // `where` is the box's label, which the refusals name; `fresh` as send's; `noAgent` is what a
   // bare send is refused with when no start is allowed.
-  async function workerFor(box, where, fresh, noAgent) {
+  async function workerFor(box, where, fresh, noAgent, runOn) {
     const bare = fresh === undefined;
     const ctx = { target: where, project: cleanTarget(fresh) };
     let job = bare ? bareJob(box.id) : null;
+    let began = false;
     if (!job) {
       const record = await recordOf(box.id);
       // With no project only a named one may be asked for, and it is `no-project` (header).
@@ -828,10 +834,14 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       if (!mailInstalled(box.id)) return { text: refusalText('mail-not-set-up', ctx) };
       if (!store.hasRoom(closeForStorage)) return { text: refusalText('store-full') };
       // A bare start may have begun while the record was read.
-      job = (bare ? bareJob(box.id) : null) ?? beginStart(box, fresh);
+      job = bare ? bareJob(box.id) : null;
+      if (!job) {
+        began = true;
+        job = beginStart(box, fresh, runOn);
+      }
     }
     const got = await job;
-    return got.entry ? got : { text: refusalText(got.code, ctx) };
+    return got.entry ? { entry: got.entry, began } : { text: refusalText(got.code, ctx) };
   }
 
   // ---- held requests ----
@@ -1163,7 +1173,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const ctx = { note: m.note, who: from, threadId: thread.id, delivered: judgedDelivered(thread, m), worker };
       return use === 'wake' ? noteWake({ messageId: m.id, ...ctx }) : noteText(ctx);
     }
-    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files };
+    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, ask: m.ask };
     if (use === 'wake') return wakeText(item);
     if (use === 'inbox') return renderInbox([item]);
     return renderReply(item);
@@ -1383,16 +1393,22 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return { ok: true, text: renderWho(rows, starters) };
   }
 
-  async function send(caller, target, rawBody, { fresh, files: ids = [] } = {}) {
+  async function send(caller, target, rawBody, { fresh, files: ids = [], model, effort } = {}) {
     const me = callerOf(caller);
     if (!me) return badCaller();
-    const { taken, ...out } = await sendFrom(me, target, rawBody, fresh, ids);
+    const { taken, ...out } = await sendFrom(me, target, rawBody, fresh, ids, { model, effort });
     if (!out.ok) await letGo(me, ids, taken);
     return out;
   }
 
+  // The store's `ask` for what a sender wants the work to run on, or undefined when it did not say.
+  function askOf({ model, effort }, via) {
+    if (model === undefined && effort === undefined) return undefined;
+    return { ...(model !== undefined && { model }), ...(effort !== undefined && { effort }), via };
+  }
+
   // send for a valid caller. A refusal may carry `taken` (letGo).
-  async function sendFrom(me, target, rawBody, fresh, ids) {
+  async function sendFrom(me, target, rawBody, fresh, ids, runOn) {
     const typed = cleanTarget(target);
     const early = idsProblem(ids);
     if (early) return refuse(me, typed, early);
@@ -1421,6 +1437,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (!reachable) return refuse(me, typed, refusalText('unreachable', { target: typed }));
     if (fresh !== undefined && !to.bare) return refuse(me, typed, refusalText('fresh-needs-box'));
     let start = null; // the `starts` entry of the worker this send goes to
+    let via = 'subagent'; // how `runOn` takes effect (header)
     let pick = {};
     if (to.bare && fresh === undefined) {
       pick = bareSession(to.box, me);
@@ -1436,9 +1453,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const noAgent = peer.boxId === me.boxId
         ? refusalText('no-other-agent', { target: where })
         : refusalText('no-agent', { who: nameOf(boxes, peer) });
-      const got = await workerFor(to.box, where, fresh, noAgent);
+      const got = await workerFor(to.box, where, fresh, noAgent, runOn);
       if (got.text) return refuse(me, typed, got.text);
       start = got.entry;
+      if (got.began) via = 'launch';
       peer.session = start.session;
       // The start took time: the box and the permission are read again (header). The worker
       // stays up either way.
@@ -1458,7 +1476,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (got.text) return { ...refuse(me, typed, got.text), taken: got.taken };
     const thread = store.createThread({ starter: me, peer });
     indexNaming(thread);
-    const m = store.addMessage(thread.id, { from: 'starter', body, files: got.entries });
+    const m = store.addMessage(thread.id, { from: 'starter', body, files: got.entries, ask: askOf(runOn, via) });
     watching.add(peer.boxId, peer.session, thread.id);
     start?.threadIds.push(thread.id);
     queued(peer, thread.id, boxes, policies);

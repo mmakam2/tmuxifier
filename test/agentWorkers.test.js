@@ -81,6 +81,15 @@ test('a named project starts that project', async () => {
   expect(hasSession('worker-web-1')).toBe(true);
 });
 
+test('a model and an effort reach the agent it starts; a word outside the lists starts nothing', async () => {
+  await saveDefault();
+  const r = await starter().start(BOX, { model: 'haiku', effort: 'low' });
+  expect(r).toMatchObject({ ok: true, session: 'worker-api-1' });
+  await expect.poll(() => bench.standInLog('worker-api-1')).toMatch(/ args=--model haiku --effort low$/);
+  expect(await starter().start(BOX, { model: 'fable' })).toEqual({ ok: false, code: 'start-failed' });
+  expect(hasSession('worker-api-2')).toBe(false);
+});
+
 test('a project with trust on reports the trust result', async () => {
   await store.set(BOX.id, { projects: [{ name: 'api', dir: projectDir('api'), trust: true }] });
   const r = await starter().start(BOX);

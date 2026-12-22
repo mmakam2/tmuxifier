@@ -184,7 +184,11 @@ listener.
   worker through the injected starter, only when the box's `mailStart` is on with a project and
   `mailInstalled` is true. Room in the store is asked before the start, and the boxes and policy
   are read again after it (box gone or permission withdrawn: refused, the worker stays up). A
-  second bare send joins the box's pending bare start; `fresh` always starts its own. The
+  second bare send joins the box's pending bare start; `fresh` always starts its own. What the sender
+  asked the work to run on (`model`, `effort`) launches the worker this send started and is stored on
+  the message as `ask { model?, effort?, via }`: `launch` then, `subagent` for a session already there
+  or a joined start, whose wake (`agentMailText.js` `askLines`) asks that agent to start its subagent
+  with it. The
   in-memory `starts` list is judged at every `boxChanged`: a pane mark naming the session means
   up; 30 s without a pane of the session on `claude`, on two consecutive looks, closes its threads `worker did not start`;
   60 s on `claude` with no marker reads `queued-startup-prompt`. The two looks would mean two reads
@@ -321,7 +325,8 @@ listener.
   every held request. The wire format
   table is its header (GET params in the query, POST params only as form fields, a repeated
   parameter refused); every parameter is allowlisted before any hub call (`POST /v1/threads`'s
-  optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400; `files` on a send or reply is
+  optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400; its optional `model` and `effort`
+  are words of `AGENT_MODELS` and `AGENT_EFFORTS`, else 400; `files` on a send or reply is
   1-5 distinct `FILE_ID_RE` ids, else 400); 64 open / 32 held
   requests, then 503; a request that is not a file is refused over 256 KiB (413), and a wait
   names at most 16 threads (400). Files: `POST /v1/files` is dispatched before any body is read and streams
@@ -392,7 +397,8 @@ listener.
   Both exit at once, the lock unread and nothing posted, under a Claude Code that has no
   controlling terminal and provably does not run under the pane's first process (`foreign`: a
   `claude -p` left in the background).
-  `tmx send [--fresh [--project <name>]] <target> ["text"]`: options come before the target, `--project`
+  `tmx send [--fresh [--project <name>]] [--model <m>] [--effort <e>] <target> ["text"]`: options come
+  before the target, a model or effort outside the lists is one line and no request, `--project`
   needs `--fresh`, and `--fresh` refuses `box/session`, each exit 2 before any request; spelled
   without `=` so the OpenCode plugin's `TMX_ARGS_RE` allowlist stays as it is (pinned by
   `test/opencodeAgentPermission.test.js`). The skill's "A box with no agent" section says when to
@@ -438,7 +444,8 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   `n` 1-9999), `workerQuiet({ session, panes, marks, sessions })` (the idle close's "quiet": the
   worker name, a pane on `claude`, at least one mark naming it and every such mark `ready`, its
   session row `attached === false`; any doubt is false) and the closed `WORKER_MODES`/
-  `WORKER_AGENTS`/`WORKER_ORIGINS` (`mail`, `operator`) tables. Test:
+  `WORKER_AGENTS`/`WORKER_ORIGINS` (`mail`, `operator`) tables, with `AGENT_MODELS` (`haiku`,
+  `sonnet`, `opus`) and `AGENT_EFFORTS` (`low`, `medium`, `high`), what a sender may ask for. Test:
   `test/agentWorkerRules.test.js`.
 - `agentWorkerStore.js` — `data/agent-workers.json`, kept out of `boxes.json` on purpose (the box
   export and the device-readable `GET /api/boxes` never see it). The twin of
@@ -449,7 +456,8 @@ their routes answer 503. Interactive Claude Code only: no headless mode, no othe
   field added to the record must be added there. Test: `test/agentWorkerStore.test.js`.
 - `agentWorkers.js` — `buildWorkerStartRemote` is the one remote script (`set -eu`; tmux, `[ -d ]`,
   the agent binary, the optional trust write, an exact-target `has-session`, then `new-session -d`
-  running `exec "$SHELL" -ic 'exec claude'`: a plain `claude` command fails, tmux runs it with no
+  running `exec "$SHELL" -ic 'exec claude'`, with ` --model <m>` and ` --effort <e>` from those lists
+  when the lead asked: a plain `claude` command fails, tmux runs it with no
   rc files, so no `PATH` and no token); a run prints ONE `WORKER: <code>` result line (the first
   step that does not pass, `exists` or `started`), which `parseWorkerResult` allowlists. The
   trust write (`WORKER-TRUST:`; jq → node → python3) reads first and writes only when the key is

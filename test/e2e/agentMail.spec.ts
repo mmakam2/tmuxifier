@@ -144,10 +144,11 @@ async function waitMarks(page: Page, id: string, want: Record<string, string>) {
 
 // POST /v1/threads through the box-side socket, as tmx does. Every value is a constant of this
 // file (single-quoted into the box's login shell). Returns the HTTP code and the text answer.
-function sendFromBox(session: string, to: string, body: string): { code: number; text: string } {
+function sendFromBox(session: string, to: string, body: string, extra: Record<string, string> = {}): { code: number; text: string } {
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   const cmd = `curl -s -m 10 -w '\\n%{http_code}' --unix-socket "$HOME/.tmuxifier-mail/sock" `
     + `--data-urlencode ${q(`session=${session}`)} --data-urlencode ${q(`to=${to}`)} --data-urlencode ${q(`body=${body}`)} `
+    + Object.entries(extra).map(([k, v]) => `--data-urlencode ${q(`${k}=${v}`)} `).join('')
     + 'http://mail/v1/threads';
   let out: string;
   try {
@@ -335,7 +336,7 @@ test('a message sent from the box appears in the Messages drawer, and Stop close
       .toHaveText(/^(Tools not installed: run setup on this box|Tools installed · socket connected · no sessions listening)$/, { timeout: 10000 });
     await cancelModal(page);
 
-    const sent = sendFromBox('mailA', 'localhost', 'ping');
+    const sent = sendFromBox('mailA', 'localhost', 'ping', { model: 'opus', effort: 'high' });
     expect(sent.code, sent.text).toBe(200);
     threadId = /Thread (t-[a-z2-9]{8})\./.exec(sent.text)?.[1] ?? null;
     expect(threadId, sent.text).toBeTruthy();
@@ -360,6 +361,7 @@ test('a message sent from the box appears in the Messages drawer, and Stop close
     await expect(view.locator('.mail-thread-head .mail-thread-title')).toHaveText(`localhost/mailA → localhost/${boxSession}`);
     await expect(view.locator('li.mail-msg')).toHaveCount(1);
     await expect(view.locator('pre.mail-msg-body')).toHaveText('ping');
+    await expect(view.locator('.mail-msg-ask')).toHaveText('asked for opus, high effort');
     await expect(view.locator('.mail-msg-who')).toHaveText('localhost/mailA');
     await expect(view.locator('.mail-msg-state')).toHaveText('waiting');
 

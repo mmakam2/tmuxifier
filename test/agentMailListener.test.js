@@ -552,6 +552,35 @@ describe('agentMailListener: fresh', () => {
   });
 });
 
+describe('agentMailListener: model and effort', () => {
+  beforeEach(() => listener.listen());
+  const send = (form) => request(sock, 'POST', '/v1/threads', { form: { session: 'main', to: 'billing', body: 'x', ...form } });
+  test('each reaches the hub as it is; neither is undefined', async () => {
+    expect((await send({ model: 'opus', effort: 'high' })).status).toBe(200);
+    expect((await send({ effort: 'low' })).status).toBe(200);
+    expect((await send({})).status).toBe(200);
+    expect(h.store.threads().map((t) => t.messages[0].ask)).toEqual(expect.arrayContaining([
+      { model: 'opus', effort: 'high', via: 'subagent' }, { effort: 'low', via: 'subagent' }, undefined,
+    ]));
+  });
+  test('a word outside its list, or a field given twice, is 400 and sends nothing', async () => {
+    for (const model of ['fable', 'OPUS', '', 'opus ', 'claude-opus-5-6']) {
+      const r = await send({ model });
+      expect([r.status, r.text], JSON.stringify(model)).toEqual([400, 'bad request: model is not one of haiku, sonnet, opus\n']);
+    }
+    for (const effort of ['max', 'xhigh', '']) {
+      const r = await send({ effort });
+      expect([r.status, r.text], JSON.stringify(effort)).toEqual([400, 'bad request: effort is not one of low, medium, high\n']);
+    }
+    const twice = await request(sock, 'POST', '/v1/threads', {
+      body: 'session=main&to=billing&body=x&model=opus&model=haiku',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    expect([twice.status, twice.text]).toEqual([400, 'bad request: model is given more than once\n']);
+    expect(h.store.threads()).toEqual([]);
+  });
+});
+
 describe('agentMailListener: a hub call that rejects', () => {
   test('a send whose hub call rejects is 500 internal error, logged, and the listener keeps serving', async () => {
     const failing = { ...h.hub, send: async () => { throw new Error('worker settings unreadable'); } };

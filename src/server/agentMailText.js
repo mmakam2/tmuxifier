@@ -25,6 +25,10 @@
 // the starter, and nothing may word one for a peer. The set of kinds is closed here (the store keeps
 // its own list, `NOTE_KINDS`; this module imports nothing), and any other kind throws. `who` and the
 // thread id are printed as given: the hub has already cleaned the names.
+//
+// What the work should run on. A first message may carry `ask` (the store's: `model`, `effort`, `via`).
+// An agent already running (`via: 'subagent'`) is told it in one line of the task wording; one started
+// for the message (`launch`) already runs on it, so its wake says nothing. The thread view words both.
 
 export const MAX_BODY_BYTES = 65536;
 export const WAKE_INLINE_CHARS = 4000;
@@ -94,6 +98,14 @@ const taskAnswer = (threadId) => `Always answer, even if only to decline or to a
 const followupAnswer = (threadId) => `Reply when you have a result, a question or a refusal. ${PLAIN}  ${replyCmd(threadId)}. Do not reply just to acknowledge.`;
 const reportAnswer = (threadId) => `Answer only if it asks you something or you still need something from that agent. ${PLAIN}  ${replyCmd(threadId)}. Do not reply just to acknowledge.`;
 
+// What a sender asked for, as words: 'opus, high effort', 'opus', 'high effort'.
+export function askWords({ model, effort }) {
+  return [model, effort && `${effort} effort`].filter(Boolean).join(', ');
+}
+// The line that hands it to a running agent (see the header), or no line.
+const askLines = (ask) => (ask?.via === 'subagent'
+  ? [`That agent asks for this work to run on ${askWords(ask)}: start your subagent with exactly that, for this work only.`] : []);
+
 // kind: the message's (`task` | `reply`; anything but `reply` reads as a task). role: the
 // reader's side of the thread (`starter` | `peer`), required: a text worded for the wrong side
 // would hand a worker's report to its lead as work, so a caller that does not say throws.
@@ -103,9 +115,9 @@ function wordingOf(kind, role) {
   return kind === 'reply' ? 'followup' : 'task';
 }
 
-// wording -> { wake, inbox: the first word(s) of the first line, lines: (threadId) => the lines after it }
+// wording -> { wake, inbox: the first word(s) of the first line, lines: (threadId, ask) => the lines after it }
 const WORDING = Object.freeze({
-  task: { wake: 'Message', inbox: 'message', lines: (t) => [TASK_ABOUT, TASK_ASK, taskAnswer(t)] },
+  task: { wake: 'Message', inbox: 'message', lines: (t, ask) => [TASK_ABOUT, TASK_ASK, ...askLines(ask), taskAnswer(t)] },
   followup: { wake: 'Follow-up', inbox: 'follow-up', lines: (t) => [FOLLOWUP_ABOUT, followupAnswer(t)] },
   report: { wake: 'Reply', inbox: 'reply', lines: (t) => [REPORT_ABOUT, REPORT_DECIDE, reportAnswer(t)] },
 });
@@ -153,10 +165,10 @@ function withFiles(text, files, role) {
 // box-side hooks find a wake by it and by nothing else. The header is always the same lines for
 // a wording, then one empty line, then the body exactly as stored, the cut note if it was cut,
 // and last the message's files, if it has any.
-export function wakeText({ messageId, threadId, from, body, kind, role, files = [] }) {
+export function wakeText({ messageId, threadId, from, body, kind, role, files = [], ask }) {
   const w = WORDING[wordingOf(kind, role)];
   const { text, cut } = cutChars(body, WAKE_INLINE_CHARS);
-  const head = [`[tmuxifier-mail ${messageId}] ${w.wake} from the agent in ${from}, thread ${threadId}.`, ...w.lines(threadId)].join('\n');
+  const head = [`[tmuxifier-mail ${messageId}] ${w.wake} from the agent in ${from}, thread ${threadId}.`, ...w.lines(threadId, ask)].join('\n');
   const tail = cut ? `\n[cut: run "tmx read ${threadId}" for the full message]` : '';
   return withFiles(`${head}\n\n${text}${tail}`, files, role);
 }
@@ -363,7 +375,8 @@ export function renderThread(thread, names) {
       lines.push('', `--- ${m.id} note from Tmuxifier, ${iso(m.at)}, ${m.state}`, noteLine(m.note, who.peer));
       continue;
     }
-    lines.push('', `--- ${m.id} from ${who[m.from]}, ${iso(m.at)}, ${m.state}`, m.body);
+    const ask = m.ask ? ` (${m.ask.via === 'launch' ? 'runs on' : 'asked for'} ${askWords(m.ask)})` : '';
+    lines.push('', `--- ${m.id} from ${who[m.from]}, ${iso(m.at)}, ${m.state}${ask}`, m.body);
     const files = fileLines(m.files);
     if (files.length > 0) lines.push('', ...files);
   }
@@ -382,14 +395,14 @@ export function renderWho(rows, starters = []) {
   ].join('\n');
 }
 
-// items: [{ messageId, threadId, from: '<label>/<session>', body, kind, role, files? }]
+// items: [{ messageId, threadId, from: '<label>/<session>', body, kind, role, files?, ask? }]
 // Deliberately no [tmuxifier-mail ...] tag: that tag marks a wake, which the prompt hook confirms.
 // Otherwise each item says what a wake of its wording says (above), its files after the body.
 export function renderInbox(items) {
   if (items.length === 0) return 'inbox empty';
   return items.map((i) => {
     const w = WORDING[wordingOf(i.kind, i.role)];
-    return withFiles([`${w.inbox} ${i.messageId} from the agent in ${i.from}, thread ${i.threadId}`, ...w.lines(i.threadId), '', i.body].join('\n'), i.files, i.role);
+    return withFiles([`${w.inbox} ${i.messageId} from the agent in ${i.from}, thread ${i.threadId}`, ...w.lines(i.threadId, i.ask), '', i.body].join('\n'), i.files, i.role);
   }).join('\n\n');
 }
 

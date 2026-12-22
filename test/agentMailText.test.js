@@ -3,7 +3,7 @@ import {
   MAX_BODY_BYTES, WAKE_INLINE_CHARS, MAIL_TAG_RE, STATUS_KINDS, REFUSAL_CODES,
   cleanBody, bodyProblem, wakeText, statusPhrase, agentStatusPhrase, refusalText,
   renderThread, renderWho, renderInbox, renderReply,
-  FILES_TASK, FILES_REPORT, fmtSize, fileLines, attachedLines,
+  askWords, FILES_TASK, FILES_REPORT, fmtSize, fileLines, attachedLines,
   WORKER_FRESH_ADVICE, WORKER_ENDED_ADVICE, WORKER_PEER_ADVICE, noteText, noteWake, noteLine,
 } from '../src/server/agentMailText.js';
 
@@ -13,6 +13,22 @@ describe('wakeText', () => {
   const args = { messageId: M, threadId: T, from: 'orders/main', body: 'hi' };
   const lines = (s) => s.split('\n');
   const PLAIN_REPLY = `Run any commands you need first, as separate commands, then send the answer as plain text:  tmx reply ${T} "<your answer>"   (text only inside the quotes: no $( ), backticks or pipes)`;
+
+  test('a running agent is told what the work should run on; a new one, and the lead, are not', () => {
+    const LINE = 'That agent asks for this work to run on opus, high effort: start your subagent with exactly that, for this work only.';
+    const ask = { model: 'opus', effort: 'high', via: 'subagent' };
+    const plain = lines(wakeText({ ...args, kind: 'task', role: 'peer' }));
+    const asked = lines(wakeText({ ...args, kind: 'task', role: 'peer', ask }));
+    expect(asked.filter((l) => l !== LINE)).toEqual(plain);
+    expect(asked.indexOf(LINE)).toBeGreaterThan(1);
+    expect(asked.indexOf(LINE)).toBeLessThan(asked.indexOf('hi') - 1);
+    expect(renderInbox([{ ...args, kind: 'task', role: 'peer', ask }])).toContain(LINE);
+    for (const over of [{ kind: 'task', role: 'peer', ask: { ...ask, via: 'launch' } }, { kind: 'reply', role: 'starter', ask }]) {
+      expect(wakeText({ ...args, ...over })).toBe(wakeText({ ...args, ...over, ask: undefined }));
+    }
+    expect(askWords({ model: 'opus', via: 'launch' })).toBe('opus');
+    expect(askWords({ effort: 'low', via: 'launch' })).toBe('low effort');
+  });
 
   test('a peer reads the first message as work from a colleague', () => {
     const t = wakeText({ ...args, kind: 'task', role: 'peer' });
@@ -249,6 +265,12 @@ describe('renders', () => {
     ],
   };
   const names = (id) => ({ b1: 'orders', b2: 'billing' })[id];
+  test('renderThread says what a message asked for, and what a new agent runs on', () => {
+    const with_ = (ask) => renderThread({ ...thread, messages: [{ ...thread.messages[0], ask }] }, names).split('\n').find((l) => l.startsWith('--- '));
+    const plain = renderThread(thread, names).split('\n').find((l) => l.startsWith('--- '));
+    expect(with_({ model: 'opus', effort: 'high', via: 'launch' })).toBe(`${plain} (runs on opus, high effort)`);
+    expect(with_({ effort: 'low', via: 'subagent' })).toBe(`${plain} (asked for low effort)`);
+  });
   test('renderThread labels senders and shows bodies', () => {
     const s = renderThread(thread, names);
     expect(s).toContain('t-7fq2m9cd');

@@ -182,7 +182,12 @@ export function noteLine(note: string, who: string): string {
 /** The sender a note row names: Tmuxifier wrote it, not the peer it is about. */
 export const NOTE_WHO = 'Tmuxifier';
 
-export interface MailMessageRow { who: string; when: string; state: string; body: string }
+export interface MailMessageRow { who: string; when: string; state: string; body: string; ask?: string }
+
+/** What the message's work was asked to run on, in the words `tmx read` uses (agentMailText.js). */
+function askLine({ model, effort, via }: NonNullable<MailMessage['ask']>): string {
+  return `${via === 'launch' ? 'runs on' : 'asked for'} ${[model, effort && `${effort} effort`].filter(Boolean).join(', ')}`;
+}
 
 export function messageRow(m: MailMessage, thread: Pick<MailThread, 'starter' | 'peer'>, boxes: readonly MailBoxRef[]): MailMessageRow {
   const side = m.from === 'peer' ? thread.peer : thread.starter;
@@ -192,6 +197,7 @@ export function messageRow(m: MailMessage, thread: Pick<MailThread, 'starter' | 
     when: clock(m.at),
     state: Object.hasOwn(MESSAGE_STATE, m.state) ? MESSAGE_STATE[m.state] : String(m.state),
     body: note ? noteLine(String(m.note), participant(thread.peer, boxes)) : m.body,
+    ...(m.ask ? { ask: askLine(m.ask) } : {}),
   };
 }
 

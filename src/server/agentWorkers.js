@@ -122,11 +122,14 @@
 // Everything interpolated is checked here, immediately before it is single-quoted: the session
 // against SESSION_NAME_RE (validated, never rewritten: no sanitizeSession), the directory
 // against isWorkerDir (a stored record is a file, not proof), and the launch word comes from
-// the closed WORKER_AGENTS table by an own-key lookup. Nothing a lead sent is in the script.
+// the closed WORKER_AGENTS table by an own-key lookup. A lead may ask for a model and an effort
+// (`--model`, `--effort`, after the launch word): each is looked up in AGENT_MODELS or
+// AGENT_EFFORTS and the word written is the list's own entry, so nothing a lead sent is in the
+// script. Neither asked for is the launch line without either option; a word outside its list throws.
 
 import { SESSION_NAME_RE, shSingleQuote } from './sshCommand.js';
 import {
-  WORKER_AGENTS, WORKER_MODES, WORKER_ORIGINS, isWorkerDir, isWorkerSession, runningWorkers, workerSessionName,
+  AGENT_EFFORTS, AGENT_MODELS, WORKER_AGENTS, WORKER_MODES, WORKER_ORIGINS, isWorkerDir, isWorkerSession, runningWorkers, workerSessionName,
 } from './agentWorkerRules.js';
 
 export const WORKER_CODES = Object.freeze(['started', 'exists', 'no-tmux', 'no-dir', 'no-agent-binary']);
@@ -239,7 +242,15 @@ function trustBlock(qdir) {
   ];
 }
 
-export function buildWorkerStartRemote({ session, dir, agent = 'claude', trust = false, origin = 'operator' } = {}) {
+// ` --<name> <word>` with the list's own word, '' when nothing was asked for (see the header).
+function launchOption(name, list, asked) {
+  if (asked === undefined) return '';
+  const at = typeof asked === 'string' ? list.indexOf(asked) : -1;
+  if (at < 0) throw new Error(`unknown ${name}`);
+  return ` --${name} ${list[at]}`;
+}
+
+export function buildWorkerStartRemote({ session, dir, agent = 'claude', trust = false, origin = 'operator', model, effort } = {}) {
   if (typeof session !== 'string' || !SESSION_NAME_RE.test(session)) throw new Error('bad worker session name');
   if (!isWorkerDir(dir)) throw new Error('bad worker directory');
   if (typeof agent !== 'string' || !Object.hasOwn(WORKER_AGENTS, agent)) throw new Error('unknown worker agent');
@@ -248,12 +259,13 @@ export function buildWorkerStartRemote({ session, dir, agent = 'claude', trust =
   // The origin word written is the table's own entry, never the caller's value.
   const at = typeof origin === 'string' ? WORKER_ORIGINS.indexOf(origin) : -1;
   if (at < 0) throw new Error('unknown worker origin');
+  const options = launchOption('model', AGENT_MODELS, model) + launchOption('effort', AGENT_EFFORTS, effort);
 
   const sess = shSingleQuote(session);
   const exact = shSingleQuote(`=${session}`);
   const exactPane = shSingleQuote(`=${session}:`);
   const qdir = shSingleQuote(dir);
-  const launch = shSingleQuote(`exec "$SHELL" -ic 'exec ${word}'`);
+  const launch = shSingleQuote(`exec "$SHELL" -ic 'exec ${word}${options}'`);
   return [
     'set -eu',
     // Same resolution as buildEnsureSessionRemote: the login shell's PATH is not an
@@ -338,13 +350,15 @@ export function parseWorkerCloseResult(stdout) {
 // The starter (design section 5.2): the one `start` the mail hub and the operator's route call,
 // and the one `close` (design 8.4).
 //
-//   start(box, { project, mode = 'interactive', origin = 'operator' })
+//   start(box, { project, mode = 'interactive', origin = 'operator', model, effort })
 //     -> { ok: true, session, project, trust }   trust: parseWorkerTrust's code, or null
 //      | { ok: false, code }                     one of START_CODES
 //
 // `origin` is the word the start script marks the session with (WORKER_ORIGINS): the hub passes
 // `mail`, the operator's route leaves the default. One outside the table makes the script
-// builder throw before anything runs, which `start` answers as `start-failed`.
+// builder throw before anything runs, which `start` answers as `start-failed`. `model` and
+// `effort` (AGENT_MODELS, AGENT_EFFORTS; absent for the box's own default) are what the new agent
+// is launched with, and one outside its list ends the same way.
 //
 // Checks, in this order, before anything reaches the box: `mode` in WORKER_MODES (bad-mode);
 // the box's setup job not running (setup-running: rc files before sessions); a listing for the
@@ -531,8 +545,8 @@ export function createAgentWorkers({
     }
   }
 
-  async function runScript(box, session, project, origin) {
-    const remote = buildWorkerStartRemote({ session, dir: project.dir, agent: 'claude', trust: project.trust, origin });
+  async function runScript(box, session, project, asked) {
+    const remote = buildWorkerStartRemote({ session, dir: project.dir, agent: 'claude', trust: project.trust, ...asked });
     const res = await execCommand(box, remote, { timeoutMs: START_TIMEOUT_MS });
     if (!res || res.code !== 0) return { code: null, stdout: '' };
     return { code: parseWorkerResult(res.stdout), stdout: res.stdout };
@@ -541,7 +555,7 @@ export function createAgentWorkers({
   // May a script run still begin for a start asked at `asked`? Only while it could end in time.
   const inTime = (asked) => !(now() - asked > START_ANSWER_MS - START_TIMEOUT_MS);
 
-  async function startNow(box, asked, { project, mode = 'interactive', origin = 'operator' } = {}) {
+  async function startNow(box, asked, { project, mode = 'interactive', origin = 'operator', model, effort } = {}) {
     if (!WORKER_MODES.includes(mode)) return fail('bad-mode');
     if (setupRunning(box.id)) return fail('setup-running');
     // The clock dates this listing: read in the same synchronous step, before any await.
@@ -566,7 +580,7 @@ export function createAgentWorkers({
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!inTime(asked)) return fail('busy');
       const session = workerSessionName(proj.name, taken);
-      const { code, stdout } = await runScript(box, session, proj, origin);
+      const { code, stdout } = await runScript(box, session, proj, { origin, model, effort });
       if (code === 'started') {
         remember(box.id, session);
         report(box.id, session);

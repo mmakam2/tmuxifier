@@ -1293,3 +1293,42 @@ describe('agentMailStore: a side that is gone', () => {
     }
   });
 });
+
+describe('agentMailStore: what a sender asked the work to run on', () => {
+  const A = { boxId: 'o', session: 'main' };
+  const B = { boxId: 'b', session: 'main' };
+  test('is kept with the message across a reload, and absent when nothing was asked', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', ask: { model: 'opus', effort: 'high', via: 'launch' } });
+    const m = s.addMessage(t.id, { from: 'starter', body: 'y' });
+    expect(Object.hasOwn(m, 'ask')).toBe(false);
+    await s.whenIdle();
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id).messages.map((x) => x.ask)).toEqual([{ model: 'opus', effort: 'high', via: 'launch' }, undefined]);
+  });
+  test('addMessage refuses one outside the lists', () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    for (const ask of [{ model: 'fable', via: 'launch' }, { model: 'opus' }, { via: 'launch' }, { effort: 'max', via: 'subagent' }, { model: 'opus', via: 'x' }, 'opus', []]) {
+      expect(() => s.addMessage(t.id, { from: 'starter', body: 'x', ask }), JSON.stringify(ask)).toThrow('addMessage: ask');
+    }
+  });
+  test('one this build does not know in a file is dropped, and the thread still loads', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'x', ask: { model: 'opus', via: 'launch' } });
+    await s.whenIdle();
+    const file = path.join(mailDir(), `${t.id}.json`);
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const ask of [{ model: 'gpt', via: 'launch' }, 'x', { model: 'opus', via: 'later' }, null]) {
+      doc.messages[0].ask = ask;
+      fs.writeFileSync(file, JSON.stringify(doc));
+      const s2 = make();
+      await s2.load();
+      expect(s2.thread(t.id).messages[0].body, JSON.stringify(ask)).toBe('x');
+      expect(Object.hasOwn(s2.thread(t.id).messages[0], 'ask')).toBe(false);
+    }
+  });
+});

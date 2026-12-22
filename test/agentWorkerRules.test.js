@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
+  AGENT_EFFORTS,
+  AGENT_MODELS,
   CLOSE_IDLE_DEFAULT,
   CLOSE_IDLE_MAX,
   CLOSE_IDLE_MIN,
@@ -274,4 +276,10 @@ describe('workerQuiet', () => {
   test('a call with nothing in it is false, never a throw', () => {
     expect(workerQuiet({})).toBe(false);
   });
+});
+
+test('the models and efforts a sender may ask for are two short, frozen lists', () => {
+  expect(AGENT_MODELS).toEqual(['haiku', 'sonnet', 'opus']);
+  expect(AGENT_EFFORTS).toEqual(['low', 'medium', 'high']);
+  expect(Object.isFrozen(AGENT_MODELS) && Object.isFrozen(AGENT_EFFORTS)).toBe(true);
 });

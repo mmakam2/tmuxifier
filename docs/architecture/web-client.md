@@ -563,7 +563,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   reasons `worker closed` and `worker ended` have their own state words), `agentMailSection.ts`
   (the Edit Box section, edit mode only; `commit(boxId)` runs after the box save, sends nothing
   until the policy has loaded, and only when it changed). The Messages drawer lives in `main.ts`
-  (Threads / Files / Refused, a thread view that lists each message's files with their status,
+  (Threads / Files / Refused, a thread view that shows what a message asked its work to run on (`messageRow`'s `ask`, in
+  `tmx read`'s words) and lists each message's files with their status,
   SHA-256 and who fetched them when, and whose Back returns to the tab it was opened from, 5 s
   generation-guarded poll that repaints only on change, Stop arm-then-fire), its markup in
   `index.html`, `#messages` in phone mode's `CLOSES_DRAWER`. On a phone the download key keeps a

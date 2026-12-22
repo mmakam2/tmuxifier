@@ -264,10 +264,12 @@ describe('tmx: user commands', () => {
       const lines = r.stderr.split('\n').filter((l) => /^\s*tmx \S/.test(l));
       expect(lines.map((l) => l.trim().split(/\s+/)[1])).toEqual(['who', 'send', 'reply', 'wait', 'read', 'inbox', 'fetch']);
       const all = r.stderr.split('\n');
-      const at = all.indexOf('  tmx send [--attach <path>]... [--fresh [--project <name>]] <target> ["text"]');
+      const at = all.indexOf('  tmx send [--attach <path>]... [--fresh [--project <name>]] [--model <m>] [--effort <e>] <target> ["text"]');
       expect(at).toBeGreaterThan(0);
       expect(all[at + 1]).toBe(`${' '.repeat(37)}start a thread; text from the argument or stdin; prints the id`);
       expect(all[at + 2]).toBe(`${' '.repeat(37)}--fresh starts a new agent on the box`);
+      expect(all[at + 3]).toBe(`${' '.repeat(37)}--model haiku|sonnet|opus, --effort low|medium|high: what the`);
+      expect(all[at + 4]).toBe(`${' '.repeat(37)}work runs on there`);
       const reply = all.indexOf('  tmx reply [--attach <path>]... <thread> ["text"]');
       expect(reply).toBeGreaterThan(at);
       expect(all[reply + 1]).toBe(`${' '.repeat(37)}answer, or ask a question back`);
@@ -390,6 +392,33 @@ describe('tmx: send --fresh', () => {
     expect(peerOf(r)).toEqual({ boxId: 'b', session: 'worker-web-1' });
     expect(sends.map((a) => a[3])).toEqual([{ fresh: 'web' }]);
     expect(curlCalls()[0]).toContain('--data-urlencode fresh=web ');
+  });
+
+  test('--model and --effort go with the message, in any order with the others, with or without --fresh', async () => {
+    const one = await frun(['send', '--model', 'opus', '--fresh', '--effort', 'high', '--project', 'web', 'billing', 'x']);
+    const two = await frun(['send', '--effort', 'low', 'billing', 'x']);
+    expect([one.code, two.code], one.stderr + two.stderr).toEqual([0, 0]);
+    expect(sends.map((a) => a[3])).toEqual([{ fresh: 'web', model: 'opus', effort: 'high' }, { effort: 'low' }]);
+    const text = await frun(['send', 'billing', '--model opus is what I run']);
+    expect(text.code, text.stderr).toBe(0);
+    expect(sends[2][2]).toBe('--model opus is what I run');
+  });
+
+  test('a missing, unlisted, repeated or misplaced model or effort is one line and no request', async () => {
+    const M = 'a model is haiku, sonnet or opus';
+    const EF = 'an effort is low, medium or high';
+    for (const [args, message] of [
+      [['send', '--model'], M], [['send', '--model', 'fable', 'billing', 'x'], M], [['send', '--model', 'Opus', 'billing', 'x'], M],
+      [['send', '--model', '', 'billing', 'x'], M], [['send', '--effort'], EF], [['send', '--effort', 'max', 'billing', 'x'], EF],
+      [['send', '--model', 'opus', '--model', 'opus', 'billing', 'x'], '--model is given more than once'],
+      [['send', '--effort', 'low', '--effort', 'low', 'billing', 'x'], '--effort is given more than once'],
+      [['send', 'billing', '--model'], 'options come before the target'],
+      [['send', 'billing', '--effort', 'low', 'x'], 'options come before the target'],
+    ]) {
+      const r = await frun(args);
+      expect([r.code, r.stdout, r.stderr], args.join(' ')).toEqual([2, '', `tmx: ${message}\n`]);
+    }
+    expect(hubCalls).toEqual([]);
   });
 
   test('a body on stdin still works with --fresh', async () => {

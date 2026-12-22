@@ -130,6 +130,9 @@ export interface MailMessage {
   handedAt?: number;
   handedPane?: string;
   deliveredAt?: number;
+  /** Present only on a first message whose sender said what the work should run on: `launch` is the
+   *  agent this message started, `subagent` a request to one that was already running. */
+  ask?: { model?: string; effort?: string; via: 'launch' | 'subagent' };
   /** Present only on a message that carries files. */
   files?: MailFile[];
 }

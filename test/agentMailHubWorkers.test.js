@@ -232,6 +232,47 @@ describe('agentMailHub: a send starts a worker', () => {
     expect(w.store.refusals()).toHaveLength(2);
   });
 
+  const asked = (r) => w.store.thread(r.threadId).messages[0].ask;
+  test('a model and an effort start the new agent with them, by a bare name or fresh', async () => {
+    await world();
+    const seen = [];
+    const hub = w.makeHub({ workers: { start: (b, o) => { seen.push(o); return w.workers.start(b, o); } } });
+    const bare = await hub.send(O, 'billing', 'x', { model: 'opus', effort: 'high' });
+    const fresh = await hub.send(O, 'billing', 'x', { fresh: 'web', model: 'haiku' });
+    const plain = await hub.send(O, 'billing', 'x', { fresh: 'web' });
+    expect(seen).toEqual([
+      { origin: 'mail', model: 'opus', effort: 'high' }, { project: 'web', origin: 'mail', model: 'haiku' }, { project: 'web', origin: 'mail' },
+    ]);
+    expect([asked(bare), asked(fresh), asked(plain)]).toEqual([{ model: 'opus', effort: 'high', via: 'launch' }, { model: 'haiku', via: 'launch' }, undefined]);
+    await expect.poll(() => w.bench.standInLog('worker-api-1')).toMatch(/ args=--model opus --effort high$/);
+  });
+
+  test('to an agent already running, or joining a start under way, they are for its subagent', async () => {
+    await world();
+    const c = counting();
+    const hub = w.makeHub({ workers: c });
+    const [one, two] = await Promise.all([hub.send(O, 'billing', 'one', { model: 'haiku' }), hub.send(O, 'billing', 'two', { model: 'opus' })]);
+    const three = await hub.send(O, 'billing', 'three', { effort: 'low' });
+    expect(c.calls).toBe(1);
+    expect([asked(one), asked(two), asked(three)]).toEqual([{ model: 'haiku', via: 'launch' }, { model: 'opus', via: 'subagent' }, { effort: 'low', via: 'subagent' }]);
+    w.marks.b = { main: mark('working') };
+    w.sessions.b = [pane('main', 'claude')];
+    const running = await hub.send(O, 'billing/main', 'x', { model: 'sonnet', effort: 'medium' });
+    expect(asked(running)).toEqual({ model: 'sonnet', effort: 'medium', via: 'subagent' });
+    expect(c.calls).toBe(1);
+  });
+
+  test('the wake of a running agent says what was asked for; a new agent\'s says nothing', async () => {
+    await world();
+    w.marks.b = { main: mark('ready') };
+    w.sessions.b = [pane('main', 'claude')];
+    const got = w.hub.waitMail(B, '%1', new AbortController().signal);
+    const r = await w.hub.send(O, 'billing', 'x', { model: 'opus' });
+    const m = w.store.thread(r.threadId).messages[0];
+    expect((await got).text).toBe(wakeText({ messageId: m.id, threadId: r.threadId, from: 'orders/main', body: 'x', kind: 'task', role: 'peer', ask: { model: 'opus', via: 'subagent' } }));
+    expect((await w.hub.read(B, r.threadId)).text).toContain('(asked for opus)');
+  });
+
   test('mail tools not installed on the box: refused mail-not-set-up, nothing started', async () => {
     await world();
     w.installed.delete('b');

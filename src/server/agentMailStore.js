@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { readJson, writeJson } from './jsonFile.js';
 import { validUploadName } from './uploads.js';
+import { AGENT_EFFORTS, AGENT_MODELS } from './agentWorkerRules.js';
 
 // data/agent-mail/: one file per thread (t-xxxxxxxx.json) plus refusals.json, each written 0o600
 // through jsonFile.js. One file per thread because a thread can grow for as long as two agents
@@ -48,6 +49,12 @@ import { validUploadName } from './uploads.js';
 //   - `makeFileRoom(bytes, limit)` is the total-size rule: it plans removals over the oldest messages'
 //     files, never one whose message is FILE_KEEP_MS old or less, and applies the plan only if it
 //     reaches room; otherwise it changes nothing. The caller deletes the bytes of the ids it returns.
+//
+// What the work should run on. A thread's first message may carry `ask: { model?, effort?, via }`, what its
+// sender asked for (AGENT_MODELS, AGENT_EFFORTS; at least one of the two) and how it takes effect: `launch`
+// (the agent this send started runs on it) or `subagent` (the receiving agent is told to use it). Absent
+// when nothing was asked. `addMessage` throws on one that is not exactly that. One read back that is not
+// (a list that has since lost a word, a file from a newer build) is only dropped: it is never worth a thread.
 //
 // Notes. A thread entry with `kind: 'note'` is a status line Tmuxifier itself adds, never something an
 // agent wrote: `{ id, kind: 'note', note, from: 'peer', body: '', at, state }`. `note` is one of NOTE_KINDS
@@ -175,6 +182,12 @@ function validMessage(m) {
     && (!Object.hasOwn(m, 'files') || validFiles(m.files));
 }
 
+// How what a sender asked for takes effect (see the header).
+const ASK_VIAS = ['launch', 'subagent'];
+const validAsk = (a) => isObj(a) && Object.keys(a).every((k) => k === 'model' || k === 'effort' || k === 'via')
+  && ASK_VIAS.includes(a.via) && (a.model !== undefined || a.effort !== undefined)
+  && (a.model === undefined || AGENT_MODELS.includes(a.model)) && (a.effort === undefined || AGENT_EFFORTS.includes(a.effort));
+
 // The ids of the files of `messages` that still have bytes.
 function liveFileIds(messages) {
   const ids = [];
@@ -266,6 +279,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
       if (!t) continue;
       let changed = false;
       for (const m of t.messages) {
+        if (Object.hasOwn(m, 'ask') && !validAsk(m.ask)) delete m.ask; // see the header
         if (m.state === 'handed') {
           m.state = 'queued'; // no waiter survived the restart
           delete m.handedAt;
@@ -323,7 +337,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     return copy(m);
   }
 
-  function addMessage(threadId, { from, body, files = [] } = {}) {
+  function addMessage(threadId, { from, body, files = [], ask } = {}) {
     const t = getLive(threadId);
     if (!t) throw new Error('addMessage: unknown thread');
     if (t.state !== 'open') throw new Error('addMessage: thread is closed');
@@ -332,10 +346,12 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     if (!Array.isArray(files) || files.length > FILES_PER_MESSAGE || !files.every(validFileEntry)) {
       throw new Error(`addMessage: files must be a list of at most ${FILES_PER_MESSAGE} file entries (id, name, size, type, sha256)`);
     }
+    if (ask !== undefined && !validAsk(ask)) throw new Error('addMessage: ask is not a known model or effort and how it applies');
     const m = { id: newMessageId(t), kind: t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply', from, body, at: now(), state: 'queued' };
     if (files.length > 0) {
       m.files = files.map((f) => ({ id: f.id, name: f.name, size: f.size, type: f.type, sha256: f.sha256, fetches: [], fetchCount: 0 }));
     }
+    if (ask !== undefined) m.ask = copy(ask);
     return append(t, m);
   }
 

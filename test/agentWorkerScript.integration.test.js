@@ -125,6 +125,17 @@ for (const scriptShell of SCRIPT_SHELLS) {
   }
 }
 
+for (const scriptShell of SCRIPT_SHELLS) {
+  for (const defaultShell of DEFAULT_SHELLS) {
+    test(`script under ${scriptShell}, tmux default-shell ${defaultShell}: the agent starts with the model and effort asked for`, async () => {
+      const b = bench(defaultShell);
+      const r = b.run(scriptShell, buildWorkerStartRemote({ session: SESSION, dir: projectDir(b), model: 'opus', effort: 'high' }));
+      expect(r).toEqual({ code: 0, stdout: 'WORKER: started\n' });
+      await waitFor(() => (b.standInLog(SESSION) ?? '').endsWith(' args=--model opus --effort high'), { what: 'the stand-in started with both options' });
+    });
+  }
+}
+
 // A KNOWN LIMITATION, pinned as it is today (the launch line is not changed for it): with tmux's
 // default-shell `sh` (dash on Debian and Ubuntu), the launch line's `"$SHELL" -ic` is an
 // interactive dash, which reads no rc file (only $ENV), so a `claude` found only through the rc
@@ -190,6 +201,22 @@ test('buildWorkerStartRemote refuses a bad session, directory or agent', () => {
   expect(() => buildWorkerStartRemote({ ...ok, agent: 'codex' })).toThrow(Error);
   // An own key only: a name inherited from Object.prototype is not an agent.
   expect(() => buildWorkerStartRemote({ ...ok, agent: 'toString' })).toThrow(Error);
+});
+
+test('a model or an effort is a key into its closed list, one flag each, and none leaves the launch line as it was', () => {
+  const ok = { session: SESSION, dir: '/opt/billing-api' };
+  const launch = (o) => buildWorkerStartRemote({ ...ok, ...o }).match(/exec "\$SHELL" -ic '\\''(.*?)'\\''/)[1];
+  expect(launch({})).toBe('exec claude');
+  expect(launch({ model: undefined, effort: undefined })).toBe('exec claude');
+  for (const model of ['haiku', 'sonnet', 'opus']) expect(launch({ model })).toBe(`exec claude --model ${model}`);
+  for (const effort of ['low', 'medium', 'high']) expect(launch({ effort })).toBe(`exec claude --effort ${effort}`);
+  expect(launch({ model: 'sonnet', effort: 'low' })).toBe('exec claude --model sonnet --effort low');
+  for (const bad of ['fable', 'Opus', 'opus; id', 'opus\n', '', '__proto__', 'length', null, ['opus'], 0]) {
+    expect(() => buildWorkerStartRemote({ ...ok, model: bad }), JSON.stringify(bad)).toThrow('unknown model');
+  }
+  for (const bad of ['max', 'xhigh', 'high --dangerously-skip-permissions', '', null, ['high']]) {
+    expect(() => buildWorkerStartRemote({ ...ok, effort: bad }), JSON.stringify(bad)).toThrow('unknown effort');
+  }
 });
 
 test('the built script names the session only as an exact, quoted target', () => {

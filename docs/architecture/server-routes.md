@@ -203,7 +203,7 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `DEVICE_ALLOWED_ROUTES` **and** 403 for a device id inside the handler; 404 when messaging is off.
   `GET /api/ui-config` carries `agentMail`. The boxes never reach these: their interface is the
   per-box listener (`agentMailListener.js`), never mounted on the web listener. Attached files:
-  `GET /api/mail/threads/:id` carries each message's `files`; `GET /api/mail/files` answers
+  `GET /api/mail/threads/:id` carries each message's `files` and, on a first message that has one, its `ask`; `GET /api/mail/files` answers
   `{ used, limit, files }` (every catalogue entry, newest message first, with its sender and
   recipient, fetch count and newest fetch); `GET /api/mail/files/:id` sends the bytes only as
   `application/octet-stream` with `Content-Disposition: attachment` and `nosniff`, the name
