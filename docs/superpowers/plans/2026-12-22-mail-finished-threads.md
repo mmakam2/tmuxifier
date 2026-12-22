@@ -37,7 +37,7 @@
 - Test: `test/agentMailWatch.test.js`, `test/agentMailText.test.js`, `test/agentMailHubDelivery.test.js`, `test/agentMailRoutes.test.js`
 
 **Interfaces:**
-- Produces: `FINISHED_AFTER_MS`; `threadPhase(thread, now) -> { phase: 'active' | 'finished', reportedAt: number | null }` from `agentMailWatch.js`; status kind `'reported-back'`; `phase` and `reportedAt` on each row of `GET /api/mail/threads`.
+- Produces: `FINISHED_AFTER_MS`; `threadPhase(thread, now) -> { phase: 'active' | 'finished', reportedAt: number | null }` from `agentMailWatch.js`; `hub.threadPhase(thread)`, the same answer at the hub's clock; status kind `'reported-back'`; `phase` and `reportedAt` on each row of `GET /api/mail/threads`.
 
 - [ ] **Step 1: Write the failing rule tests** in `test/agentMailWatch.test.js`, with the file's `task`, `followUp`, `answer`, `note` and `thread` builders:
 
@@ -92,7 +92,7 @@ Expected: FAIL (`threadPhase is not a function`, `unknown status kind: reported-
   - `threadPhase(thread, now)` and `FINISHED_AFTER_MS` in `agentMailWatch.js`, described in its header like its neighbours.
   - `'reported-back': ({ who }) => `${who} reported back`` in `STATUS`, with a comment that only the operator reads it.
   - `threadStatus` in the hub: with no participant side and `reportedAt !== null`, return that phrase with `who` naming the thread's **peer**. Update the two header passages that say what the operator reads.
-  - `mailThreadView(t, status, now)` spreads `threadPhase(t, now)`. Use the clock the routes already use for mail (`h.clock` drives it in the tests); if `server.js` has none in scope, expose the phase as `hub.threadPhase(thread)` over the hub's own `now` and call that instead.
+  - The hub gains `threadPhase(thread)`: the rule over the hub's own `now` (`server.js` has no injected clock). List it in the hub header. The route passes its result to `mailThreadView(t, status, phase)`, which spreads it into the row.
 
 - [ ] **Step 5: Run the same command.** Expected: PASS. Then `npx vitest run test/agentMail*.test.js`: PASS, with no other expectation edited.
 
