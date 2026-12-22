@@ -42,7 +42,7 @@ import { workersApi } from './agentWorkers';
 import { startTargetsOf } from './agentWorkersView';
 import { mailApi, type MailFilesView, type MailRefusal, type MailThread, type MailThreadSummary } from './agentMail';
 import {
-  fileHref, fileRow, mailEnabledFrom, messageFiles, messageRow, messagesLoadError, refusalRow, stopFailedLine, threadHead, threadRow, usageLine,
+  fileHref, fileRow, groupThreads, mailEnabledFrom, messageFiles, messageRow, messagesLoadError, refusalRow, stopFailedLine, threadHead, threadRow, usageLine,
   MAIL_NO_FILES, MAIL_NO_REFUSALS, MAIL_NO_THREADS,
 } from './agentMailView';
 import { createSetupOptionsForm, setupStartPayload, type SetupOptionsValues } from './setupOptions';
@@ -5095,22 +5095,28 @@ function mailPlaceholder(content: HTMLElement, sig: string, text: string) {
 function renderMailThreads(content: HTMLElement) {
   if (!mailThreads) return mailPlaceholder(content, 'threads:loading', 'Loading…');
   const now = Date.now();
-  const rows = mailThreads.map((t) => ({ id: t.id, open: t.state === 'open', ...threadRow(t, allBoxes, now) }));
-  if (!rows.length) return mailPlaceholder(content, 'threads:empty', MAIL_NO_THREADS);
-  const sig = `threads:${JSON.stringify(rows)}`;
+  const groups = groupThreads(mailThreads).map((g) => ({
+    key: g.key, heading: g.heading, rows: g.threads.map((t) => ({ id: t.id, open: t.state === 'open', ...threadRow(t, allBoxes, now) })),
+  }));
+  if (!groups.length) return mailPlaceholder(content, 'threads:empty', MAIL_NO_THREADS);
+  const sig = `threads:${JSON.stringify(groups)}`;
   if (sig === mailListSig) return;
   mailListSig = sig;
   const prev = content.querySelector('.mail-threads');
   const top = prev?.scrollTop ?? 0;
   const focused = prev?.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
-  const list = el('ul', { class: 'mail-threads', 'aria-label': 'Threads' }, rows.map((r) => el('li', {}, [
-    el('button', { type: 'button', class: 'mail-thread-row', 'data-id': r.id, onclick: () => showMessagesView('threads', r.id) }, [
-      el('span', { class: 'mail-thread-title' }, [r.title]),
-      el('span', { class: 'mail-thread-meta' }, [r.meta]),
-      el('span', { class: r.open ? 'mail-thread-state open' : 'mail-thread-state' }, [r.state]),
-      el('span', { class: 'mail-thread-status' }, [r.status]),
-    ]),
-  ])));
+  // One scroller over both groups; a row that changes group is found again by its id below.
+  const list = el('div', { class: 'mail-threads' }, groups.flatMap((g) => [
+    el('h3', { class: 'mail-group-head', id: `mail-group-${g.key}` }, [g.heading]),
+    el('ul', { class: 'mail-group', 'aria-labelledby': `mail-group-${g.key}` }, g.rows.map((r) => el('li', {}, [
+      el('button', { type: 'button', class: 'mail-thread-row', 'data-id': r.id, onclick: () => showMessagesView('threads', r.id) }, [
+        el('span', { class: 'mail-thread-title' }, [r.title]),
+        el('span', { class: 'mail-thread-meta' }, [r.meta]),
+        el('span', { class: r.open ? 'mail-thread-state open' : 'mail-thread-state' }, [r.state]),
+        el('span', { class: 'mail-thread-status' }, [r.status]),
+      ]),
+    ]))),
+  ]));
   content.replaceChildren(list);
   list.scrollTop = top;
   if (focused) list.querySelector<HTMLElement>(`.mail-thread-row[data-id="${CSS.escape(focused)}"]`)?.focus();

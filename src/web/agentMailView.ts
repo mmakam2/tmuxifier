@@ -12,7 +12,7 @@
 import { mailFileHref } from './agentMail';
 import type {
   MailFile, MailFileEntry, MailMessage, MailPair, MailPairResult, MailParticipant, MailPolicy, MailRefusal, MailStatus,
-  MailMirror, MailThread, MailThreadSummary,
+  MailMirror, MailThread, MailThreadPhase, MailThreadSummary,
 } from './agentMail';
 
 export interface MailBoxRef { id: string; label: string }
@@ -121,8 +121,20 @@ export function threadRow(t: MailThreadSummary, boxes: readonly MailBoxRef[], no
     title: `${participant(t.starter, boxes)} → ${participant(t.peer, boxes)}`,
     meta: `${count}${older} · ${relAge(t.activeAt, now)}`,
     state: threadState(t.state, t.reason),
-    status: operatorStatus(t.status),
+    status: operatorStatus(t.status) + (t.reportedAt == null ? '' : ` ${relAge(t.reportedAt, now)}`),
   };
+}
+
+export interface MailThreadGroup { key: MailThreadPhase; heading: string; threads: MailThreadSummary[] }
+
+/** The Threads list in its two groups, those still going first, each in the order given (newest
+ *  activity first). An empty group is left out: no heading over nothing. */
+export function groupThreads(threads: readonly MailThreadSummary[]): MailThreadGroup[] {
+  const group = (key: MailThreadPhase, name: string, members: MailThreadSummary[]) => ({ key, heading: `${name} (${members.length})`, threads: members });
+  return [
+    group('active', 'In progress', threads.filter((t) => t.phase !== 'finished')),
+    group('finished', 'Finished', threads.filter((t) => t.phase === 'finished')),
+  ].filter((g) => g.threads.length > 0);
 }
 
 export interface MailThreadHead { title: string; state: string; dropped: string | null }

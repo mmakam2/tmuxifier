@@ -6,7 +6,7 @@ import {
   nameOf, participant, pairLine, statusLine, threadRow, messageRow, refusalRow, policyChanged, relAge, mailEnabledFrom,
   NO_MIRROR, mirrorOnAdd, mirrorOnRemove, mirrorToSend, addableBoxes,
   threadHead, operatorStatus, MAIL_NO_THREADS, MAIL_NO_REFUSALS, messagesLoadError, stopFailedLine,
-  fmtSize, usageLine, fileStatus, fileRow, messageFiles, fileHref, MAIL_NO_FILES, noteLine,
+  fmtSize, usageLine, fileStatus, fileRow, messageFiles, fileHref, MAIL_NO_FILES, noteLine, groupThreads,
 } from '../src/web/agentMailView.ts';
 import { mailFileHref } from '../src/web/agentMail.ts';
 import { STATUS_KINDS, statusPhrase, fmtSize as serverFmtSize, noteLine as serverNoteLine } from '../src/server/agentMailText.js';
@@ -109,6 +109,25 @@ test('threadRow: title "orders/main → billing/main", message count, relative t
   expect(threadRow(thread({ state: 'closed', reason: null }), boxes, now).state).toBe('closed');
   // A reason this bundle does not know (a newer server) still reads as closed.
   expect(threadRow(thread({ state: 'closed', reason: 'something new' }), boxes, now).state).toBe('closed');
+});
+
+test('threadRow: a report carries its age, also one from the future', () => {
+  const now = 10_000_000;
+  const row = (reportedAt) => threadRow(thread({ status: 'billing/main reported back', phase: 'active', reportedAt }), boxes, now).status;
+  expect(row(now - 720_000)).toBe('billing/main reported back 12 min ago');
+  expect(row(now + 60_000)).toBe('billing/main reported back just now');
+  expect(threadRow(thread({ phase: 'active', reportedAt: null }), boxes, now).status).toBe('waiting: billing/main is working');
+});
+
+test('groupThreads: in progress first, each in the given order with its count, an empty group left out', () => {
+  const t = (id, phase) => thread({ id, phase, reportedAt: null });
+  const view = (list) => groupThreads(list).map((g) => [g.key, g.heading, g.threads.map((x) => x.id)]);
+  expect(view([t('a', 'finished'), t('b', 'active'), t('c', 'finished')])).toEqual([
+    ['active', 'In progress (1)', ['b']],
+    ['finished', 'Finished (2)', ['a', 'c']],
+  ]);
+  expect(view([t('a', 'finished')])).toEqual([['finished', 'Finished (1)', ['a']]]);
+  expect(view([])).toEqual([]);
 });
 
 test('relAge buckets: just now, minutes, hours, days; a clock ahead of now reads just now', () => {

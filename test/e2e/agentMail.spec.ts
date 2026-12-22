@@ -442,7 +442,7 @@ test('with messaging off on a box the modal says "Messaging is off" and the draw
     await expect(panel).toHaveClass(/\bopen\b/);
     await expect(panel.locator('#messages-tab-threads')).toHaveAttribute('aria-selected', 'true');
     // Loaded: earlier tests' closed threads, or the empty state when this file runs alone.
-    await expect.poll(() => panel.locator('.messages-content').evaluate((n) => (n.querySelector('ul.mail-threads') ? 'list' : n.textContent)), { timeout: 10000 })
+    await expect.poll(() => panel.locator('.messages-content').evaluate((n) => (n.querySelector('.mail-threads') ? 'list' : n.textContent)), { timeout: 10000 })
       .toMatch(/^(list|No messages yet\.)$/);
     await expect(panel.locator('.messages-error')).toBeHidden();
     await page.keyboard.press('Escape');
@@ -758,6 +758,51 @@ test('a note reads as from Tmuxifier in its thread, the row shows the count the 
   const closedView = panel.locator(`.mail-thread[data-id="${idled}"]`);
   await expect(closedView.locator('.mail-thread-head .mail-thread-state')).toHaveText('closed: the worker was closed after sitting idle', { timeout: 10000 });
   await expect(closedView.locator('button.mail-stop')).toBeHidden();
+});
+
+// The two groups are the server's `phase`, one heading and one list each. The list is served by
+// page.route, so a poll can answer whatever the test needs next.
+test('threads are grouped into In progress and Finished, and a poll keeps the focused row and the scroll', async ({ page }) => {
+  await login(page);
+  const ids = await boxIds(page);
+  const now = Date.now();
+  const side = (session: string) => ({ boxId: ids.localhost, session });
+  const summary = (id: string, over: object) => ({
+    id, starter: side(boxSession), peer: side('api'), state: 'open', reason: null, createdAt: now, activeAt: now, count: 2, dropped: 0,
+    status: 'queued: localhost/api is working', phase: 'active', reportedAt: null, ...over,
+  });
+  const reported = (h: number) => ({ status: 'localhost/api reported back', phase: 'finished', reportedAt: now - h * 3600_000 });
+  const going = 't-bcdefghj';
+  const over = 't-cdefghjk';
+  let threads = [summary(going, {}), summary(over, reported(3))];
+  await page.route('**/api/mail/threads', (route) => route.fulfill({ json: { threads } }));
+
+  await page.locator('#messages').click();
+  const panel = page.locator('#messages-panel');
+  const list = (name: RegExp) => panel.getByRole('list', { name });
+  const row = (id: string) => `button.mail-thread-row[data-id="${id}"]`;
+  await expect(panel.getByRole('heading', { name: 'In progress (1)' })).toBeVisible({ timeout: 10000 });
+  await expect(panel.getByRole('heading', { name: 'Finished (1)' })).toBeVisible();
+  await expect(list(/^In progress/).locator(row(going))).toHaveCount(1);
+  await expect(list(/^Finished/).locator(row(over))).toHaveCount(1);
+  await expect(panel.locator(row(over)).locator('.mail-thread-status')).toHaveText('localhost/api reported back 3 h ago');
+
+  // The focused row finishes: it moves to the other list and keeps the focus.
+  await panel.locator(row(going)).focus();
+  threads = [summary(going, reported(2)), summary(over, reported(3))];
+  await expect(list(/^Finished/).locator(row(going))).toBeFocused({ timeout: 10000 });
+  await expect(panel.getByRole('heading', { name: /^In progress/ })).toHaveCount(0);
+
+  // A poll that repaints a long list leaves it where it was scrolled to.
+  const letters = 'abcdefghjk';
+  const many = Array.from({ length: 60 }, (_, i) => summary(`t-many${letters[Math.floor(i / 10)]}${letters[i % 10]}aa`, reported(3)));
+  threads = many;
+  await expect(panel.getByRole('heading', { name: 'Finished (60)' })).toBeVisible({ timeout: 10000 });
+  const scroller = panel.locator('.mail-threads');
+  await scroller.evaluate((n) => { n.scrollTop = 200; });
+  threads = [summary(many[0].id, reported(5)), ...many.slice(1)];
+  await expect(panel.locator(row(many[0].id)).locator('.mail-thread-status')).toHaveText('localhost/api reported back 5 h ago', { timeout: 10000 });
+  expect(await scroller.evaluate((n) => n.scrollTop)).toBe(200);
 });
 
 // A phone (390 px): a Files row is the open-thread button and, beside it, the download key, drawn

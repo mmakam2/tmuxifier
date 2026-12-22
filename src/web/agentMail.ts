@@ -68,6 +68,9 @@ export interface MailParticipant { boxId: string; session: string }
 export type MailCloseReason = 'operator' | 'permission withdrawn' | 'box removed' | 'storage limit' | 'worker did not start'
   | 'worker closed' | 'worker ended';
 export type MailThreadState = 'open' | 'closed';
+/** Whether a thread is still going, as the server judges it (agentMailWatch.js `threadPhase`): a closed
+ *  one is finished, and so is one whose newest message is a report its lead has had for two hours. */
+export type MailThreadPhase = 'active' | 'finished';
 export type MailMessageState = 'queued' | 'handed' | 'delivered' | 'dropped';
 
 /** One row of GET /api/mail/threads. */
@@ -84,8 +87,11 @@ export interface MailThreadSummary {
   count: number;
   /** Older messages trimmed from the thread. */
   dropped: number;
-  /** A ready-made phrase from the server; shown as it is. */
+  /** A ready-made phrase from the server; shown as it is, a report's with its age after it. */
   status: string;
+  phase: MailThreadPhase;
+  /** When the lead received the report that is the thread's newest message; null when it is not one. */
+  reportedAt: number | null;
 }
 
 /** The label the host gave a file from its first bytes (never the sender's claim). */

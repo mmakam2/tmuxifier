@@ -1029,7 +1029,19 @@ The **Messages** row, in the list under the nameplate at the top of the sidebar,
 drawer; the collapsed sidebar keeps it as its envelope icon. The drawer has three tabs,
 **Threads**, **Files** and **Refused**, and it refreshes every 5 seconds while it is open.
 
-**Threads** lists every thread, newest activity first. Each row shows who started it and who it
+**Threads** lists every thread in two groups, each newest activity first:
+
+- **In progress**: the exchange is still going, or somebody has not answered. A message nobody
+  replied to stays here however old it is.
+- **Finished**: the thread is closed, or its newest message is a report that the agent which started
+  the thread received two hours ago or more.
+
+Nothing is closed by this: both agents may still post in an open thread under **Finished**, and a
+new message moves it back to **In progress**. It is a judgement by time, because Tmuxifier does not
+read what a message says: a question that the starting agent leaves unanswered for two hours is
+listed under **Finished** too. A group with no threads is not shown.
+
+Each row shows who started it and who it
 went to (`orders/main → billing/main`), how many messages and how long ago (`4 messages · 2 min
 ago`), the thread's state, and where it stands:
 
@@ -1056,12 +1068,13 @@ ago`), the thread's state, and where it stands:
 | `delivered 40 s ago, no reply yet: billing/main is working` | Delivered, and the receiving agent is in a turn |
 | `delivered 40 s ago, no reply yet: billing/main is waiting on its operator` | Delivered, and the receiving session is blocked on a prompt |
 | `delivered 720 s ago, no reply yet: billing/main is waiting for another agent` | Delivered; the receiving session is idle but waits for a reply on a thread it started itself |
+| `billing/main reported back 12 min ago` | The agent the thread went to wrote last, and the agent that started the thread has that message |
 | `delivered 720 s ago: billing/main ended its turn without replying` | Delivered, and Tmuxifier sent the agent that started the thread a note (see [When the other agent goes quiet](#when-the-other-agent-goes-quiet)) |
 | `delivered 720 s ago: billing/main is no longer running an agent` | Delivered, and the agent has exited since; the agent that started the thread was sent a note |
 
 This column is always about the thread's newest message, whoever sent it; Tmuxifier's notes are
 not messages and never count as the newest. The agents read the same phrases with `queued` where
-you read `waiting`, each about its own newest message (see
+you read `waiting`, each about its own newest message, and never `reported back` (see
 [What the agents do](#what-the-agents-do)). A closed thread's column reads its close, as the state
 does.
 

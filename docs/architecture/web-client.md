@@ -550,7 +550,9 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   (`mailEnabledFrom`: anything else is off). `agentMail.ts` (fetch layer; `mailFileHref`, a
   file's download link), `agentMailView.ts`
   (pure: every word the operator reads — pair lines, status line, thread rows; `operatorStatus`
-  turns the agents' `queued` into `waiting`; the per-list mirror marks; for files `fileRow`,
+  turns the agents' `queued` into `waiting`; `groupThreads` splits the list by the server's `phase`
+  into **In progress** and **Finished**, an empty group left out, and `threadRow` adds a report's
+  age from `reportedAt`; the per-list mirror marks; for files `fileRow`,
   `messageFiles` (per file its status, tone and fetch lines: `fetched by <box>/<session> <time>`
   newest first, then `and <n> earlier` past the 20 kept), `fileStatus` (`not fetched` /
   `fetched <time>` / `removed: <reason>`), `fileHref(id)` (the download link only for a file id,
