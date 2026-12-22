@@ -787,6 +787,11 @@ test('threads are grouped into In progress and Finished, and a poll keeps the fo
   await expect(list(/^Finished/).locator(row(over))).toHaveCount(1);
   await expect(panel.locator(row(over)).locator('.mail-thread-status')).toHaveText('localhost/api reported back 3 h ago');
 
+  // The state chip is lit only while the thread is going: an open thread that finished is not live.
+  await expect(panel.locator(row(going)).locator('.mail-thread-state')).toHaveClass('mail-thread-state open');
+  await expect(panel.locator(row(over)).locator('.mail-thread-state')).toHaveClass('mail-thread-state');
+  await expect(panel.locator(row(over)).locator('.mail-thread-state')).toHaveText('open');
+
   // The focused row finishes: it moves to the other list and keeps the focus.
   await panel.locator(row(going)).focus();
   threads = [summary(going, reported(2)), summary(over, reported(3))];

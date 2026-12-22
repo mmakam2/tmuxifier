@@ -5096,7 +5096,7 @@ function renderMailThreads(content: HTMLElement) {
   if (!mailThreads) return mailPlaceholder(content, 'threads:loading', 'Loading…');
   const now = Date.now();
   const groups = groupThreads(mailThreads).map((g) => ({
-    key: g.key, heading: g.heading, rows: g.threads.map((t) => ({ id: t.id, open: t.state === 'open', ...threadRow(t, allBoxes, now) })),
+    key: g.key, heading: g.heading, rows: g.threads.map((t) => ({ id: t.id, live: t.state === 'open' && g.key === 'active', ...threadRow(t, allBoxes, now) })),
   }));
   if (!groups.length) return mailPlaceholder(content, 'threads:empty', MAIL_NO_THREADS);
   const sig = `threads:${JSON.stringify(groups)}`;
@@ -5112,7 +5112,7 @@ function renderMailThreads(content: HTMLElement) {
       el('button', { type: 'button', class: 'mail-thread-row', 'data-id': r.id, onclick: () => showMessagesView('threads', r.id) }, [
         el('span', { class: 'mail-thread-title' }, [r.title]),
         el('span', { class: 'mail-thread-meta' }, [r.meta]),
-        el('span', { class: r.open ? 'mail-thread-state open' : 'mail-thread-state' }, [r.state]),
+        el('span', { class: r.live ? 'mail-thread-state open' : 'mail-thread-state' }, [r.state]),
         el('span', { class: 'mail-thread-status' }, [r.status]),
       ]),
     ]))),
