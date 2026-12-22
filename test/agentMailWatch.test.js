@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  NOTE_ENDED_MS, NOTE_GONE_MS, NOTE_WATCH_MS,
-  watchedMessage, noteAllowed, judgedAs, receiverState, waitingOnOther, createHeld,
+  NOTE_ENDED_MS, NOTE_GONE_MS, NOTE_WATCH_MS, FINISHED_AFTER_MS,
+  watchedMessage, noteAllowed, judgedAs, receiverState, waitingOnOther, createHeld, threadPhase,
 } from '../src/server/agentMailWatch.js';
 import { O, B, paneMark, paneRow } from './helpers/agentMailHarness.js';
 
@@ -297,5 +297,40 @@ describe('waitingOnOther', () => {
     expect(waitingOnOther([answered, others, waiting], O, 2000)).toBe(true);
     expect(waitingOnOther([answered, others], O, 2000)).toBe(false);
     expect(waitingOnOther([], O, 2000)).toBe(false);
+  });
+});
+
+describe('threadPhase', () => {
+  const T = 1_000_000;
+  const report = { ...answer('m-2', T - 5000), deliveredAt: T };
+  const at = (messages, now, extra) => threadPhase(thread(messages, extra), now);
+
+  it('a delivered report is active until two hours after its delivery, then finished', () => {
+    expect(FINISHED_AFTER_MS).toBe(7_200_000);
+    expect(at([task('m-1', 1), report], T + 7_199_999)).toEqual({ phase: 'active', reportedAt: T });
+    expect(at([task('m-1', 1), report], T + 7_200_000)).toEqual({ phase: 'finished', reportedAt: T });
+  });
+  it('a report not delivered yet is active however old', () => {
+    for (const state of ['queued', 'handed']) {
+      expect(at([task('m-1', 1), answer('m-2', 2, state)], 90 * H)).toEqual({ phase: 'active', reportedAt: null });
+    }
+  });
+  it('a starter message nobody answered stays active, also with a note after it', () => {
+    expect(at([task('m-1', 1)], 90 * H)).toEqual({ phase: 'active', reportedAt: null });
+    expect(at([task('m-1', 1), note('m-2', 'turn-ended', 2, 'delivered')], 90 * H)).toEqual({ phase: 'active', reportedAt: null });
+  });
+  it('a new message after a finished report makes it active again', () => {
+    expect(at([task('m-1', 1), report, followUp('m-3', 90 * H)], 90 * H)).toEqual({ phase: 'active', reportedAt: null });
+  });
+  it('a closed thread is finished whatever its messages', () => {
+    expect(at([task('m-1', 1)], 2, { state: 'closed' })).toEqual({ phase: 'finished', reportedAt: null });
+    expect(at([task('m-1', 1), report], T, { state: 'closed' })).toEqual({ phase: 'finished', reportedAt: null });
+  });
+  it('ages a report with no deliveredAt from its own time, and one from the future is active', () => {
+    expect(at([task('m-1', 1), answer('m-2', T)], T + 7_200_000)).toEqual({ phase: 'finished', reportedAt: T });
+    expect(at([task('m-1', 1), report], T - 60_000)).toEqual({ phase: 'active', reportedAt: T });
+  });
+  it('a thread with no messages is active', () => {
+    expect(at([], 5)).toEqual({ phase: 'active', reportedAt: null });
   });
 });

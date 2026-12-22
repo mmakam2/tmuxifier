@@ -181,6 +181,8 @@ const STATUS = Object.assign(Object.create(null), {
   'delivered-waiting-other': ({ who, seconds }) => `delivered ${seconds} s ago, no reply yet: ${who} is waiting for another agent`,
   'delivered-turn-ended': ({ who, seconds }) => `delivered ${seconds} s ago: ${who} ended its turn without replying`,
   'delivered-gone': ({ who, seconds }) => `delivered ${seconds} s ago: ${who} is no longer running an agent`,
+  // For the operator only, of a thread whose newest message is a report its lead has.
+  'reported-back': ({ who }) => `${who} reported back`,
   // For a participant whose own newest message has been answered and who has that answer.
   'nothing-new': () => 'nothing new since the last reply',
   'closed-operator': () => 'closed by the operator',

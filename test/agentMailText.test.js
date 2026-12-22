@@ -196,6 +196,7 @@ describe('statusPhrase / refusalText', () => {
     expect(statusPhrase('delivered-waiting-other', ctx)).toBe('delivered 40 s ago, no reply yet: billing/main is waiting for another agent');
     expect(statusPhrase('delivered-turn-ended', ctx)).toBe('delivered 40 s ago: billing/main ended its turn without replying');
     expect(statusPhrase('delivered-gone', ctx)).toBe('delivered 40 s ago: billing/main is no longer running an agent');
+    expect(statusPhrase('reported-back', ctx)).toBe('billing/main reported back');
     expect(statusPhrase('closed-worker-idle', ctx)).toBe('closed: the worker was closed after sitting idle');
     expect(statusPhrase('closed-worker-ended', ctx)).toBe('closed: the worker has ended');
     for (const k of ['delivered-working', 'delivered-blocked', 'delivered-waiting-other', 'delivered-turn-ended', 'delivered-gone', 'closed-worker-idle', 'closed-worker-ended']) {

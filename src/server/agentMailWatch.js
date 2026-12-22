@@ -31,6 +31,8 @@ import { agentKindOf } from './agentKind.js';
 //                                    skill tells it to, will answer when its own report arrives,
 //                                    so it is not judged to have gone quiet.
 //   createHeld()                     the "held" count (below).
+//   threadPhase(thread, now)         `{ phase, reportedAt }`: is the thread still going, for the
+//                                    operator's thread list (below).
 //
 // receiverState reads agent state per PANE the way the hub does (agentMailHub.js header): `marks`
 // is `{ '%N': { session, state, cause, ts } }` with own keys only, `{}` for a reachable box with
@@ -57,7 +59,17 @@ import { agentKindOf } from './agentKind.js';
 // When either `seq` is null the box has no listing clock, and time alone judges. Anything but
 // `on === true` forgets the key and answers false, so a state that stops being true starts the
 // count over. The first look that is on only records and answers false.
+//
+// The phase of a thread (finished threads design, 2026-12-22). Nothing ever says that an exchange is
+// over, so it is derived: a thread is `finished` once it is closed, or once its newest message is a
+// report (the other agent's) that its lead received FINISHED_AFTER_MS ago or more; everything else is
+// `active`, a lead's message nobody answered included, however old. `reportedAt` is when that report
+// was delivered (its own time when the record has no `deliveredAt`), null for a thread that is closed
+// or whose newest message is not a delivered report. Notes are not messages here. It is a guess, only
+// ever shown: a question nobody answers for that long reads as finished too. Never use it to decide a
+// delivery, a close or a worker's name; those ask whether the thread is open.
 
+export const FINISHED_AFTER_MS = 7_200_000;
 export const NOTE_ENDED_MS = 60_000;
 export const NOTE_GONE_MS = 120_000;
 export const NOTE_WATCH_MS = 86_400_000;
@@ -130,6 +142,14 @@ export function waitingOnOther(threads, me, now) {
     if (t.starter.boxId === me.boxId && t.starter.session === me.session && watchedMessage(t, now) !== null) return true;
   }
   return false;
+}
+
+export function threadPhase(thread, now) {
+  if (thread?.state !== 'open') return { phase: 'finished', reportedAt: null };
+  const last = messagesOf(thread).findLast((m) => m.kind !== 'note');
+  if (!last || !isAgentReply(last) || last.state !== 'delivered') return { phase: 'active', reportedAt: null };
+  const reportedAt = last.deliveredAt ?? last.at;
+  return { phase: now - reportedAt >= FINISHED_AFTER_MS ? 'finished' : 'active', reportedAt };
 }
 
 export function createHeld() {

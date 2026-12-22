@@ -2418,9 +2418,9 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return false;
   };
   // `count` is the agents' messages: Tmuxifier's own status notes (agentMailStore.js) are not mail.
-  const mailThreadView = (t, status) => ({
+  const mailThreadView = (t, status, { phase, reportedAt }) => ({
     id: t.id, starter: t.starter, peer: t.peer, state: t.state, reason: t.reason ?? null,
-    createdAt: t.createdAt, activeAt: t.activeAt, count: t.messages.filter((m) => m.kind !== 'note').length, dropped: t.dropped, status,
+    createdAt: t.createdAt, activeAt: t.activeAt, count: t.messages.filter((m) => m.kind !== 'note').length, dropped: t.dropped, status, phase, reportedAt,
   });
   async function mailBoxView(boxId) {
     const policies = await agentMail.policyStore.all();
@@ -2436,7 +2436,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
   app.get('/api/mail/threads', { preHandler: requireAuth }, async (req, reply) => {
     if (mailRefused(req, reply)) return;
     const boxes = await store.listBoxes();
-    return { threads: agentMail.store.threads().map((t) => mailThreadView(t, agentMail.hub.threadStatus(t, 'operator', boxes))) };
+    return { threads: agentMail.store.threads().map((t) => mailThreadView(t, agentMail.hub.threadStatus(t, 'operator', boxes), agentMail.hub.threadPhase(t))) };
   });
   app.get('/api/mail/threads/:id', { preHandler: requireAuth }, async (req, reply) => {
     if (mailRefused(req, reply)) return;

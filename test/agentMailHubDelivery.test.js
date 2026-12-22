@@ -579,9 +579,9 @@ describe('agentMailHub delivery: waitReplies', () => {
       got: false,
       text: `thread ${t1}: nothing new since the last reply\nthread ${t2}: queued: billing/review is working`,
     });
-    // The browser's list still describes the thread's newest message, whoever sent it (and what
-    // its receiver, the lead, is doing).
-    expect(hub.threadStatus(store.thread(t1), 'operator')).toBe('delivered 30 s ago, no reply yet: orders/main is working');
+    // The browser's list describes the thread's newest message, whoever sent it: a report the
+    // lead has reads as a report, never as something still unanswered.
+    expect(hub.threadStatus(store.thread(t1), 'operator')).toBe('billing/main reported back');
     // The other side, whose newest message it is, reads where that message stands.
     expect(hub.threadStatus(store.thread(t1), 'peer')).toBe('delivered 30 s ago, no reply yet: orders/main is working');
     // Once the lead writes again, its line is about that message.

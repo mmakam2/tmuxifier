@@ -305,7 +305,12 @@ listener.
   names the session, else blocked, then working, then ready; the hub's one copy of that summary
   rule), `waitingOnOther(threads, me, now)` and `createHeld()` (`check(key, on, ms, now, seq)`:
   true only once `on` has held since a first look, `ms` passed and `seq` rose; anything but
-  `on === true` forgets the key). `NOTE_ENDED_MS` 60 s, `NOTE_GONE_MS` 120 s. Test:
+  `on === true` forgets the key). `NOTE_ENDED_MS` 60 s, `NOTE_GONE_MS` 120 s. Also
+  `threadPhase(thread, now)` (`{ phase, reportedAt }`: `finished` when closed, or when the newest
+  message is the peer's, delivered `FINISHED_AFTER_MS` = 2 h ago or more; else `active`), a guess for
+  the operator's thread list only and stored nowhere: nothing about delivery, a close or a worker's
+  name may ask it. The hub exposes it at its own clock as `threadPhase(thread)`, and words such a
+  thread `<box>/<session> reported back` for the operator, never for a participant. Test:
   `test/agentMailWatch.test.js`.
 - `agentMailListener.js` — per-box `node:http` on a unix socket `data/mail/<12 hex>.sock` (the
   forward keeper names it from the box id and its connection fields). **The socket is the

@@ -174,7 +174,7 @@ test('threads list is newest first and carries no bodies; one thread carries the
     id: a.id,
     starter: { boxId: orders.id, session: 'main' }, peer: { boxId: billing.id, session: 'main' },
     state: 'open', reason: null, createdAt: a.createdAt, activeAt: expect.any(Number), count: 2, dropped: 0,
-    status: expect.any(String),
+    status: expect.any(String), phase: 'active', reportedAt: null,
   });
   const one = (await route('GET', `/api/mail/threads/${a.id}`)).json().thread;
   expect(one.messages.map((m) => m.body)).toEqual(['SECRET-BODY', '<b>x</b>']);
@@ -195,12 +195,15 @@ test('the thread list describes the thread\'s newest message whoever sent it, an
   await h.hub.reply(B, sent.threadId, 'pong');
   await h.hub.inbox(O); // the starter has the reply
   h.clock += 12_000;
-  const status = async () => (await route('GET', '/api/mail/threads')).json().threads[0].status;
-  // An agent on orders would read "nothing new since the last reply"; the operator reads the
-  // message, and what its receiver (orders/main) is doing.
-  expect(await status()).toBe('delivered 12 s ago, no reply yet: orders/main is working');
+  const row = async () => (await route('GET', '/api/mail/threads')).json().threads[0];
+  const reportedAt = h.clock - 12_000;
+  // An agent on orders would read "nothing new since the last reply"; the operator reads that the
+  // other side reported back, and when.
+  expect(await row()).toMatchObject({ status: 'billing/main reported back', phase: 'active', reportedAt });
+  h.clock += 7_200_000;
+  expect(await row()).toMatchObject({ state: 'open', status: 'billing/main reported back', phase: 'finished', reportedAt });
   await route('POST', `/api/mail/threads/${sent.threadId}/close`);
-  expect(await status()).toBe('closed by the operator');
+  expect(await row()).toMatchObject({ status: 'closed by the operator', phase: 'finished', reportedAt: null });
 });
 
 test('the thread list counts messages, never Tmuxifier\'s own notes', async () => {

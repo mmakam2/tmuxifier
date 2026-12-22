@@ -3,7 +3,8 @@ import { mayStart } from './agentMailPolicy.js';
 import { STORAGE_REASON, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from './agentMailStore.js';
 import { agentKindOf } from './agentKind.js';
 import {
-  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, NOTE_ENDED_MS, NOTE_GONE_MS, NOTE_WATCH_MS,
+  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, threadPhase as phaseOf, NOTE_ENDED_MS,
+  NOTE_GONE_MS, NOTE_WATCH_MS,
 } from './agentMailWatch.js';
 import { isWorkerSession, workerQuiet, CLOSE_IDLE_MIN, CLOSE_IDLE_MAX } from './agentWorkerRules.js';
 import { START_CODES, MAIL_ORIGIN } from './agentWorkers.js';
@@ -66,6 +67,8 @@ import {
 //                                  is about ITS newest message, see the function), anything else
 //                                  for the operator (the thread's newest message, short phrases).
 //                                  Notes are skipped (The status line, below)
+//   threadPhase(thread)            { phase: 'active' | 'finished', reportedAt }, for the operator's
+//                                  thread list only (agentMailWatch.js `threadPhase`, at this clock)
 //
 // Agent state is per PANE (pane-level design 8.1): `paneMarksOf(boxId)` is the box's
 // `{ '%N': { session, state, cause, ts } }` (null-prototype in production, read with own keys
@@ -235,6 +238,9 @@ import {
 //     lead of an open thread still waiting (`waitingOnOther`
 //     over `threadsNaming(receiver)`)
 //   anything else (unreachable, unmarked, absent, ready)       `delivered-no-reply`
+//
+// The operator alone reads `reported-back` in place of these when the thread's newest message is a
+// report its lead has (`threadPhase`): there is nothing left for anyone to reply to.
 //
 // Notes (agentMailStore.js) are Tmuxifier's own entries, never an agent's word: `threadStatus`
 // skips them when it picks the thread's newest message and the viewer's own, so a note never
@@ -999,9 +1005,12 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return statusPhrase('queued');
   }
 
+  const threadPhase = (thread) => phaseOf(thread, now());
+
   // Where a thread stands, for `viewer`. `boxes` (for names) defaults to the list the hub read
   // last.
-  //   the operator (the browser's list): the thread's newest message, whoever sent it.
+  //   the operator (the browser's list): the thread's newest message, whoever sent it; a report the
+  //   lead has reads `reported-back`.
   //   a participant ('starter' | 'peer', an agent reading `tmx wait`'s lines): the newest message
   //   IT sent. When the thread's newest message is the other side's and the viewer has it
   //   (`delivered`, or `handed` to its waiter), there is nothing of the viewer's left to report
@@ -1015,6 +1024,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const messages = thread.messages.filter((m) => m.kind !== 'note');
     const last = messages[messages.length - 1];
     if (!last) return statusPhrase('queued');
+    if (!side && threadPhase(thread).reportedAt !== null) return statusPhrase('reported-back', { who: nameOf(boxes, thread.peer) });
     if (!side || last.from === side) return messageStatus(thread, last, boxes);
     if (last.state === 'delivered' || last.state === 'handed') return statusPhrase('nothing-new');
     const mine = messages.findLast((m) => m.from === side);
@@ -2258,7 +2268,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   return {
     who, send, reply, read, inbox, stageFile, fetchFile,
-    waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, boxReaddressed, closeThread, listening, threadStatus, prune,
+    waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, boxReaddressed, closeThread, listening, threadStatus, threadPhase, prune,
     openWorkerNames,
     workerStarted,
   };

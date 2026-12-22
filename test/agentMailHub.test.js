@@ -634,7 +634,7 @@ describe('agentMailHub: the status line', () => {
     expect(status(tid, 'peer')).toBe('delivered 40 s ago, no reply yet: orders/main is working');
     store.addNote(tid, 'turn-ended');
     expect(status(tid, 'peer')).toBe('delivered 40 s ago, no reply yet: orders/main is working');
-    expect(status(tid, 'operator')).toBe('delivered 40 s ago, no reply yet: orders/main is working');
+    expect(status(tid, 'operator')).toBe('billing/main reported back');
     // the starter has the reply: nothing new, whatever note stands after it
     expect(status(tid, 'starter')).toBe('nothing new since the last reply');
   });
