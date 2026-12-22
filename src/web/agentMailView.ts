@@ -169,14 +169,14 @@ function clock(at: number): string {
 
 // The one line a note shows, by kind: the server's `noteLine` (agentMailText.js), copied because the
 // bundle does not import server code. `who` is the peer, `<box label>/<session>`.
-const NOTE_LINE: Record<string, (who: string) => string> = {
-  'turn-ended': (who) => `${who} ended its turn without replying`,
+const NOTE_LINE: Record<string, (who: string, started: boolean) => string> = {
+  'turn-ended': (who, started) => (started ? `${who} said it had started, then ended its turn without a report` : `${who} ended its turn without replying`),
   'agent-gone': (who) => `${who} is no longer running an agent`,
 };
 
 /** A note's line about `who`; a kind this bundle does not know (a newer server) gets a neutral one. */
-export function noteLine(note: string, who: string): string {
-  return Object.hasOwn(NOTE_LINE, note) ? NOTE_LINE[note](who) : `a status note about ${who}`;
+export function noteLine(note: string, who: string, started = false): string {
+  return Object.hasOwn(NOTE_LINE, note) ? NOTE_LINE[note](who, started) : `a status note about ${who}`;
 }
 
 /** The sender a note row names: Tmuxifier wrote it, not the peer it is about. */
@@ -189,14 +189,24 @@ function askLine({ model, effort, via }: NonNullable<MailMessage['ask']>): strin
   return `${via === 'launch' ? 'runs on' : 'asked for'} ${[model, effort && `${effort} effort`].filter(Boolean).join(', ')}`;
 }
 
-export function messageRow(m: MailMessage, thread: Pick<MailThread, 'starter' | 'peer'>, boxes: readonly MailBoxRef[]): MailMessageRow {
+/** Had the other agent said, since the message the note is about, that its report was still to come?
+ *  (The server's `startedBefore`.) */
+function startedBefore(messages: readonly MailMessage[], note: MailMessage): boolean {
+  for (let i = messages.indexOf(note) - 1; i >= 0; i--) {
+    if (messages[i].progress === true) return true;
+    if (messages[i].from === 'starter') return false;
+  }
+  return false;
+}
+
+export function messageRow(m: MailMessage, thread: Pick<MailThread, 'starter' | 'peer'> & Partial<Pick<MailThread, 'messages'>>, boxes: readonly MailBoxRef[]): MailMessageRow {
   const side = m.from === 'peer' ? thread.peer : thread.starter;
   const note = m.kind === 'note';
   return {
     who: note ? NOTE_WHO : participant(side, boxes),
     when: clock(m.at),
-    state: Object.hasOwn(MESSAGE_STATE, m.state) ? MESSAGE_STATE[m.state] : String(m.state),
-    body: note ? noteLine(String(m.note), participant(thread.peer, boxes)) : m.body,
+    state: (Object.hasOwn(MESSAGE_STATE, m.state) ? MESSAGE_STATE[m.state] : String(m.state)) + (m.progress ? ', report to come' : ''),
+    body: note ? noteLine(String(m.note), participant(thread.peer, boxes), startedBefore(thread.messages ?? [], m)) : m.body,
     ...(m.ask ? { ask: askLine(m.ask) } : {}),
   };
 }

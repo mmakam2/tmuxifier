@@ -55,7 +55,9 @@ a change to a module updates its entry here in the same commit.
   (`busy/<session><%pane>/` tokens: `sub.` bracketed by SubagentStart/Stop with a 120min TTL, `bg.` from
   PreToolUse `Bash` with a ~2min TTL) keeps `Stop`, `idle_prompt` and `agent_completed` from
   reading as a finished turn while background work runs; a `<task-notification>` resume clears only
-  `bg.` tokens, the operator's own prompt clears all. `Stop` writes `working/delegated` in that case:
+  `bg.` tokens, the operator's own prompt clears all, and `Stop` gives every subagent its payload's
+  `background_tasks` lists as running its token back (never a shell: a dev server would keep the pane
+  `working`). `Stop` writes `working/delegated` in that case:
   the turn is over and only background work runs, so the pane still reads `working` everywhere, and
   agent mail may reach it. A block raised by a subagent that still runs outlives the main turn and a
   sibling's completion: `Stop` leaves the marker `blocked` and adds a second line, `over`, to the

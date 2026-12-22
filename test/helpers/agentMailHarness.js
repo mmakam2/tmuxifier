@@ -211,7 +211,11 @@ export async function createMailHarness(hubOptions = {}, world = {}) {
       ...opts,
     });
     const waitMail = hub.waitMail;
-    hub.waitMail = (caller, pane, signal) => { note(caller, pane); return waitMail(caller, pane, signal); };
+    // A box here is one with this build's tmx unless a test says otherwise (`delegates`: it knows
+    // `reply --progress`); the listener always says.
+    hub.waitMail = (caller, pane, signal, opts = { delegates: true }) => { note(caller, pane); return waitMail(caller, pane, signal, opts); };
+    const inbox = hub.inbox;
+    hub.inbox = (caller, opts = { delegates: true }) => inbox(caller, opts);
     return hub;
   };
   h.look = (boxId) => {

@@ -47,7 +47,24 @@ the design in `2026-12-22-mail-orchestrator-design.md`.
    that a dialog was answered). For a subagent it means that messages wait as long. In the guide.
 5. **OpenCode's answer to "How is it going?" was not marked `--progress`** (its "started" was). An
    unmarked reply ends the watch, so had that session died after it, the sender would have had no
-   note. One run on a free model; the wording is the same for both agents. Left as it is.
+   note. One run on a free model. The skill now names that answer as one that takes the option; not
+   run again under OpenCode.
+
+## After the review
+
+The whole-branch review found five things the runs above had not shown. Two were run live on the
+fixed build, one run each:
+
+- **The operator types in a session whose subagent runs.** The next `Stop` read `ready`, because an
+  operator's prompt clears the subagents' tokens. `Stop` now takes the running subagents from its own
+  payload. Live: "Reply with the single word ok." was answered, and the marker read
+  `working:delegated` again with the subagent's token back.
+- **`--fresh --model opus --effort high`.** The new agent was told nothing about the choice and could
+  have given the work to a smaller model. Live, now: Opus, with an `opus`/`high` subagent, one report.
+
+The other three are pinned by tests: the drawer's line named the wrong agent after a progress reply, a
+box whose setup was not rerun was told an option its `tmx` does not have, and a question sent with
+`--progress` earned its reader a false note.
 
 ## Not shown
 

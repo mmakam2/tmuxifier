@@ -23,7 +23,7 @@ describe('wakeText', () => {
     expect(asked.indexOf(LINE)).toBeGreaterThan(1);
     expect(asked.indexOf(LINE)).toBeLessThan(asked.indexOf('hi') - 1);
     expect(renderInbox([{ ...args, kind: 'task', role: 'peer', ask }])).toContain(LINE);
-    for (const over of [{ kind: 'task', role: 'peer', ask: { ...ask, via: 'launch' } }, { kind: 'reply', role: 'starter', ask }]) {
+    for (const over of [{ kind: 'reply', role: 'starter', ask }]) {
       expect(wakeText({ ...args, ...over })).toBe(wakeText({ ...args, ...over, ask: undefined }));
     }
     expect(askWords({ model: 'opus', via: 'launch' })).toBe('opus');
@@ -755,5 +755,31 @@ describe('a progress reply', () => {
   });
   test('whoever is given long work is told the option', () => {
     expect(DELEGATE).toContain('reply first with tmx reply --progress that you have started');
+  });
+  test('only a box whose tmx knows --progress is told to use it', () => {
+    const it = { messageId: M, threadId: T, from: 'orders/main', body: 'hi', role: 'peer' };
+    for (const kind of ['task', 'reply']) {
+      for (const f of [wakeText, (i) => renderInbox([i])]) {
+        expect(f({ ...it, kind })).toContain(DELEGATE);
+        expect(f({ ...it, kind, delegates: false })).toBe(f({ ...it, kind }).replace(`${DELEGATE}\n`, ''));
+      }
+    }
+  });
+  test('an agent started on a choice is told to give its subagent the same', () => {
+    const it = { messageId: M, threadId: T, from: 'orders/main', body: 'hi', kind: 'task', role: 'peer' };
+    expect(lines(wakeText({ ...it, ask: { model: 'opus', effort: 'high', via: 'launch' } })))
+      .toContain('You were started on opus, high effort, for this work: start your subagent with exactly that.');
+  });
+  test('a thread view words the note for a thread whose work had started', () => {
+    const said = (progress) => renderThread({
+      id: T, state: 'open', dropped: 0, starter: { boxId: 'o', session: 'main' }, peer: { boxId: 'b', session: 'main' },
+      messages: [
+        { id: 'm-1', kind: 'task', from: 'starter', body: 'x', at: 0, state: 'delivered' },
+        { id: 'm-2', kind: 'reply', from: 'peer', body: 'y', at: 1, state: 'delivered', ...(progress ? { progress } : {}) },
+        { id: 'm-3', kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: 2, state: 'delivered' },
+      ],
+    }, () => 'billing');
+    expect(said(true)).toContain('billing/main said it had started, then ended its turn without a report');
+    expect(said(false)).toContain('billing/main ended its turn without replying');
   });
 });

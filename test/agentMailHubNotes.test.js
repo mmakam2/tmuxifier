@@ -1041,6 +1041,18 @@ describe('agentMailHub notes: a progress reply', () => {
     h.look('b'); h.clock += GONE; h.look('b');
     expect(liveNotes(t).map((n) => n.note)).toEqual(['agent-gone']);
   });
+  test('the operator reads the work, not the reply about it: while it runs, and once it went silent', async () => {
+    const { t } = await started();
+    const shown = () => h.hub.threadStatus(h.store.thread(t), 'operator');
+    h.clock += 90_000;
+    expect(shown()).toBe('delivered 90 s ago, no report yet: billing/main is working');
+    h.marks.b.main = mark('ready');
+    h.look('b'); h.clock += ENDED; h.look('b');
+    expect(shown()).toBe('delivered 150 s ago: billing/main ended its turn without a report');
+    await h.hub.inbox(O); // the note
+    await deliverBy(O, '%1', () => h.hub.reply(B, t, 'Done.'));
+    expect(shown()).toBe('billing/main reported back');
+  });
   test('from the lead the word means nothing: it is an ordinary message', async () => {
     const { t } = await deliverTask();
     await h.hub.reply(O, t, 'and this', { progress: true });

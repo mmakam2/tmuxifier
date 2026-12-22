@@ -237,6 +237,24 @@ busy_add() {
   : > "$BUSY/$1" 2>/dev/null || true
 }
 
+# A Stop payload lists the work that still runs: "background_tasks":[{"id":"<agent_id>",
+# "type":"subagent","status":"running",...}]. Every subagent it lists gets its token (again), so one
+# that outlived the operator's prompt, which clears them all, or its token's TTL still counts. It
+# only ever adds: SubagentStop ends a token, and a payload without the list leaves the tokens as they
+# are. A quote inside a JSON string is written \", so no text in the payload can match. A shell on
+# the list is left to its `bg.` token: a dev server runs for as long as the session does, and
+# counting it would keep the pane from ever reading finished.
+subagents_running() {
+  _rest=$IN _is='","type":"subagent","status":"running"'
+  while :; do
+    case "$_rest" in *"$_is"*) ;; *) return 0 ;; esac
+    _id=${_rest%%"$_is"*}
+    _rest=${_rest#*"$_is"}
+    _id=${_id##*'"id":"'}
+    case "$_id" in ''|*[!A-Za-z0-9._-]*) ;; *) busy_add "sub.$_id" ;; esac
+  done
+}
+
 case "${1:-}" in
   prompt)
     # A new turn — from the operator OR from the harness resuming the agent
@@ -253,7 +271,8 @@ case "${1:-}" in
     # The operator's own prompt IS a clean slate: they are at the keyboard, the
     # turn is genuinely new, and clearing everything is what bounds a `sub.`
     # token whose SubagentStop never fired (a killed subagent) to the next time
-    # a human types, rather than to its 120min TTL. A pasted prompt that happens
+    # a human types, rather than to its 120min TTL. A subagent that does still run
+    # gets its token back at the end of that turn (subagents_running). A pasted prompt that happens
     # to contain the marker only costs that reset, since every token still
     # expires on its own clock.
     #
@@ -297,6 +316,7 @@ case "${1:-}" in
     busy_add "bg.$$"
     exit 0 ;;
   stop)
+    subagents_running
     if busy_live; then
       if subagent_blocked; then printf '%s\nover\n' "$OWNER" > "$DIR/blocked/$KEY" 2>/dev/null; exit 0; fi
       STATE=working CAUSE=delegated

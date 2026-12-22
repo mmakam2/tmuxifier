@@ -263,7 +263,7 @@ describe('createMailSocketClient: wait', () => {
     expect(r.method).toBe('GET');
     const u = new URL(r.url, 'http://x');
     expect(u.pathname).toBe('/v1/wait');
-    expect([...u.searchParams.entries()]).toEqual([['session', 'my.session-1'], ['pane', '%12']]);
+    expect([...u.searchParams.entries()]).toEqual([['session', 'my.session-1'], ['pane', '%12'], ['progress', '1']]);
     expect(r.body).toBe('');
     expect(String(r.headers.connection).toLowerCase()).toBe('close');
   });

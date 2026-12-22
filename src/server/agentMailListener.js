@@ -21,9 +21,9 @@ import { AGENT_EFFORTS, AGENT_MODELS, PROJECT_NAME_RE } from './agentWorkerRules
 //   POST /v1/threads            session,to,body[,fresh][,model][,effort][,files] 200 | 403
 //   POST /v1/threads/<id>/messages session,body[,files] 200 | 403
 //   GET  /v1/threads/<id>?session=              200 | 403
-//   GET  /v1/inbox?session=                     200 | 403
+//   GET  /v1/inbox?session=[&progress=1]                     200 | 403
 //   GET  /v1/replies?session=&threads=a,b&timeout=<s>   200; no reply: X-Mail: none
-//   GET  /v1/wait?session=&pane=%N              200 wake text | 204 idle
+//   GET  /v1/wait?session=&pane=%N[&progress=1]              200 wake text | 204 idle
 //   POST /v1/ack                session,m       200 ok | 404
 //   POST /v1/files              body = raw bytes         200 <file id> | 400 | 403 | 413 | 503
 //        Content-Type: application/octet-stream, Content-Length (required, digits only),
@@ -231,6 +231,9 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
     if (v !== undefined && !list.includes(v)) throw new BadRequest(`${name} is not one of ${list.join(', ')}`);
     return v;
   }
+  // `progress=1`: on a reply, that it is a progress reply; on a wait or an inbox, that the asker's `tmx`
+  // knows `reply --progress`, so its agent may be told to use it. An older one sends nothing.
+  const knowsProgress = (params) => oneOf(params, 'progress', ['1']) !== undefined;
   function sessionOf(params) {
     const s = one(params, 'session');
     if (typeof s !== 'string' || !SESSION_NAME_RE.test(s)) throw new BadRequest('session is not a valid tmux session name');
@@ -446,7 +449,7 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
       }
       case 'reply': {
         const me = caller();
-        const progress = oneOf(params, 'progress', ['1']) !== undefined;
+        const progress = knowsProgress(params);
         const files = fileIdsOf(params);
         return text(await hub.reply(me, id, one(params, 'body') ?? '', { files, progress }));
       }
@@ -456,7 +459,7 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
         return out.ok ? download(req, res, id, out) : text(out);
       }
       case 'read': return text(await hub.read(caller(), id));
-      case 'inbox': return text(await hub.inbox(caller()));
+      case 'inbox': return text(await hub.inbox(caller(), { delegates: knowsProgress(params) }));
       case 'ack': {
         const me = caller();
         const m = one(params, 'm');
@@ -467,8 +470,9 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
         const me = caller();
         const pane = one(params, 'pane');
         if (typeof pane !== 'string' || !PANE_RE.test(pane)) throw new BadRequest('pane is not a tmux pane id');
+        const delegates = knowsProgress(params);
         return holdFor(res, async (signal) => {
-          const out = await hub.waitMail(me, pane, signal);
+          const out = await hub.waitMail(me, pane, signal, { delegates });
           if (out.idle) answer(res, 204, '');
           else answer(res, 200, out.text);
         });

@@ -1033,7 +1033,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // Where a thread stands, for `viewer`. `boxes` (for names) defaults to the list the hub read
   // last.
   //   the operator (the browser's list): the thread's newest message, whoever sent it; a report the
-  //   lead has reads `reported-back`.
+  //   lead has reads `reported-back`, and after a progress reply the lead has, the line is about the
+  //   lead's own newest message, whose report is still to come.
   //   a participant ('starter' | 'peer', an agent reading `tmx wait`'s lines): the newest message
   //   IT sent. When the thread's newest message is the other side's and the viewer has it
   //   (`delivered`, or `handed` to its waiter), there is nothing of the viewer's left to report
@@ -1048,6 +1049,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     const last = messages[messages.length - 1];
     if (!last) return statusPhrase('queued');
     if (!side && threadPhase(thread).reportedAt !== null) return statusPhrase('reported-back', { who: nameOf(boxes, thread.peer) });
+    // A progress reply its lead has is not what the operator is waiting for: the work is.
+    if (!side && last.progress && last.state === 'delivered') {
+      return messageStatus(thread, messages.findLast((m) => m.from === 'starter') ?? last, boxes);
+    }
     if (!side || last.from === side) return messageStatus(thread, last, boxes);
     // A progress reply leaves the viewer's own message waiting for its report.
     if ((last.state === 'delivered' || last.state === 'handed') && !last.progress) return statusPhrase('nothing-new');
@@ -1169,7 +1174,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // side's name: `use` is 'wake' (a waiter's), 'wait' (`tmx wait`'s) or 'inbox' (one `tmx inbox`
   // item). A note is addressed to the starter alone (its `from` is the peer's side), so it only ever
   // reaches this for the starter, and is worded as a note (header: Status notes), never as mail.
-  function entryText(use, thread, side, m, from) {
+  // `delegates`: the reader's `tmx` or plugin knows progress replies, so it may be told to use one.
+  function entryText(use, thread, side, m, from, delegates = false) {
     if (m.kind === 'note') {
       // A note is only ever delivered from a closed thread when a `worker ended` close left it, and
       // then it is worded as a worker's. `delivered` reads the starter's message as it is now: one a
@@ -1179,7 +1185,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       const ctx = { note: m.note, who: from, threadId: thread.id, delivered: about?.state === 'delivered', started: Boolean(about) && saidStarted(thread, about), worker };
       return use === 'wake' ? noteWake({ messageId: m.id, ...ctx }) : noteText(ctx);
     }
-    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, ask: m.ask, progress: m.progress };
+    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, ask: m.ask, progress: m.progress, delegates };
     if (use === 'wake') return wakeText(item);
     if (use === 'inbox') return renderInbox([item]);
     return renderReply(item);
@@ -1291,7 +1297,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
         wait.settle({ got: true, text: entryText('wait', thread, side, m, from) });
       } else {
         store.setMessageState(thread.id, m.id, 'handed', { handedAt: now(), handedPane: waiter.pane });
-        waiter.settle({ text: entryText('wake', thread, side, m, from), messageId: m.id });
+        waiter.settle({ text: entryText('wake', thread, side, m, from, waiter.delegates), messageId: m.id });
       }
     }
   }
@@ -1544,7 +1550,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return { ok: true, text: renderThread(viewFor(store.thread(thread.id), side), namesFn(boxes)) };
   }
 
-  async function inbox(caller) {
+  async function inbox(caller, { delegates = false } = {}) {
     const me = callerOf(caller);
     if (!me) return badCaller();
     const boxes = await boxesNow();
@@ -1564,7 +1570,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const { thread, m } of items) markDelivered(thread.id, m.id);
     // One item each, joined as renderInbox joins them, so a note can be worded as one.
     if (items.length === 0) return { ok: true, text: renderInbox([]) };
-    return { ok: true, text: items.map(({ thread, side, m, from }) => entryText('inbox', thread, side, m, from)).join('\n\n') };
+    return { ok: true, text: items.map(({ thread, side, m, from }) => entryText('inbox', thread, side, m, from, delegates)).join('\n\n') };
   }
 
   // An upload (header: Files). Everything is decided before `files.stage` reads the stream, and
@@ -1622,7 +1628,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // The waiter's held request. A malformed caller or pane, or an aborted signal, is answered idle
   // at once and never listens. No marker is required: a waiter armed at SessionStart may connect
   // before the first sweep sees the agent, and handing needs a `ready` marker on its pane anyway.
-  function waitMail(caller, pane, signal) {
+  function waitMail(caller, pane, signal, { delegates = false } = {}) {
     const me = callerOf(caller);
     if (!me || typeof pane !== 'string' || !PANE_RE.test(pane) || signal?.aborted) return Promise.resolve(IDLE());
     // One waiter runs per pane (the box-side lock), so a new one proves the older waiters of
@@ -1631,6 +1637,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const w of [...(waiters.get(me.boxId, me.session) ?? [])]) if (w.pane === pane) w.settle(IDLE());
     const { held, promise } = hold(waiters, me, holdMs, signal, IDLE, IDLE());
     held.pane = pane;
+    held.delegates = delegates;
     // Offer again: what was handed on this pane (that request has ended without an ack), or so
     // long ago that its waiter is surely gone, goes back in the queue.
     const at = now();

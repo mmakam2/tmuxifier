@@ -256,6 +256,7 @@ describe('tmx: user commands', () => {
 
     await h.hub.reply(B, id, 'from billing');
     const ib = await run(['inbox']);
+    expect(curlCalls().at(-1)).toContain('progress=1'); // it knows the option, see the wait's test
     expect(ib.code).toBe(0);
     expect(ib.stdout).toContain(`thread ${id}`);
     expect(ib.stdout).toContain('from billing');
@@ -852,6 +853,7 @@ describe('tmx: hook-wait', () => {
     expect(r.stdout).toBe('');
     expect(r.stderr).toMatch(TAG_RE);
     expect(r.stderr).toContain('Message from the agent in billing/main');
+    expect(r.stderr).toContain('tmx reply --progress'); // it said that it knows the option
     expect(r.stderr.endsWith('\n\nping from billing\n')).toBe(true);
     expect(curlCalls().at(-1)).toContain('pane=%3');
     expect(fs.existsSync(lockOf())).toBe(false); // lock removed, nothing left behind

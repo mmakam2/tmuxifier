@@ -28,11 +28,14 @@
 //
 // What the work should run on. A first message may carry `ask` (the store's: `model`, `effort`, `via`).
 // An agent already running (`via: 'subagent'`) is told it in one line of the task wording; one started
-// for the message (`launch`) already runs on it, so its wake says nothing. The thread view words both.
+// for the message (`launch`) already runs on it, and is told in one line to start its subagent with the
+// same, or the table in its skill would pick another. The thread view words both.
 //
 // Long work. No message reaches an agent in the middle of a turn, so whoever is given work is told
 // (DELEGATE) to hand anything long to a background subagent and end its turn; the box's skill holds the
-// how. Only the two wordings that give work say it: never a report, and never a note. A reply its writer
+// how. Only the two wordings that give work say it: never a report, and never a note; and only to a box
+// whose `tmx` or plugin said that it knows `--progress` (`delegates`, the hub's word; an older one would
+// answer the option with its usage, and its hook would hold mail while the subagent runs). A reply its writer
 // marked as progress (`progress`) tells the lead so in one line, and the lead's status lines and a later
 // note then speak of a missing report (`started`), not of a missing reply.
 
@@ -108,9 +111,13 @@ const reportAnswer = (threadId) => `Answer only if it asks you something or you 
 export function askWords({ model, effort }) {
   return [model, effort && `${effort} effort`].filter(Boolean).join(', ');
 }
-// The line that hands it to a running agent (see the header), or no line.
-const askLines = (ask) => (ask?.via === 'subagent'
-  ? [`That agent asks for this work to run on ${askWords(ask)}: start your subagent with exactly that, for this work only.`] : []);
+// The line that hands it to the agent that does the work (see the header), or no line.
+const askLines = (ask) => {
+  if (!ask) return [];
+  return [ask.via === 'launch'
+    ? `You were started on ${askWords(ask)}, for this work: start your subagent with exactly that.`
+    : `That agent asks for this work to run on ${askWords(ask)}: start your subagent with exactly that, for this work only.`];
+};
 
 export const DELEGATE = 'If this will take more than a minute or two, or means debugging, building or testing something, reply first with tmx reply --progress that you have started, hand the work to a background subagent and end your turn: you can then still answer that agent while it runs. The tmuxifier-mail skill says how, and how to choose the subagent\'s model and effort.';
 
@@ -125,11 +132,11 @@ function wordingOf(kind, role) {
   return kind === 'reply' ? 'followup' : 'task';
 }
 
-// wording -> { wake, inbox: the first word(s) of the first line, lines: (threadId, ask) => the lines after it }
+// wording -> { wake, inbox: the first word(s) of the first line, lines: (threadId, { ask, progress, delegates }) => the lines after it }
 const WORDING = Object.freeze({
-  task: { wake: 'Message', inbox: 'message', lines: (t, ask) => [TASK_ABOUT, TASK_ASK, ...askLines(ask), DELEGATE, taskAnswer(t)] },
-  followup: { wake: 'Follow-up', inbox: 'follow-up', lines: (t) => [FOLLOWUP_ABOUT, DELEGATE, followupAnswer(t)] },
-  report: { wake: 'Reply', inbox: 'reply', lines: (t, ask, progress) => [REPORT_ABOUT, REPORT_DECIDE, ...(progress ? [REPORT_PROGRESS] : []), reportAnswer(t)] },
+  task: { wake: 'Message', inbox: 'message', lines: (t, { ask, delegates }) => [TASK_ABOUT, TASK_ASK, ...askLines(ask), ...(delegates ? [DELEGATE] : []), taskAnswer(t)] },
+  followup: { wake: 'Follow-up', inbox: 'follow-up', lines: (t, { delegates }) => [FOLLOWUP_ABOUT, ...(delegates ? [DELEGATE] : []), followupAnswer(t)] },
+  report: { wake: 'Reply', inbox: 'reply', lines: (t, { progress }) => [REPORT_ABOUT, REPORT_DECIDE, ...(progress ? [REPORT_PROGRESS] : []), reportAnswer(t)] },
 });
 
 // The sentence that closes a message's file block, by the reader's side (see the header).
@@ -175,10 +182,10 @@ function withFiles(text, files, role) {
 // box-side hooks find a wake by it and by nothing else. The header is always the same lines for
 // a wording, then one empty line, then the body exactly as stored, the cut note if it was cut,
 // and last the message's files, if it has any.
-export function wakeText({ messageId, threadId, from, body, kind, role, files = [], ask, progress }) {
+export function wakeText({ messageId, threadId, from, body, kind, role, files = [], ask, progress, delegates = true }) {
   const w = WORDING[wordingOf(kind, role)];
   const { text, cut } = cutChars(body, WAKE_INLINE_CHARS);
-  const head = [`[tmuxifier-mail ${messageId}] ${w.wake} from the agent in ${from}, thread ${threadId}.`, ...w.lines(threadId, ask, progress)].join('\n');
+  const head = [`[tmuxifier-mail ${messageId}] ${w.wake} from the agent in ${from}, thread ${threadId}.`, ...w.lines(threadId, { ask, progress, delegates })].join('\n');
   const tail = cut ? `\n[cut: run "tmx read ${threadId}" for the full message]` : '';
   return withFiles(`${head}\n\n${text}${tail}`, files, role);
 }
@@ -259,7 +266,7 @@ export function agentStatusPhrase(kind, ctx = {}) {
   return phrase;
 }
 
-// The note kinds (see the header): note -> { line: (who) => the one line the thread view shows,
+// The note kinds (see the header): note -> { line: (who, started) => the one line the thread view shows,
 // lines: (ctx) => the lines an agent reads }. ctx: { who, threadId, delivered, worker }: `who` is
 // '<box label>/<session>' of the other agent, `delivered` whether the starter's last message was
 // delivered, `worker` whether that session is a worker Tmuxifier started (its thread closes with it).
@@ -268,7 +275,7 @@ export function agentStatusPhrase(kind, ctx = {}) {
 const NOTE_NOT_AN_AGENT = 'This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.';
 const NOTE = Object.assign(Object.create(null), {
   'turn-ended': {
-    line: (who) => `${who} ended its turn without replying`,
+    line: (who, started) => (started ? `${who} said it had started, then ended its turn without a report` : `${who} ended its turn without replying`),
     lines: ({ who, threadId: t, started }) => [
       `Note from Tmuxifier, thread ${t}: the agent in ${who} ${started ? 'said it had started, then ended its turn without a report' : 'ended its turn without replying to your last message'}.`,
       NOTE_NOT_AN_AGENT,
@@ -307,9 +314,20 @@ export function noteWake({ messageId, note, who, threadId, delivered, worker }) 
   return `[tmuxifier-mail ${messageId}] ${noteText({ note, who, threadId, delivered, worker })}`;
 }
 
-// The one line `renderThread` prints under a note's heading.
-export function noteLine(note, who) {
-  return noteOf(note).line(who);
+// The one line `renderThread` prints under a note's heading. `started`: the other agent had said that
+// its report was still to come.
+export function noteLine(note, who, started = false) {
+  return noteOf(note).line(who, started);
+}
+
+// Had the other agent posted a progress reply between the starter's message `note` is about (the
+// newest before it) and the note?
+function startedBefore(messages, note) {
+  for (let i = messages.indexOf(note) - 1; i >= 0; i--) {
+    if (messages[i].progress === true) return true;
+    if (messages[i].from === 'starter') return false;
+  }
+  return false;
 }
 
 // code -> (ctx) => string. ctx: { target?: string, who?: string, project?: string } (target = what
@@ -382,7 +400,7 @@ export function renderThread(thread, names) {
   for (const m of thread.messages) {
     if (m.kind === 'note') {
       // A note has no body and no files: Tmuxifier wrote it about the peer, not the peer.
-      lines.push('', `--- ${m.id} note from Tmuxifier, ${iso(m.at)}, ${m.state}`, noteLine(m.note, who.peer));
+      lines.push('', `--- ${m.id} note from Tmuxifier, ${iso(m.at)}, ${m.state}`, noteLine(m.note, who.peer, startedBefore(thread.messages, m)));
       continue;
     }
     const ask = m.ask ? ` (${m.ask.via === 'launch' ? 'runs on' : 'asked for'} ${askWords(m.ask)})` : '';
@@ -405,14 +423,14 @@ export function renderWho(rows, starters = []) {
   ].join('\n');
 }
 
-// items: [{ messageId, threadId, from: '<label>/<session>', body, kind, role, files?, ask? }]
+// items: [{ messageId, threadId, from: '<label>/<session>', body, kind, role, files?, ask?, progress?, delegates? }]
 // Deliberately no [tmuxifier-mail ...] tag: that tag marks a wake, which the prompt hook confirms.
 // Otherwise each item says what a wake of its wording says (above), its files after the body.
 export function renderInbox(items) {
   if (items.length === 0) return 'inbox empty';
   return items.map((i) => {
     const w = WORDING[wordingOf(i.kind, i.role)];
-    return withFiles([`${w.inbox} ${i.messageId} from the agent in ${i.from}, thread ${i.threadId}`, ...w.lines(i.threadId, i.ask, i.progress), '', i.body].join('\n'), i.files, i.role);
+    return withFiles([`${w.inbox} ${i.messageId} from the agent in ${i.from}, thread ${i.threadId}`, ...w.lines(i.threadId, { ask: i.ask, progress: i.progress, delegates: i.delegates ?? true }), '', i.body].join('\n'), i.files, i.role);
   }).join('\n\n');
 }
 

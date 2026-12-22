@@ -211,6 +211,7 @@ test('noteLine is the server\'s noteLine for every note kind', () => {
   for (const kind of NOTE_KINDS) {
     for (const who of ['billing/main', 'removed box/worker-api-1']) {
       expect(noteLine(kind, who), `${kind} ${who}`).toBe(serverNoteLine(kind, who));
+      expect(noteLine(kind, who, true), `${kind} ${who} started`).toBe(serverNoteLine(kind, who, true));
     }
   }
 });
@@ -559,4 +560,16 @@ test('messageRow: what the message asked for, or what the new agent runs on, in 
   expect(row({ model: 'opus', effort: 'high', via: 'launch' }).ask).toBe('runs on opus, high effort');
   expect(row({ model: 'haiku', via: 'subagent' }).ask).toBe('asked for haiku');
   expect(Object.hasOwn(row(null), 'ask')).toBe(false);
+});
+
+test('messageRow: a progress reply says a report is to come, and the note after it does not say nobody replied', () => {
+  const messages = [
+    { id: 'm-1', kind: 'task', from: 'starter', body: 'x', at: 1, state: 'delivered' },
+    { id: 'm-2', kind: 'reply', from: 'peer', body: 'Started', at: 2, state: 'delivered', progress: true },
+    { id: 'm-3', kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: 3, state: 'delivered' },
+  ];
+  const t = { starter: { boxId: 'a', session: 'main' }, peer: { boxId: 'b', session: 'main' }, messages };
+  const list = [{ id: 'a', label: 'orders' }, { id: 'b', label: 'billing' }];
+  expect(messages.map((m) => messageRow(m, t, list).state)).toEqual(['delivered', 'delivered, report to come', 'delivered']);
+  expect(messageRow(messages[2], t, list).body).toBe('billing/main said it had started, then ended its turn without a report');
 });

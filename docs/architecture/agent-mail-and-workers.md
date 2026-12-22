@@ -165,7 +165,10 @@ listener.
   sent, `nothing new since the last reply` when the other side's newest message has reached it;
   for `'operator'` (the browser) it is the thread's newest message, worded `reported-back` when that
   is a report the starter has (`threadPhase`). A reply the peer marked `progress` (`tmx reply
-  --progress`: "started") is no answer: the lead's line stays about its own message, `no report yet`.
+  --progress`: "started") is no answer: once the lead has it, the lead's line and the operator's are
+  about the lead's own newest message, `no report yet`. An agent is told to send one (`DELEGATE`) only
+  when its waiter or `tmx inbox` said it knows the option (`progress=1` on the request, `delegates` in
+  the hub): a box whose setup was not rerun reads the older wording.
   Notes are skipped in both, so a
   note never reads as an answer. A delivered, unanswered message says what its receiver is doing
   (`receiverState`: the `handedPane`'s mark while it names the session, else the session's
@@ -328,7 +331,7 @@ listener.
   table is its header (GET params in the query, POST params only as form fields, a repeated
   parameter refused); every parameter is allowlisted before any hub call (`POST /v1/threads`'s
   optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400; its optional `model` and `effort`
-  are words of `AGENT_MODELS` and `AGENT_EFFORTS`, else 400; a reply's optional `progress` is `1`, else 400; `files` on a send or reply is
+  are words of `AGENT_MODELS` and `AGENT_EFFORTS`, else 400; an optional `progress` on a reply, a wait or an inbox is `1`, else 400; `files` on a send or reply is
   1-5 distinct `FILE_ID_RE` ids, else 400); 64 open / 32 held
   requests, then 503; a request that is not a file is refused over 256 KiB (413), and a wait
   names at most 16 threads (400). Files: `POST /v1/files` is dispatched before any body is read and streams

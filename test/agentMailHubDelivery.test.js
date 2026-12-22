@@ -49,6 +49,20 @@ describe('agentMailHub delivery: waiters', () => {
     expect(hub.listening('b')).toEqual({});
   });
 
+  test('a waiter or an inbox that did not say it knows progress replies is not told to send one', async () => {
+    marks.b = { main: { state: 'ready', cause: 'stop', ts: 1 } };
+    const w = hub.waitMail(B, '%1', ac.signal, {});
+    await hub.send(O, 'billing', 'ping');
+    const got = await w;
+    expect(got.text).toContain('Start now');
+    expect(got.text).not.toContain('--progress');
+    marks.b = { main: mark('working') };
+    await hub.send(O, 'billing', 'pong');
+    const inbox = (await hub.inbox(B, {})).text;
+    expect(inbox).toContain('pong');
+    expect(inbox).not.toContain('--progress');
+  });
+
   test('a reply delivered by wake is worded as a reply, the first message as a task; inbox items likewise', async () => {
     const s = await hub.send(O, 'billing', 'which version?');
     await hub.read(B, s.threadId);

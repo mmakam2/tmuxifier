@@ -301,8 +301,9 @@ On the dashboard the session keeps reading `working` until the subagent is done,
 - **Ending the session ends the subagent too.** What it had already written stays in the project.
   The agent that gave the work gets a note (see [below](#when-the-other-agent-goes-quiet)).
 - **A `--progress` reply is not the answer.** The sender's `tmx wait` then reads `no report yet`, the
-  thread stays under **In progress**, and the notes about an agent that goes quiet still come. An
-  agent that leaves the option out has answered, as far as Tmuxifier can tell.
+  thread stays under **In progress**, and the notes about an agent that goes quiet still come. The
+  drawer marks such a reply `report to come`. A question is sent without the option. An agent that
+  leaves the option out has answered, as far as Tmuxifier can tell.
 - It is the agent that decides, from what it is told. An agent can still do long work in one turn,
   and a message then waits as before.
 
@@ -329,7 +330,7 @@ message:
 - **An agent already running** keeps its own model, and is asked to start the subagent for this work
   with yours. `tmx read` and the Messages drawer show `asked for haiku, low effort`.
 - **A new agent** (`--fresh`, or a box with none) is started with them, for as long as it lives.
-  They show `runs on haiku, low effort`.
+  They show `runs on haiku, low effort`. It is told to give its own subagent the same.
 
 A choice can cost more than the receiving agent would have picked: a box that may send to another
 can ask for `opus` at `high` there. Models and efforts above those cannot be asked for. A box whose
@@ -337,7 +338,8 @@ account cannot use a model falls back to one it can, as Claude Code does everywh
 just say it: "ask billing to run its tests, on a small model".
 
 Both parts need the new hook, `tmx` and skill: rerun setup on every box that takes part and restart
-its agents. Until then a box works as it did before, and refuses `--model`.
+its agents. Until then a box works as it did before: its agents are not told to hand long work to a
+subagent, a message waits while a subagent runs, and its `tmx` refuses `--model` and `--progress`.
 
 ## When the other agent goes quiet
 
@@ -1483,9 +1485,12 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   to answer the prompt. There is no way to deliver into a running turn. An agent that handed the
   work to a subagent and ended its turn is not busy in this sense: see [Long
   work](#long-work-the-agent-stays-free-to-answer).
-- **A subagent that runs for more than two hours** is no longer counted: its session reads idle
-  while it still works, so its sender may get an "ended its turn" note, and a worker that closes
-  when idle can be closed under it.
+- **A subagent that runs for more than two hours** without its agent taking a turn meanwhile is no
+  longer counted: its session reads idle while it still works, so its sender may get an "ended its
+  turn" note, and a worker that closes when idle can be closed under it.
+- **A command left running in the background** (not a subagent) is counted for two minutes only,
+  because a development server would otherwise keep its session `working` for good. After that the
+  same applies as above, so the skill has long checks run in the subagent.
 - **One machine added as two boxes.** If both box records reach it over the same SSH connection
   (the same host, port and user after `~/.ssh/config`), only the first of them in your box list
   that has a switch on can message; the other one's status reads `Socket not connected: shares a

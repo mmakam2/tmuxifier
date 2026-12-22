@@ -618,4 +618,15 @@ describe('agentMailListener: a progress reply', () => {
     expect([bad.status, bad.text]).toEqual([400, 'bad request: progress is not one of 1\n']);
     expect(seen).toHaveLength(2);
   });
+  test('a waiter or an inbox that knows the option says so (progress=1); one that does not is answered without it', async () => {
+    const seen = [];
+    h.hub.waitMail = async (...a) => { seen.push(['wait', a[3]]); return { idle: true }; };
+    h.hub.inbox = async (...a) => { seen.push(['inbox', a[1]]); return { ok: true, text: 'inbox empty' }; };
+    for (const more of ['', '&progress=1']) {
+      expect((await request(sock, 'GET', `/v1/wait?session=main&pane=%251${more}`)).status).toBe(204);
+      expect((await request(sock, 'GET', `/v1/inbox?session=main${more}`)).status).toBe(200);
+    }
+    expect(seen).toEqual([['wait', { delegates: false }], ['inbox', { delegates: false }], ['wait', { delegates: true }], ['inbox', { delegates: true }]]);
+    expect((await request(sock, 'GET', '/v1/wait?session=main&pane=%251&progress=2')).status).toBe(400);
+  });
 });

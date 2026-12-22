@@ -607,3 +607,42 @@ test('pusher maps applied → ok, skipped → skipped, failure → error, and pi
   expect(await fail.push({ id: 'b' })).toEqual({ target: 'agent-hooks', ok: false, error: 'agent hooks push failed' });
   expect(piped.toString()).toBe('ASSET-BYTES');
 });
+
+// Stop's own payload lists what still runs (recorded: test/fixtures/claude-mail-wake-trace.jsonl).
+const task = (id, type = 'subagent', status = 'running') => `{"id":"${id}","type":"${type}","status":"${status}","description":"x"}`;
+const STOP = (...tasks) => `{"hook_event_name":"Stop","last_assistant_message":"ok","background_tasks":[${tasks.join(',')}],"session_crons":[]}`;
+
+test('a subagent outlives the operator typing: the next stop still reads delegated, and so does the idle timer', async () => {
+  const { dir, env } = await hookEnv('web');
+  await runHook('subagent-start', env, SUBAGENT('sub-1'));
+  await runHook('stop', env, STOP(task('sub-1')));
+  await runHook('prompt', env, OPERATOR);
+  await runHook('stop', env, STOP(task('sub-1')));
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
+  await runHook('notify', env, NOTIFY('idle_prompt'));
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
+  await runHook('subagent-stop', env, SUBAGENT('sub-1'));
+  await runHook('stop', env, STOP());
+  expect(await marker(dir)).toMatch(/^web:ready:\d+:stop\n$/);
+});
+
+test('its dialog, opened during the operator\'s turn, stays blocked over the stop that lists it', async () => {
+  const { dir, env } = await hookEnv('web');
+  await runHook('subagent-start', env, SUBAGENT('sub-1'));
+  await runHook('prompt', env, OPERATOR);
+  await runHook('permission', env, '{"hook_event_name":"PermissionRequest","tool_name":"Bash","agent_id":"sub-1"}');
+  await runHook('stop', env, STOP(task('sub-0', 'shell'), task('sub-1')));
+  expect(await marker(dir)).toMatch(/^web:blocked:\d+:permission\n$/);
+});
+
+test('stop counts only running subagents: not a shell (a dev server never ends), a finished one, or words in a message', async () => {
+  const { dir, env } = await hookEnv('web');
+  const quoted = JSON.stringify(STOP(task('sub-9')));
+  for (const payload of [
+    STOP(task('sh-1', 'shell')), STOP(task('sub-1', 'subagent', 'completed')), STOP(task('../x')),
+    `{"hook_event_name":"Stop","background_tasks":[],"last_assistant_message":${quoted}}`,
+  ]) {
+    await runHook('stop', env, payload);
+    expect(await marker(dir), payload).toMatch(/^web:ready:\d+:stop\n$/);
+  }
+});

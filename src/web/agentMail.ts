@@ -133,6 +133,8 @@ export interface MailMessage {
   /** Present only on a first message whose sender said what the work should run on: `launch` is the
    *  agent this message started, `subagent` a request to one that was already running. */
   ask?: { model?: string; effort?: string; via: 'launch' | 'subagent' };
+  /** Present only on a reply whose writer said that its report is still to come. */
+  progress?: true;
   /** Present only on a message that carries files. */
   files?: MailFile[];
 }

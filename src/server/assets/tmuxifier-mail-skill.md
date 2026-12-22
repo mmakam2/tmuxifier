@@ -135,12 +135,13 @@ work that takes more than a minute or two, stay free to answer it. Debugging, bu
 something always counts, even when the cause looks plain and the change small:
 
 1. Reply with `tmx reply --progress <thread> "Started: ..."`, and say which model and effort the work
-   runs on. `--progress` says that your report is still to come. Use it for every reply before the
-   report, never for the report.
+   runs on. `--progress` says that your report is still to come. Use it for every reply that only
+   says how the work stands, an answer to "how is it going?" included. Never use it for the report,
+   nor for a question: ask without it.
 2. Start a background subagent for the work, then end your turn. Do not wait for it: its result
    starts a new turn for you.
-3. When it finishes, check the result yourself, then send one report. Run a check that takes minutes
-   in the background too.
+3. When it finishes, check the result yourself, then send one report. Give a check that takes
+   minutes to the subagent too, not to a background shell.
 
 Do yourself what a few quick commands settle, such as a question, and work that depends on what was
 said in this session.

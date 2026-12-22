@@ -43,7 +43,7 @@ beforeEach(async () => {
   // What the hub saw, in order: every wait connecting and every ack.
   log = [];
   const waitMail = h.hub.waitMail;
-  h.hub.waitMail = (caller, pane, signal) => { log.push(['wait', caller.session, pane]); return waitMail(caller, pane, signal); };
+  h.hub.waitMail = (caller, pane, signal, opts) => { log.push(['wait', caller.session, pane]); return waitMail(caller, pane, signal, opts); };
   const ack = h.hub.ack;
   h.hub.ack = (caller, id) => { log.push(['ack', caller.session, id]); return ack(caller, id); };
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-mp-'));
@@ -218,6 +218,7 @@ describe('arming', () => {
     states.set(SID, 'working/delegated');
     const sent = await handOne(p);
     expect(p.synthetic.calls[0]).toMatchObject({ sessionID: SID, delivery: 'queue' });
+    expect(JSON.stringify(p.synthetic.calls[0])).toContain('tmx reply --progress'); // it said that it knows the option
     expect(msgOf(sent).state).toBe('handed');
   });
 

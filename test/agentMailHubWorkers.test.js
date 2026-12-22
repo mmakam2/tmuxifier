@@ -262,7 +262,7 @@ describe('agentMailHub: a send starts a worker', () => {
     expect(c.calls).toBe(1);
   });
 
-  test('the wake of a running agent says what was asked for; a new agent\'s says nothing', async () => {
+  test('the wake of a running agent says what was asked for', async () => {
     await world();
     w.marks.b = { main: mark('ready') };
     w.sessions.b = [pane('main', 'claude')];

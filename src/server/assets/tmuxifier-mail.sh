@@ -736,7 +736,7 @@ cmd_read() {
 cmd_inbox() {
   [ "$#" = 0 ] || usage
   ready
-  request GET /v1/inbox 30
+  request GET /v1/inbox 30 --data-urlencode progress=1
   finish
 }
 
@@ -1107,7 +1107,7 @@ hook_wait() {
     session_now # a renamed session is followed; on failure the last name is kept
     rm -f "$LOCK/resp" "$LOCK/code" 2>/dev/null
     hold curl -q -s --noproxy '*' --unix-socket "$SOCK" -m 330 -G -o "$LOCK/resp" -w '%{http_code}' \
-      --data-urlencode "session=$SESSION" --data-urlencode "pane=$PANE" "$URL/v1/wait" \
+      --data-urlencode "session=$SESSION" --data-urlencode "pane=$PANE" --data-urlencode progress=1 "$URL/v1/wait" \
       > "$LOCK/code" 2>/dev/null </dev/null
     _rc=$?
     # The same decision after the held request: orphaned, taken over, or lost meanwhile. A
