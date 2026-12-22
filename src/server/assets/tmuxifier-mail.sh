@@ -186,8 +186,9 @@ usage:
                                      --fresh starts a new agent on the box
                                      --model haiku|sonnet|opus, --effort low|medium|high: what the
                                      work runs on there
-  tmx reply [--attach <path>]... <thread> ["text"]
+  tmx reply [--progress] [--attach <path>]... <thread> ["text"]
                                      answer, or ask a question back
+                                     --progress: the report is still to come
   tmx wait <thread>... [-t seconds]  block until a reply arrives on any of them (default 90 s)
   tmx read <thread>                  print the whole thread
   tmx inbox                          print messages waiting for this session
@@ -679,8 +680,10 @@ cmd_send() {
   finish
 }
 
-# tmx reply [--attach <path>]... <thread> ["text"].
+# tmx reply [--progress] [--attach <path>]... <thread> ["text"]. --progress says that the work goes on
+# and its report is still to come: without it a reply counts as the answer.
 cmd_reply() {
+  _progress=
   while [ "$#" -gt 0 ]; do
     case $1 in
       --attach)
@@ -689,18 +692,23 @@ cmd_reply() {
         add_attach "$2"
         shift 2
         ;;
+      --progress)
+        [ -z "$_progress" ] || misuse '--progress is given more than once'
+        _progress=1
+        shift
+        ;;
       *) break ;;
     esac
   done
   # As in cmd_send: the option after the thread id, with a text.
   if [ "$#" -gt 2 ]; then
     for _opt in "$@"; do
-      case $_opt in --attach) misuse 'options come before the thread id: tmx reply --attach <path> <thread> "text"' ;; esac
+      case $_opt in --attach) misuse 'options come before the thread id: tmx reply --attach <path> <thread> "text"' ;; --progress) misuse 'options come before the thread id' ;; esac
     done
   fi
   case $# in 1|2) ;; *) usage ;; esac
   if [ "$#" = 2 ]; then
-    case $2 in --attach) misuse 'options come before the thread id' ;; esac
+    case $2 in --attach|--progress) misuse 'options come before the thread id' ;; esac
   fi
   is_thread "$1" || fail 'not a thread id (t- and 8 letters or digits)'
   _thread=$1
@@ -710,11 +718,10 @@ cmd_reply() {
   need_text
   upload_attaches
   ONCE="run \"tmx read $_thread\""
-  if [ -n "$FILE_IDS" ]; then
-    request POST "/v1/threads/$_thread/messages" 30 --data-urlencode "files=$FILE_IDS"
-  else
-    request POST "/v1/threads/$_thread/messages" 30
-  fi
+  set --
+  [ -z "$_progress" ] || set -- "$@" --data-urlencode progress=1
+  [ -z "$FILE_IDS" ] || set -- "$@" --data-urlencode "files=$FILE_IDS"
+  request POST "/v1/threads/$_thread/messages" 30 "$@"
   finish
 }
 

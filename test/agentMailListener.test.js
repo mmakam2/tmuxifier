@@ -602,3 +602,20 @@ describe('agentMailListener: a hub call that rejects', () => {
     expect((await request(fsock, 'GET', '/v1/ping')).status).toBe(200);
   });
 });
+
+describe('agentMailListener: a progress reply', () => {
+  beforeEach(() => listener.listen());
+  test('progress=1 marks the reply; any other value is 400 and posts nothing', async () => {
+    const sent = await request(sock, 'POST', '/v1/threads', { form: { session: 'main', to: 'billing', body: 'x' } });
+    const id = /t-[a-z0-9]{8}/.exec(sent.text)[0];
+    const real = h.hub.reply; const seen = [];
+    h.hub.reply = (...a) => { seen.push(a[3]); return real(...a); };
+    const reply = (form) => request(sock, 'POST', `/v1/threads/${id}/messages`, { form: { session: 'main', body: 'y', ...form } });
+    expect((await reply({ progress: '1' })).status).toBe(200);
+    expect((await reply({})).status).toBe(200);
+    expect(seen.map((o) => o.progress)).toEqual([true, false]);
+    const bad = await reply({ progress: 'yes' });
+    expect([bad.status, bad.text]).toEqual([400, 'bad request: progress is not one of 1\n']);
+    expect(seen).toHaveLength(2);
+  });
+});

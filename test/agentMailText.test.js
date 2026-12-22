@@ -31,7 +31,7 @@ describe('wakeText', () => {
   });
 
   test('whoever is given work is told to hand long work to a subagent; a report and a note never say it', () => {
-    expect(DELEGATE).toBe('If this will take more than a minute or two, reply first that you have started, hand the work to a background subagent and end your turn: you can then still answer that agent while it runs. The tmuxifier-mail skill says how, and how to choose the subagent\'s model and effort.');
+    expect(DELEGATE).toBe('If this will take more than a minute or two, or means debugging, building or testing something, reply first with tmx reply --progress that you have started, hand the work to a background subagent and end your turn: you can then still answer that agent while it runs. The tmuxifier-mail skill says how, and how to choose the subagent\'s model and effort.');
     const ask = { model: 'opus', via: 'subagent' };
     const task = lines(wakeText({ ...args, kind: 'task', role: 'peer', ask }));
     const at = task.indexOf(DELEGATE);
@@ -729,5 +729,31 @@ describe('files', () => {
         expect(() => refusalText(c)).not.toThrow();
       }
     });
+  });
+});
+
+describe('a progress reply', () => {
+  const M = 'm-k3v9x2ab';
+  const T = 't-7fq2m9cd';
+  const lines = (s) => s.split('\n');
+  const about = { note: 'turn-ended', who: 'billing/main', threadId: T };
+  test('the lead is told the report is still to come, and a thread view marks it', () => {
+    const w = wakeText({ messageId: M, threadId: T, from: 'billing/main', body: 'hi', kind: 'reply', role: 'starter', progress: true });
+    expect(lines(w)).toContain('This says how far the work is. The report comes later: do not wait for it, and answer only if it asks you something.');
+    expect(wakeText({ messageId: M, threadId: T, from: 'billing/main', body: 'hi', kind: 'reply', role: 'starter' })).not.toContain('how far the work is');
+    const it = { messageId: M, threadId: T, from: 'billing/main', body: 'hi', kind: 'reply', role: 'starter' };
+    for (const f of [(i) => renderInbox([i]), renderReply]) {
+      expect(f({ ...it, progress: true })).toContain('This says how far the work is.');
+      expect(f(it)).not.toContain('This says how far the work is.');
+    }
+    const m = { id: M, kind: 'reply', from: 'peer', body: 'started', at: 0, state: 'delivered', progress: true };
+    expect(renderThread({ id: T, state: 'open', dropped: 0, starter: { boxId: 'o', session: 'main' }, peer: { boxId: 'b', session: 'main' }, messages: [m] }, (id) => ({ o: 'orders', b: 'billing' })[id])).toContain('delivered (progress)\nstarted');
+  });
+  test('the note after it says there was no report, not that nobody replied', () => {
+    expect(noteText({ ...about, started: true })).toContain('billing/main said it had started, then ended its turn without a report.');
+    expect(noteText(about)).toContain('ended its turn without replying to your last message.');
+  });
+  test('whoever is given long work is told the option', () => {
+    expect(DELEGATE).toContain('reply first with tmx reply --progress that you have started');
   });
 });

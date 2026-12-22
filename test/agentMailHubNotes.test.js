@@ -1009,3 +1009,41 @@ describe('a receiver whose subagent runs', () => {
     expect(liveNotes(t).map((n) => n.note)).toEqual(['turn-ended']);
   });
 });
+
+describe('agentMailHub notes: a progress reply', () => {
+  // billing/main says the work has started and ends its turn; a subagent goes on with it.
+  async function started() {
+    const { t, m } = await deliverTask();
+    const { messageId } = await deliverBy(O, '%1', () => h.hub.reply(B, t, 'Started.', { progress: true }));
+    h.marks.b.main = mark('working', 'delegated');
+    h.look('b');
+    return { t, m, messageId };
+  }
+  test('the lead reads that a report is still to come, and where the work stands', async () => {
+    const { t, messageId } = await started();
+    expect(entries(t).find((x) => x.id === messageId).progress).toBe(true);
+    h.clock += 90_000;
+    expect(status(t)).toBe('delivered 90 s ago, no report yet: billing/main is working');
+    h.clock += 7_200_000; h.look('b');
+    expect(allNotes(t)).toHaveLength(0);
+  });
+  test('a session that goes silent after it still earns the note, worded for it', async () => {
+    const { t } = await started();
+    h.marks.b.main = mark('ready');
+    h.look('b'); h.clock += ENDED; h.look('b');
+    expect(liveNotes(t).map((n) => n.note)).toEqual(['turn-ended']);
+    expect((await h.hub.inbox(O)).text).toBe(noteText({ ...note(t, 'turn-ended', true), started: true }));
+    expect(status(t)).toBe('delivered 60 s ago: billing/main ended its turn without a report');
+  });
+  test('so does one that is gone', async () => {
+    const { t } = await started();
+    delete h.marks.b.main; h.panes.b = [];
+    h.look('b'); h.clock += GONE; h.look('b');
+    expect(liveNotes(t).map((n) => n.note)).toEqual(['agent-gone']);
+  });
+  test('from the lead the word means nothing: it is an ordinary message', async () => {
+    const { t } = await deliverTask();
+    await h.hub.reply(O, t, 'and this', { progress: true });
+    expect(entries(t).some((x) => x.progress)).toBe(false);
+  });
+});

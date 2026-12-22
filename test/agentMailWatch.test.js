@@ -342,3 +342,20 @@ describe('takesMail', () => {
     for (const m of [null, undefined, 'ready', {}]) expect(takesMail(m)).toBe(false);
   });
 });
+
+describe('a progress reply', () => {
+  const progress = (id, at) => ({ ...answer(id, at), progress: true });
+  it('does not answer the lead: the message stays watched, the thread active, and a middle agent waiting', () => {
+    const t = thread([task('m-1', 1000), progress('m-2', 2000)]);
+    expect(watchedMessage(t, 3000)).toBe(t.messages[0]);
+    expect(threadPhase(t, 2000 + FINISHED_AFTER_MS)).toEqual({ phase: 'active', reportedAt: null });
+    expect(waitingOnOther([t], O, 3000)).toBe(true);
+    const done = thread([...t.messages, answer('m-3', 3000), progress('m-4', 4000)]);
+    expect(watchedMessage(done, 5000)).toBe(null);
+  });
+  it('is still a word of the other agent: a note before it is answered, and a new silence earns its own', () => {
+    const t = thread([task('m-1', 1000), note('m-2', 'turn-ended', 2000, 'delivered'), progress('m-3', 3000)]);
+    expect(noteAllowed(t)).toBe(true);
+    expect(judgedAs(t, t.messages[0])).toBe(null);
+  });
+});

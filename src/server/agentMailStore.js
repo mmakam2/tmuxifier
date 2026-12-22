@@ -56,6 +56,9 @@ import { AGENT_EFFORTS, AGENT_MODELS } from './agentWorkerRules.js';
 // when nothing was asked. `addMessage` throws on one that is not exactly that. One read back that is not
 // (a list that has since lost a word, a file from a newer build) is only dropped: it is never worth a thread.
 //
+// A reply of the peer may carry `progress: true`: its own word that the report is still to come. Only
+// `true`, only from the peer; anything else read back is dropped.
+//
 // Notes. A thread entry with `kind: 'note'` is a status line Tmuxifier itself adds, never something an
 // agent wrote: `{ id, kind: 'note', note, from: 'peer', body: '', at, state }`. `note` is one of NOTE_KINDS
 // (`turn-ended`, `agent-gone`): the store keeps the kind and never prose, so the wording lives in
@@ -188,6 +191,8 @@ const validAsk = (a) => isObj(a) && Object.keys(a).every((k) => k === 'model' ||
   && ASK_VIAS.includes(a.via) && (a.model !== undefined || a.effort !== undefined)
   && (a.model === undefined || AGENT_MODELS.includes(a.model)) && (a.effort === undefined || AGENT_EFFORTS.includes(a.effort));
 
+const validProgress = (v, from) => v === true && from === 'peer';
+
 // The ids of the files of `messages` that still have bytes.
 function liveFileIds(messages) {
   const ids = [];
@@ -280,6 +285,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
       let changed = false;
       for (const m of t.messages) {
         if (Object.hasOwn(m, 'ask') && !validAsk(m.ask)) delete m.ask; // see the header
+        if (Object.hasOwn(m, 'progress') && !validProgress(m.progress, m.from)) delete m.progress;
         if (m.state === 'handed') {
           m.state = 'queued'; // no waiter survived the restart
           delete m.handedAt;
@@ -337,7 +343,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     return copy(m);
   }
 
-  function addMessage(threadId, { from, body, files = [], ask } = {}) {
+  function addMessage(threadId, { from, body, files = [], ask, progress } = {}) {
     const t = getLive(threadId);
     if (!t) throw new Error('addMessage: unknown thread');
     if (t.state !== 'open') throw new Error('addMessage: thread is closed');
@@ -347,11 +353,13 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
       throw new Error(`addMessage: files must be a list of at most ${FILES_PER_MESSAGE} file entries (id, name, size, type, sha256)`);
     }
     if (ask !== undefined && !validAsk(ask)) throw new Error('addMessage: ask is not a known model or effort and how it applies');
+    if (progress !== undefined && !validProgress(progress, from)) throw new Error('addMessage: progress is true, of a peer message, or absent');
     const m = { id: newMessageId(t), kind: t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply', from, body, at: now(), state: 'queued' };
     if (files.length > 0) {
       m.files = files.map((f) => ({ id: f.id, name: f.name, size: f.size, type: f.type, sha256: f.sha256, fetches: [], fetchCount: 0 }));
     }
     if (ask !== undefined) m.ask = copy(ask);
+    if (progress) m.progress = true;
     return append(t, m);
   }
 

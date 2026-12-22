@@ -100,18 +100,23 @@ version of the payments library it pins" is enough. The commands:
 
 ```
 tmx who [box]                      who this session may message, and who is listening
-tmx send [--attach <path>]... [--fresh [--project <name>]] <target> ["text"]
+tmx send [--attach <path>]... [--fresh [--project <name>]] [--model <m>] [--effort <e>] <target> ["text"]
                                    start a thread; text from the argument or stdin; prints the id
                                    --fresh starts a new agent on the box
-tmx reply [--attach <path>]... <thread> ["text"]
+                                   --model haiku|sonnet|opus, --effort low|medium|high: what the
+                                   work runs on there
+tmx reply [--progress] [--attach <path>]... <thread> ["text"]
                                    answer, or ask a question back
+                                   --progress: the report is still to come
 tmx wait <thread>... [-t seconds]  block until a reply arrives on any of them (default 90 s)
 tmx read <thread>                  print the whole thread
 tmx inbox                          print messages waiting for this session
 tmx fetch <file-id>                download a file a message carries; prints where it is
 ```
 
-`--attach` and `fetch` are about files; see [Sending files](#sending-files).
+`--attach` and `fetch` are about files; see [Sending files](#sending-files). `--model` and
+`--effort` are about what the work runs on; see [Choosing a model and
+effort](#choosing-a-model-and-effort).
 
 A target is a box's label, in any case, which means that box's configured tmux session (the
 one [starred](terminal.md#the-default-session) in a pane's session dropdown); `box/session` for another session on that box; or
@@ -216,7 +221,8 @@ When the message is delivered depends on the receiving session:
 | Receiving session | What happens |
 |---|---|
 | Idle (`done` or `idle` on the dashboard) and listening | Woken at once |
-| Working | The message waits, and the session is woken about a second after the turn ends (at the next status poll with `TMUXIFIER_AGENT_WATCH=off`) |
+| Working, in a turn | The message waits, and the session is woken about a second after the turn ends (at the next status poll with `TMUXIFIER_AGENT_WATCH=off`) |
+| Working, but its turn is over and only a subagent or a background command still runs | Woken at once, and that work goes on. `tmx who` shows such a session as `working (can answer)` (see [Long work](#long-work-the-agent-stays-free-to-answer)) |
 | Blocked on a prompt | The message waits. Nothing is typed and nothing is answered |
 | Running an agent but not listening | The message waits, the sender is told `not listening`, and `tmx inbox` in that session reads it |
 | Not running an agent | The send is refused. A bare box name on a box you allowed to start an agent starts one instead (see [below](#starting-an-agent-on-a-box-that-has-none)) |
@@ -271,6 +277,68 @@ and the marks the command had. A `tmx` run there speaks for the pane that variab
 refuses, instead of for its own pane. Run `unset TMUXIFIER_MAIL_PANE OPENCODE OPENCODE_TERMINAL`
 in such a shell first.
 
+## Long work: the agent stays free to answer
+
+No message reaches an agent in the middle of a turn. An agent that worked on a task for an hour in
+one turn could not say how it was going for an hour. So a message that gives work, and the skill
+behind it, tell the receiving agent to act as the one that hands work out on its box. When the
+work will take more than a minute or two, or means debugging, building or testing, it:
+
+1. replies that it has started, and what the work runs on (`tmx reply --progress`);
+2. starts a **background subagent** for the work, and ends its own turn;
+3. answers whatever arrives meanwhile, from a progress file the subagent keeps;
+4. checks the result when the subagent is done, and sends one report.
+
+Nothing new appears on the box: the subagent runs inside the same Claude Code or OpenCode session.
+On the dashboard the session keeps reading `working` until the subagent is done, and the usual
+"finished a turn" notification comes then. A short task or a question is still done directly.
+
+- **A permission prompt of the subagent is still yours.** The session shows as **blocked** until
+  you answer it, and a sender who asks reads `waiting on its operator`. A command you approve still
+  reads as blocked until it finishes, and messages wait that long.
+- **One subagent at a time changes a project.** The agent is told to start a second one beside it
+  only for work that just reads.
+- **Ending the session ends the subagent too.** What it had already written stays in the project.
+  The agent that gave the work gets a note (see [below](#when-the-other-agent-goes-quiet)).
+- **A `--progress` reply is not the answer.** The sender's `tmx wait` then reads `no report yet`, the
+  thread stays under **In progress**, and the notes about an agent that goes quiet still come. An
+  agent that leaves the option out has answered, as far as Tmuxifier can tell.
+- It is the agent that decides, from what it is told. An agent can still do long work in one turn,
+  and a message then waits as before.
+
+### Choosing a model and effort
+
+The agent that starts a subagent picks what it runs on by how much judgement the work needs: a
+small model for fixed steps, a middle one for well-described work that a test can check, its own
+model for anything unclear or hard to undo. It never goes above its own model by itself.
+
+The agent that **sends** the work can choose instead:
+
+```
+tmx send --model haiku --effort low billing "Run the full test suite and list what fails."
+```
+
+| Option | Values |
+|---|---|
+| `--model` | `haiku`, `sonnet`, `opus` |
+| `--effort` | `low`, `medium`, `high` |
+
+Either can be given alone, and both go before the target. What happens depends on who gets the
+message:
+
+- **An agent already running** keeps its own model, and is asked to start the subagent for this work
+  with yours. `tmx read` and the Messages drawer show `asked for haiku, low effort`.
+- **A new agent** (`--fresh`, or a box with none) is started with them, for as long as it lives.
+  They show `runs on haiku, low effort`.
+
+A choice can cost more than the receiving agent would have picked: a box that may send to another
+can ask for `opus` at `high` there. Models and efforts above those cannot be asked for. A box whose
+account cannot use a model falls back to one it can, as Claude Code does everywhere. You can also
+just say it: "ask billing to run its tests, on a small model".
+
+Both parts need the new hook, `tmx` and skill: rerun setup on every box that takes part and restart
+its agents. Until then a box works as it did before, and refuses `--model`.
+
 ## When the other agent goes quiet
 
 An agent that has sent work waits for the reply: `tmx wait` holds for a while, then the skill has
@@ -279,8 +347,8 @@ replying, or exits, nothing would ever come. So Tmuxifier itself tells the agent
 thread, once, with a **note** from Tmuxifier.
 
 There are two notes, both only for the agent that **started** the thread, about the newest message
-it sent there, while the other side has posted nothing after it and the message is less than
-24 hours old:
+it sent there, while the other side has posted nothing after it but `--progress` replies and the
+message is less than 24 hours old:
 
 | Note | When |
 |---|---|
@@ -660,7 +728,7 @@ is never typed into the terminal.
 ### Asking for a fresh worker: `--fresh` and `--project`
 
 ```
-tmx send [--fresh [--project <name>]] <box> ["text"]
+tmx send [--fresh [--project <name>]] [--model <m>] [--effort <e>] <box> ["text"]
 ```
 
 `tmx who` lists, after the sessions, each box the agent may send to that can start an agent, with
@@ -681,7 +749,10 @@ $ tmx wait t-4hq8w2xe
   before the target`) and sends nothing, rather than sending `--fresh` as the message.
 - `--project` needs `--fresh`, and the name has to be one `tmx who` lists. `--fresh` takes a box
   name, never `box/session`.
-- An agent names a box and at most a project. It cannot choose a folder, a command or a flag.
+- `--model` and `--effort` start the worker with that model and effort (see [Choosing a model and
+  effort](#choosing-a-model-and-effort)). Without them it starts as the box's own Claude Code does.
+- An agent names a box and at most a project, a model and an effort, each from a fixed list. It
+  cannot choose a folder, a command or any other flag.
 
 Boxes set up before this feature have the older `tmx` and skill. A plain `tmx send billing`
 needs nothing new on the sending box, but `--fresh` does: set the sending box up again and
@@ -1409,7 +1480,12 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   thread is deleted: nothing traces a file longer than its thread. Nothing scans a file's content for
   malware or secrets.
 - **A busy or blocked session is never interrupted.** Mail waits for the turn to end or for you
-  to answer the prompt. There is no way to deliver into a running turn.
+  to answer the prompt. There is no way to deliver into a running turn. An agent that handed the
+  work to a subagent and ended its turn is not busy in this sense: see [Long
+  work](#long-work-the-agent-stays-free-to-answer).
+- **A subagent that runs for more than two hours** is no longer counted: its session reads idle
+  while it still works, so its sender may get an "ended its turn" note, and a worker that closes
+  when idle can be closed under it.
 - **One machine added as two boxes.** If both box records reach it over the same SSH connection
   (the same host, port and user after `~/.ssh/config`), only the first of them in your box list
   that has a switch on can message; the other one's status reads `Socket not connected: shares a
@@ -1479,8 +1555,6 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   open and that recent, the new thread is refused (`refused: the mail store is full, …`) and listed under **Refused** until one has
   been idle for an hour; replies in existing threads are not affected. The same clean-up runs
   when Tmuxifier starts and once a day, along with deleting threads idle for 30 days.
-- **A mail-started turn that ends while a subagent's permission dialog is open** reads as
-  working, not blocked, until the dialog is answered.
 - **Notes are one per silence and only for the agent that started a thread.** A lead that asks
   again and is ignored again, or whose silent receiver then exits, gets no second note (a worker
   that is gone always gets its note with the close); an

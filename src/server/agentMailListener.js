@@ -446,8 +446,9 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
       }
       case 'reply': {
         const me = caller();
+        const progress = oneOf(params, 'progress', ['1']) !== undefined;
         const files = fileIdsOf(params);
-        return text(await hub.reply(me, id, one(params, 'body') ?? '', { files }));
+        return text(await hub.reply(me, id, one(params, 'body') ?? '', { files, progress }));
       }
       case 'download': {
         const me = caller();

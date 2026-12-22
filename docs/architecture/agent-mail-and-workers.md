@@ -164,7 +164,9 @@ listener.
   viewer)`: for a participant (`tmx wait`'s lines) it is about the newest message **that side**
   sent, `nothing new since the last reply` when the other side's newest message has reached it;
   for `'operator'` (the browser) it is the thread's newest message, worded `reported-back` when that
-  is a report the starter has (`threadPhase`). Notes are skipped in both, so a
+  is a report the starter has (`threadPhase`). A reply the peer marked `progress` (`tmx reply
+  --progress`: "started") is no answer: the lead's line stays about its own message, `no report yet`.
+  Notes are skipped in both, so a
   note never reads as an answer. A delivered, unanswered message says what its receiver is doing
   (`receiverState`: the `handedPane`'s mark while it names the session, else the session's
   summary): a live note after a starter's message (`judgedAs`) gives `delivered-turn-ended` /
@@ -304,8 +306,8 @@ listener.
   a worker close).
 - `agentMailWatch.js` — pure rules for judging a silent or absent receiver; no I/O, no clock of its
   own, imports nothing from the hub (which imports it). `watchedMessage(thread, now)` (the newest
-  message the starter sent, while the peer has not posted after it, under `NOTE_WATCH_MS` = 24 h;
-  a note does not end the watch), `noteAllowed(thread)` (false while any non-dropped note stands
+  message the starter sent, while the peer has not answered it, under `NOTE_WATCH_MS` = 24 h;
+  neither a note nor a reply marked `progress` ends the watch), `noteAllowed(thread)` (false while any non-dropped note stands
   after the peer's last post, whatever its kind), `judgedAs(thread, m)` (the kind of the newest live
   note after `m`, else null), `receiverState({ marks, panes, session, pane })` (`unknown`,
   `absent`, `unmarked` for an agent pane with no mark, or the state: the given pane's while its mark
@@ -326,7 +328,7 @@ listener.
   table is its header (GET params in the query, POST params only as form fields, a repeated
   parameter refused); every parameter is allowlisted before any hub call (`POST /v1/threads`'s
   optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400; its optional `model` and `effort`
-  are words of `AGENT_MODELS` and `AGENT_EFFORTS`, else 400; `files` on a send or reply is
+  are words of `AGENT_MODELS` and `AGENT_EFFORTS`, else 400; a reply's optional `progress` is `1`, else 400; `files` on a send or reply is
   1-5 distinct `FILE_ID_RE` ids, else 400); 64 open / 32 held
   requests, then 503; a request that is not a file is refused over 256 KiB (413), and a wait
   names at most 16 threads (400). Files: `POST /v1/files` is dispatched before any body is read and streams

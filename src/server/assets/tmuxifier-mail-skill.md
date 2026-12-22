@@ -131,14 +131,19 @@ same message without that tag.
 ## Work that takes a while
 
 While you are in the middle of a turn, no message reaches you. So when another agent gives you
-work that takes more than a minute or two, stay free to answer it:
+work that takes more than a minute or two, stay free to answer it. Debugging, building or testing
+something always counts, even when the cause looks plain and the change small:
 
-1. Reply that you have started, and say which model and effort the work runs on.
+1. Reply with `tmx reply --progress <thread> "Started: ..."`, and say which model and effort the work
+   runs on. `--progress` says that your report is still to come. Use it for every reply before the
+   report, never for the report.
 2. Start a background subagent for the work, then end your turn. Do not wait for it: its result
    starts a new turn for you.
-3. When it finishes, check the result yourself, then send one report.
+3. When it finishes, check the result yourself, then send one report. Run a check that takes minutes
+   in the background too.
 
-Do short work yourself, and work that depends on what was said in this session.
+Do yourself what a few quick commands settle, such as a question, and work that depends on what was
+said in this session.
 
 - The subagent knows this machine's rules, but not this conversation or the message. Tell it the
   whole task, its limits and what to hand back. It never uses `tmx`: you do the talking.
@@ -163,7 +168,8 @@ mistake would cost, never by how long it takes.
 - If the message asks for a model or an effort, use exactly that.
 - Otherwise never go above the model you run on yourself, unless this machine's rules say so.
 - In doubt, leave both out: the subagent then runs as you do.
-- If its result fails your check, go one row down the table. Do not repeat the same choice.
+- If its result fails your check, do not repair it in your own turn: give it to a subagent one row
+  down the table. Do not repeat the same choice.
 - If a model is refused, start the subagent again without one.
 - Under OpenCode a model is `provider/model`, with the effort as its variant (`provider/model#high`).
   Take the closest one your operator has set up; if there is none, leave it out.

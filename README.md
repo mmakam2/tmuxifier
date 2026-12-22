@@ -255,7 +255,8 @@ holds. Each box is off until you turn on its send and receive switches and their
 Edit dialog, and the **Messages** drawer shows every thread and every refused attempt, with a
 **Stop** per thread. A message can carry up to five small files (25 MB each by default), which
 rest on the Tmuxifier host, reach a box only when the agent there fetches them, and are listed in
-the drawer's **Files** tab. Setup with Claude Code or OpenCode ticked installs the command and a
+the drawer's **Files** tab. An agent given long work hands it to a subagent in its own session, so it
+can still answer while the work runs, and the sender can pick the model and effort. Setup with Claude Code or OpenCode ticked installs the command and a
 skill, plus Claude Code's hooks or the OpenCode plugin. A box you allow can also start a Claude Code of
 its own when a message arrives and none is running, or when you pick **Start Claude** in a pane's
 session picker. Turning it on, what the agents do, and the limits of this first version are in

@@ -1332,3 +1332,25 @@ describe('agentMailStore: what a sender asked the work to run on', () => {
     }
   });
 });
+
+describe('agentMailStore: a progress reply', () => {
+  const A = { boxId: 'o', session: 'main' };
+  const B = { boxId: 'b', session: 'main' };
+  test('is kept on the message and across a restart, for the peer only; anything but true on disk is dropped', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'do it' });
+    expect(() => s.addMessage(t.id, { from: 'starter', body: 'x', progress: true })).toThrow(/progress/);
+    expect(() => s.addMessage(t.id, { from: 'peer', body: 'x', progress: 'yes' })).toThrow(/progress/);
+    expect(s.addMessage(t.id, { from: 'peer', body: 'started', progress: true }).progress).toBe(true);
+    expect(Object.hasOwn(s.addMessage(t.id, { from: 'peer', body: 'done' }), 'progress')).toBe(false);
+    await s.whenIdle();
+    const file = thFile(t.id);
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    doc.messages[2].progress = 'maybe';
+    fs.writeFileSync(file, JSON.stringify(doc));
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id).messages.map((m) => m.progress)).toEqual([undefined, true, undefined]);
+  });
+});

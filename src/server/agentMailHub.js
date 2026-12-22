@@ -26,7 +26,7 @@ import {
 //                                  the caller's send switch, then the target, the policy and
 //                                  room in the store; new thread, first message queued. May
 //                                  start a worker for it (below). `files`: staged file ids (Files)
-//   reply(caller, threadId, body, { files })
+//   reply(caller, threadId, body, { files, progress })
 //                                  a post by a participant
 //   stageFile(caller, { name, size }, readable)
 //                                  an upload: the file is staged for the caller (Files, below)
@@ -990,12 +990,17 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return firstWaiter(recipient, marksOf(recipient.boxId)) !== null ? statusPhrase('queued') : statusPhrase('queued-not-listening', { who });
   }
 
+  // Has the other agent said, since the starter's message `m`, that the work is under way?
+  function saidStarted(thread, m) {
+    return thread.messages.slice(thread.messages.findIndex((x) => x.id === m.id) + 1).some((x) => x.progress === true);
+  }
+
   // Where a delivered message stands (header: the status line): judged by a note, else what its
   // receiver is doing, else plain "no reply yet".
   function deliveredStatus(thread, m, boxes) {
     const seconds = Math.max(0, Math.floor((now() - (m.deliveredAt ?? m.at)) / 1000));
     const receiver = thread[otherSide(m.from)];
-    const ctx = { who: nameOf(boxes, receiver), seconds };
+    const ctx = { who: nameOf(boxes, receiver), seconds, started: saidStarted(thread, m) };
     // Notes judge only what the starter sent: a note is addressed to the starter, about the peer.
     const judged = m.from === 'starter' ? judgedAs(thread, m) : null;
     if (judged === 'turn-ended') return statusPhrase('delivered-turn-ended', ctx);
@@ -1044,7 +1049,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (!last) return statusPhrase('queued');
     if (!side && threadPhase(thread).reportedAt !== null) return statusPhrase('reported-back', { who: nameOf(boxes, thread.peer) });
     if (!side || last.from === side) return messageStatus(thread, last, boxes);
-    if (last.state === 'delivered' || last.state === 'handed') return statusPhrase('nothing-new');
+    // A progress reply leaves the viewer's own message waiting for its report.
+    if ((last.state === 'delivered' || last.state === 'handed') && !last.progress) return statusPhrase('nothing-new');
     const mine = messages.findLast((m) => m.from === side);
     return messageStatus(thread, mine ?? last, boxes);
   }
@@ -1153,11 +1159,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // Was the starter's message a note is about (the newest one before the note) delivered?
-  function judgedDelivered(thread, note) {
+  // The starter's message a note is about: the newest one before the note.
+  function judgedMessage(thread, note) {
     const at = thread.messages.findIndex((x) => x.id === note.id);
-    const about = thread.messages.slice(0, Math.max(0, at)).findLast((x) => x.from === 'starter' && x.kind !== 'note');
-    return about?.state === 'delivered';
+    return thread.messages.slice(0, Math.max(0, at)).findLast((x) => x.from === 'starter' && x.kind !== 'note');
   }
 
   // The text that shows entry `m` of `thread` to the participant on `side`, `from` being the other
@@ -1170,10 +1175,11 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       // then it is worded as a worker's. `delivered` reads the starter's message as it is now: one a
       // close dropped was never delivered, as the note must say.
       const worker = thread.state !== 'open' && thread.reason === WORKER_ENDED_REASON;
-      const ctx = { note: m.note, who: from, threadId: thread.id, delivered: judgedDelivered(thread, m), worker };
+      const about = judgedMessage(thread, m);
+      const ctx = { note: m.note, who: from, threadId: thread.id, delivered: about?.state === 'delivered', started: Boolean(about) && saidStarted(thread, about), worker };
       return use === 'wake' ? noteWake({ messageId: m.id, ...ctx }) : noteText(ctx);
     }
-    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, ask: m.ask };
+    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, ask: m.ask, progress: m.progress };
     if (use === 'wake') return wakeText(item);
     if (use === 'inbox') return renderInbox([item]);
     return renderReply(item);
@@ -1483,16 +1489,16 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return { ok: true, threadId: thread.id, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };
   }
 
-  async function reply(caller, threadId, rawBody, { files: ids = [] } = {}) {
+  async function reply(caller, threadId, rawBody, { files: ids = [], progress = false } = {}) {
     const me = callerOf(caller);
     if (!me) return badCaller();
-    const { taken, ...out } = await replyFrom(me, threadId, rawBody, ids);
+    const { taken, ...out } = await replyFrom(me, threadId, rawBody, ids, progress);
     if (!out.ok) await letGo(me, ids, taken);
     return out;
   }
 
   // reply for a valid caller. A refusal may carry `taken` (letGo).
-  async function replyFrom(me, threadId, rawBody, ids) {
+  async function replyFrom(me, threadId, rawBody, ids, progress) {
     const early = idsProblem(ids);
     if (early) return refuse(me, threadId, early);
     const boxes = await boxesNow();
@@ -1516,7 +1522,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const n of thread.messages) {
       if (n.kind === 'note' && UNDELIVERED.includes(n.state)) store.setMessageState(thread.id, n.id, 'dropped');
     }
-    const m = store.addMessage(thread.id, { from: side, body, files: got.entries });
+    // Only the side that reports can say that its report is still to come.
+    const m = store.addMessage(thread.id, { from: side, body, files: got.entries, progress: progress === true && side === 'peer' ? true : undefined });
     if (side === 'starter') watching.add(recipient.boxId, recipient.session, thread.id);
     queued(recipient, thread.id, boxes, policies);
     return { ok: true, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };

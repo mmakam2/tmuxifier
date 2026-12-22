@@ -182,6 +182,26 @@ describe('tmx: user commands', () => {
     expect(r.stderr).toBe(`${refusalText('unknown-box', { target: 'nowhere' })}\n`);
   });
 
+  test('reply --progress marks the reply; misplaced or repeated it is one line and no request', async () => {
+    await listener.listen();
+    const id = threadOf((await run(['send', 'billing', 'long work'])).stdout);
+    const me = h.hub.reply; const seen = [];
+    h.hub.reply = (...a) => { seen.push([a[1], a[2], a[3].progress]); return me(...a); };
+    expect((await run(['reply', '--progress', id, 'started'])).code).toBe(0);
+    expect((await run(['reply', id, 'and'])).code).toBe(0);
+    expect((await run(['reply', id, '--progress is an option'])).code).toBe(0);
+    expect(seen).toEqual([[id, 'started', true], [id, 'and', false], [id, '--progress is an option', false]]);
+    for (const [args, message] of [
+      [['reply', '--progress', '--progress', id, 'x'], '--progress is given more than once'],
+      [['reply', id, '--progress'], 'options come before the thread id'],
+      [['reply', id, '--progress', 'x'], 'options come before the thread id'],
+    ]) {
+      const r = await run(args);
+      expect([r.code, r.stdout, r.stderr], args.join(' ')).toEqual([2, '', `tmx: ${message}\n`]);
+    }
+    expect(seen).toHaveLength(3);
+  });
+
   test('wait prints the reply; wait -t 1 with no reply prints the status lines and exits 0', async () => {
     await listener.listen();
     const id = threadOf((await run(['send', 'billing', 'what is 6*7?'])).stdout);
@@ -270,9 +290,10 @@ describe('tmx: user commands', () => {
       expect(all[at + 2]).toBe(`${' '.repeat(37)}--fresh starts a new agent on the box`);
       expect(all[at + 3]).toBe(`${' '.repeat(37)}--model haiku|sonnet|opus, --effort low|medium|high: what the`);
       expect(all[at + 4]).toBe(`${' '.repeat(37)}work runs on there`);
-      const reply = all.indexOf('  tmx reply [--attach <path>]... <thread> ["text"]');
+      const reply = all.indexOf('  tmx reply [--progress] [--attach <path>]... <thread> ["text"]');
       expect(reply).toBeGreaterThan(at);
       expect(all[reply + 1]).toBe(`${' '.repeat(37)}answer, or ask a question back`);
+      expect(all[reply + 2]).toBe(`${' '.repeat(37)}--progress: the report is still to come`);
       // the descriptions share one column
       expect(all.find((l) => l.startsWith('  tmx who ')).indexOf('who this')).toBe(37);
       expect(all.find((l) => l.startsWith('  tmx fetch ')).indexOf('download a file a message carries; prints where it is')).toBe(37);

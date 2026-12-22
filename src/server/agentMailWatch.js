@@ -8,9 +8,10 @@ import { agentKindOf } from './agentKind.js';
 //
 //   watchedMessage(thread, now)      the one message of an open thread the hub watches: the newest
 //                                    the lead (the thread's starter) sent, while the other agent
-//                                    has not posted after it and it is under NOTE_WATCH_MS old. A
+//                                    has not answered it and it is under NOTE_WATCH_MS old. A
 //                                    note is Tmuxifier's own entry, never the other agent's word,
-//                                    so it does not end the watch.
+//                                    and a progress reply ("started") says itself that the report is
+//                                    still to come, so neither ends the watch.
 //   noteAllowed(thread)              once per silence: false while any note that is not dropped
 //                                    stands after the other agent's last post, whatever its kind
 //                                    (a `turn-ended` note blocks an `agent-gone` one and the
@@ -68,7 +69,7 @@ import { agentKindOf } from './agentKind.js';
 //
 // The phase of a thread (finished threads design, 2026-12-22). Nothing ever says that an exchange is
 // over, so it is derived: a thread is `finished` once it is closed, or once its newest message is a
-// report (the other agent's) that its lead received FINISHED_AFTER_MS ago or more; everything else is
+// report (the other agent's, not a progress reply) that its lead received FINISHED_AFTER_MS ago or more; everything else is
 // `active`, a lead's message nobody answered included, however old. `reportedAt` is when that report
 // was delivered (its own time when the record has no `deliveredAt`), null for a thread that is closed
 // or whose newest message is not a delivered report. Notes are not messages here. It is a guess, only
@@ -86,6 +87,8 @@ const STATE_RANK = Object.assign(Object.create(null), { blocked: 0, working: 1, 
 const messagesOf = (thread) => (Array.isArray(thread?.messages) ? thread.messages : []);
 // A word of the other agent: anything it posted but Tmuxifier's own notes.
 const isAgentReply = (m) => m.from === 'peer' && m.kind !== 'note';
+// An answer to the lead: a word of the other agent that does not say more is to come.
+const isAnswer = (m) => isAgentReply(m) && m.progress !== true;
 
 export function watchedMessage(thread, now) {
   if (thread?.state !== 'open') return null;
@@ -93,7 +96,7 @@ export function watchedMessage(thread, now) {
   // From the end: whatever is seen before the newest starter message comes after it.
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (isAgentReply(m)) return null;
+    if (isAnswer(m)) return null;
     if (m.from === 'starter') return now - m.at < NOTE_WATCH_MS ? m : null;
   }
   return null;
@@ -155,7 +158,7 @@ export function waitingOnOther(threads, me, now) {
 export function threadPhase(thread, now) {
   if (thread?.state !== 'open') return { phase: 'finished', reportedAt: null };
   const last = messagesOf(thread).findLast((m) => m.kind !== 'note');
-  if (!last || !isAgentReply(last) || last.state !== 'delivered') return { phase: 'active', reportedAt: null };
+  if (!last || !isAnswer(last) || last.state !== 'delivered') return { phase: 'active', reportedAt: null };
   const reportedAt = last.deliveredAt ?? last.at;
   return { phase: now - reportedAt >= FINISHED_AFTER_MS ? 'finished' : 'active', reportedAt };
 }
