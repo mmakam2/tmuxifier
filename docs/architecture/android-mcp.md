@@ -50,15 +50,18 @@ cert additively whenever the resolved URL is this repo's endpoint), `tokenFile.j
 untrusted data. `scripts/mcp-enroll.js` (`npm run mcp-enroll`) posts `/api/devices/enroll` and
 writes the token file (`{ id, name, token, url, enrolledAt }`; `config.js` reads the `url` back),
 after proving it can write there: a pairing code works once. Full-stack test:
-`test/helpers/mcpStdio.js`'s `spawnMcp`, which runs a copy of the source with a home of its own,
+`test/helpers/mcpStdio.js`'s `spawnMcp`, which runs a copy of the source with a home of its own (a preload answers
+`os.userInfo()`),
 because started from the checkout the entry point would move the operator's own token.
 
 `tokenFile.js` owns the token's place, `~/.config/tmuxifier/<checkout name>-<8 hex of the SHA-256 of
-its real path>/mcp-token.json` (`0600` in `0700` folders, `XDG_CONFIG_HOME` ignored), and the move
+its real path>/mcp-token.json` (`0600` in `0700` folders; the home is the passwd entry's, so neither `$HOME` nor
+`XDG_CONFIG_HOME` moves it), and the move
 there from `data/mcp-token.json`, where earlier releases kept it and the sandboxed server can read
 it. `settleTokenFile` runs at every start and after an enrollment: the old file is deleted only once
 the new one is in place; of two usable files the later `enrolledAt` stays (a tie or a missing date
 keeps the new one, and so does a fresh enrollment); an unusable old file is left alone; one owned by
-another account, or a home that cannot be written, means the old file is used where it is. It reads
+another account, or a home that is missing or cannot be written, means the old file is used where it
+is, with a line on stderr at every start. It reads
 the old file before the new one, so that servers starting together never miss both. Tests:
 `test/mcpTokenFile.test.js`.

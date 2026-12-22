@@ -40,7 +40,10 @@ export function spawnMcp({ env = {}, cwd = process.cwd(), home: givenHome, files
   const home = givenHome ?? tmp('tmuxifier-mcphome-');
   // Nothing the runner exports for its own Tmuxifier may reach the child.
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('TMUXIFIER_')));
-  const child = spawn(process.execPath, [path.join(root, 'src/mcp/index.js')], {
+  // The token's place comes from the account's passwd entry, not from HOME, so
+  // the child is given another entry before the entry point loads.
+  const preload = `import os from 'node:os'; const real = os.userInfo; os.userInfo = (o) => ({ ...real(o), homedir: ${JSON.stringify(home)} });`;
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, path.join(root, 'src/mcp/index.js')], {
     cwd, env: { ...inherited, HOME: home, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   child.once('exit', () => {

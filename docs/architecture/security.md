@@ -168,8 +168,12 @@ which is in the service user's home (`src/mcp/tokenFile.js`), a folder the unit 
 `PrivateUsers=true` closing the way around. That holds for a read and for nothing more: code
 running in the server with the host access block can start a process that reads the home, a digest
 written into `devices.json` is still a device token, a token put in `.env` as `TMUXIFIER_MCP_TOKEN`
-is readable, and so are a `data/mcp-token.json` from an earlier release until the MCP server next
-starts and any copy of it. An install without the sandbox hides nothing. With the block it can still write `~/.ssh` through
+is readable, and so are a `data/mcp-token.json` from an earlier release until the MCP server moves
+it (it does not move another account's file, nor when the home cannot be written, and says so at
+every start) and any copy of it. A write into `data/` can still plant such a file: dated later than
+the real one it replaces it, and names the address the MCP server then talks to. A home outside
+`/home` and `/root` is not hidden by `ProtectHome=`, and an install without the sandbox hides
+nothing. With the block it can still write `~/.ssh` through
 the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
 stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can
 rewrite its own `data/known_hosts`. It can write `vendor/whisper`, a

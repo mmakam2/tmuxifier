@@ -2,7 +2,6 @@
 // tmuxifier -- node /path/to/tmuxifier/src/mcp/index.js`. stdout is the
 // protocol stream; every diagnostic goes to stderr.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../server/config.js';
@@ -12,7 +11,7 @@ import { createMcpServer } from './mcpServer.js';
 import { createApiClient, trustBundle } from './apiClient.js';
 import { createToolRegistry } from './tools.js';
 import { resolveMcpConfig } from './config.js';
-import { settleTokenFile } from './tokenFile.js';
+import { accountHome, settleTokenFile } from './tokenFile.js';
 
 console.log = (...args) => console.error(...args); // stdout discipline, before anything can print
 
@@ -21,7 +20,7 @@ console.log = (...args) => console.error(...args); // stdout discipline, before 
 // found from the module, never from process.cwd(). Overridable for tests.
 export const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-export async function main({ env: envIn = process.env, cwd = REPO_ROOT, home = os.homedir(), stdin = process.stdin, stdout = process.stdout, log = (m) => process.stderr.write(`${m}\n`) } = {}) {
+export async function main({ env: envIn = process.env, cwd = REPO_ROOT, home = accountHome(), stdin = process.stdin, stdout = process.stdout, log = (m) => process.stderr.write(`${m}\n`) } = {}) {
   // One env map for both resolvers: loadConfig folds in <cwd>/.env itself, so
   // passing raw process.env to resolveMcpConfig left the TMUXIFIER_MCP_* knobs
   // documented in .env.example working for the enroll CLI but not for this one.

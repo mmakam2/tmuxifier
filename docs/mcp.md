@@ -36,8 +36,11 @@ telling you to re-enroll. Like every device token it never expires, and neither 
 ### Coming from an earlier release
 
 Earlier releases kept the token in `data/mcp-token.json`. The MCP server moves it to the new place
-the next time a client starts it, and deletes the old file; you do nothing. It says so on stderr, as
-it does when it cannot (the home is not writable, say), and then goes on using the old file.
+the next time a client starts it, and deletes the old file; you do nothing. It says so on stderr.
+When it cannot move the file it goes on using it and says that instead, at every start: the home is
+not writable, or the file belongs to another account than the one running the MCP server. The token
+is then still in the server's sight. In the second case, enroll as the account that runs the MCP
+server, revoke the old device, and delete `data/mcp-token.json`.
 
 **Enroll again once, and revoke the old device.** The old token was readable by the server for as
 long as it was in `data/`, and a backup of `data/` still holds it. After going back to an earlier

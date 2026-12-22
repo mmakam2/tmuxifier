@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { OLD_TOKEN_FILE, tokenFilePath, writeTokenRecord, settleTokenFile } from '../src/mcp/tokenFile.js';
+import { OLD_TOKEN_FILE, accountHome, tokenFilePath, writeTokenRecord, settleTokenFile } from '../src/mcp/tokenFile.js';
 
 let base, root, home, NEW, OLD, logs;
 const log = (m) => logs.push(m);
@@ -120,15 +120,66 @@ test.skipIf(process.getuid() === 0)('an old file that cannot be deleted: the new
   } finally { fs.chmodSync(path.dirname(OLD), 0o700); }
 });
 
-test('a file owned by another account is used where it is', () => {
-  put(OLD, { token: 'old', enrolledAt: T2 });
+test('a file owned by another account is used where it is, and every start says so', () => {
+  put(OLD, { token: 'sekret', enrolledAt: T2 });
   const uid = process.getuid() + 1;
-  expect(settle({ uid })).toEqual({ record: { token: 'old', enrolledAt: T2 }, file: OLD });
+  expect(settle({ uid })).toEqual({ record: { token: 'sekret', enrolledAt: T2 }, file: OLD });
   expect(fs.existsSync(NEW)).toBe(false);
   expect(fs.existsSync(OLD)).toBe(true);
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toMatch(/belongs to another account/);
+  expect(logs[0]).toContain(OLD_TOKEN_FILE);
+  expect(logs[0]).not.toContain('sekret');
   put(NEW, { token: 'new', enrolledAt: T1 });
-  expect(settle({ uid })).toEqual({ record: { token: 'new', enrolledAt: T1 }, file: NEW });
+  for (const justEnrolled of [false, true]) {
+    logs = [];
+    expect(settle({ uid, justEnrolled })).toEqual({ record: { token: 'new', enrolledAt: T1 }, file: NEW });
+    expect(fs.existsSync(OLD)).toBe(true);
+    expect(logs).toHaveLength(1);
+  }
+});
+
+test('whose file it is, is judged against the account this runs as', () => {
+  put(OLD, { token: 'old' });
+  const spy = vi.spyOn(process, 'getuid').mockReturnValue(process.getuid() + 1);
+  try { expect(settle().file).toBe(OLD); } finally { spy.mockRestore(); }
   expect(fs.existsSync(OLD)).toBe(true);
+});
+
+test.skipIf(process.getuid() === 0)('an old file that cannot be read is not called empty', () => {
+  put(OLD, { token: 'old' }); fs.chmodSync(OLD, 0o000);
+  expect(settle()).toEqual({ record: null, file: NEW });
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toMatch(/cannot be read \(EACCES\)/);
+});
+
+// A client may start the server with a HOME of its own (a sandboxed app, a test
+// harness). The token must not follow it there.
+test('the home is the account\'s own, whatever $HOME says', () => {
+  const before = process.env.HOME;
+  try {
+    for (const h of ['', 'relative', path.join(base, 'other')]) {
+      process.env.HOME = h;
+      expect(accountHome()).toBe(os.userInfo().homedir);
+    }
+    const spy = vi.spyOn(os, 'userInfo').mockImplementation(() => { throw new Error('no passwd entry'); });
+    try {
+      expect(accountHome()).toBe(path.join(base, 'other'));
+      process.env.HOME = ''; expect(accountHome()).toBe(null);
+    } finally { spy.mockRestore(); }
+  } finally { process.env.HOME = before; }
+});
+
+test.each([null, '', 'relative/home'])('with no usable home (%s) nothing moves and nothing is written', (bad) => {
+  expect(settle({ home: bad })).toEqual({ record: null, file: OLD });
+  put(OLD, { token: 'sekret' });
+  logs = [];
+  expect(settle({ home: bad })).toEqual({ record: { token: 'sekret' }, file: OLD });
+  expect(fs.existsSync(OLD)).toBe(true);
+  expect(fs.existsSync('relative')).toBe(false);
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).not.toContain('sekret');
+  expect(() => tokenFilePath({ root, home: bad })).toThrow(/no home folder/);
 });
 
 test('justEnrolled: the new file wins even against a later date, and the old file goes', () => {

@@ -411,7 +411,9 @@ says what the sandbox stops and what it leaves open.
 Run Tmuxifier as a long-lived **systemd** service. A deployment is just a checkout of the repo
 plus the sample unit at [deploy/tmuxifier.service](deploy/tmuxifier.service), which runs the
 server as a non-root user inside a systemd sandbox. Config (`.env`), certs (`tls/`), and state
-(`data/`) all stay inside the repo folder, so `git pull` never touches your secrets. An install
+(`data/`) all stay inside the repo folder, so `git pull` never touches your secrets (the
+[MCP server](docs/mcp.md)'s own token is the exception: it is kept in the user's home, out of the
+server's sight). An install
 that already runs as root keeps working unchanged; moving to the sandboxed unit is opt-in.
 
 **Recommended way to publish it: a Cloudflare tunnel.** Keep the server on `127.0.0.1` and put

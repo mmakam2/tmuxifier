@@ -68,6 +68,10 @@ fails, the message names the device to revoke. Success prints the full path.
 
 **Precedence.** Unchanged: environment, then the file.
 
+**Added after the review.** The home is the account's own, from its passwd entry, not `$HOME`: a
+client with a HOME of its own would have taken the only copy there. With no usable home nothing
+moves. A file owned by another account is not moved either. Both are said on stderr at every start.
+
 ## What the operator does
 
 Nothing is required. Recommended once: enroll again and revoke the old device in Settings →

@@ -137,13 +137,16 @@ test('an enrolled checkout moves its token at start and answers with it', async 
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${srv.address().port}`;
-  const mcp = spawnMcp({ files: { 'data/mcp-token.json': JSON.stringify({ token: 'tok', url }) } });
+  // HOME points elsewhere, as a client with a home of its own would have it.
+  const elsewhere = await tmpdir();
+  const mcp = spawnMcp({ env: { HOME: elsewhere }, files: { 'data/mcp-token.json': JSON.stringify({ token: 'tok', url }) } });
   try {
     expect(await mcp.call('list_boxes')).toEqual({ content: [{ type: 'text', text: 'no boxes' }] });
     const file = tokenFilePath({ root: mcp.root, home: mcp.home });
     expect(JSON.parse(fsSync.readFileSync(file, 'utf8'))).toEqual({ token: 'tok', url });
     expect(fsSync.existsSync(path.join(mcp.root, 'data/mcp-token.json'))).toBe(false);
     expect(mcp.stderr()).toContain(`moved the token from data/mcp-token.json to ${file}`);
+    expect(fsSync.readdirSync(elsewhere)).toEqual([]);
   } finally {
     await mcp.close();
     await new Promise((r) => srv.close(r));

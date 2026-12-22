@@ -38,7 +38,7 @@ secrets or PII is gitignored **and ships with a placeholder counterpart** in the
 (`.env` → `.env.example`; `config.json` → its keys in `docs/configuration.md`; `tls/` → steps in
 `docs/DEPLOY.md`; `data/*` → created at runtime).
 
-**Two things live outside, each because the server must not reach it.** The MCP server's device token is in
+**Two things live outside, each for its own reason.** The MCP server's device token is in
 `~/.config/tmuxifier/<install>/mcp-token.json` (`src/mcp/tokenFile.js`): the sandboxed server can
 read all of the repo folder and has no use for that token. Never put it, or a copy, back under the
 repo folder.

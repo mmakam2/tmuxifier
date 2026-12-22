@@ -5,13 +5,12 @@
 // folder). The token is shown once by the server and never again — losing the
 // file means re-enrolling. Revoke in Settings → Devices.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { httpRequest, trustBundle } from '../src/mcp/apiClient.js';
 import { resolveMcpConfig } from '../src/mcp/config.js';
-import { tokenFilePath, writeTokenRecord, settleTokenFile } from '../src/mcp/tokenFile.js';
+import { accountHome, tokenFilePath, writeTokenRecord, settleTokenFile } from '../src/mcp/tokenFile.js';
 import { loadConfig } from '../src/server/config.js';
 import { readEnvFile } from '../src/server/envFile.js';
 
@@ -106,7 +105,7 @@ async function promptHidden(question) {
 // stranger's .env and name the token's folder after it. Same rule as src/mcp/index.js.
 export const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-export async function main({ cwd = REPO_ROOT, home = os.homedir(), argv = process.argv.slice(2), log = (m) => process.stderr.write(`${m}\n`) } = {}) {
+export async function main({ cwd = REPO_ROOT, home = accountHome(), argv = process.argv.slice(2), log = (m) => process.stderr.write(`${m}\n`) } = {}) {
   const args = parseArgs(argv);
   if (args.help) { log(USAGE); return 0; }
   const file = tokenFilePath({ root: cwd, home });

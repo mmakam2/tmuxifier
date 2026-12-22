@@ -46,6 +46,10 @@ They are the only parts of that home the unit shows the server:
 The optional [passkey approval for sudo](#passkey-approval-for-sudo-optional) adds root-owned
 files outside both, under `/usr/local/lib`, `/etc` and `/var/lib`; that section lists them.
 
+The [MCP server](mcp.md), when you enroll it, keeps its device token in the home of the account that
+runs it, under `~/.config/tmuxifier/`. The server never reads it, so the unit does not bind it in,
+and a backup of the repo folder does not hold it: after a restore on another host, enroll again.
+
 **Secrets at rest live in `.env` (password hash, cookie secret, Claude OAuth token) and in three
 `data/` files sealed with AES-256-GCM: `proxmox.json`, `netbox.json`, and `services.json`.** All
 three derive their key from `TMUXIFIER_COOKIE_SECRET`, so rotating that secret makes every one of
@@ -728,10 +732,16 @@ Nor is a read of the repo folder stopped, so it is worth knowing what one gives:
 The MCP server's device token is not among them. It is in the service user's home, under
 `~/.config/tmuxifier/`, which the unit hides. Whoever has that token can do what a device can
 (Fleet commands on every box, reading panes and typing into them, setup, provisioning, power
-actions) from anywhere the app answers, until you revoke it in **Settings → Devices**. Three things
-put it back within reach of a read: a token set as `TMUXIFIER_MCP_TOKEN` in `.env`; a
-`data/mcp-token.json` from an earlier release, until the MCP server starts once and moves it; and a
-unit without `PrivateUsers=true` (next section).
+actions) from anywhere the app answers, until you revoke it in **Settings → Devices**. It is still
+within reach of a read when:
+
+- it is set as `TMUXIFIER_MCP_TOKEN` in `.env`;
+- a `data/mcp-token.json` from an earlier release is still there. The MCP server moves it the next
+  time it starts, unless the file belongs to another account or the home cannot be written; it then
+  says so on stderr and the file stays;
+- a copy or a backup of that file is in the repo folder;
+- the unit has no `PrivateUsers=true` (next section), or there is no sandbox at all;
+- the account's home is not under `/home` or `/root`, the ones `ProtectHome=` hides.
 
 #### The way around through `/proc`
 

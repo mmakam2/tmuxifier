@@ -8,9 +8,10 @@
 // PrivateUsers=true closes the way around it through /proc.
 //
 // The folder is named after the checkout's real path, so two checkouts never
-// share a token. XDG_CONFIG_HOME is ignored on purpose: an MCP client may start
-// the server with another environment than the shell that enrolled it, and both
-// must name the same file.
+// share a token. $HOME and XDG_CONFIG_HOME are ignored on purpose: an MCP
+// client may start the server with another environment than the shell that
+// enrolled it, and both must name the same file. A client with a HOME of its own
+// (a sandboxed app, a test harness) would otherwise take the only copy there.
 //
 // No token value ever goes into a log line or an error here.
 import fs from 'node:fs';
@@ -20,7 +21,19 @@ import { createHash } from 'node:crypto';
 
 export const OLD_TOKEN_FILE = 'data/mcp-token.json';
 
-export function tokenFilePath({ root, home = os.homedir() }) {
+const usableHome = (home) => typeof home === 'string' && path.isAbsolute(home);
+
+// The account's home from its passwd entry; $HOME only when there is no entry.
+// null when neither names a folder. Never throws.
+export function accountHome() {
+  for (const from of [() => os.userInfo().homedir, () => os.homedir()]) {
+    try { const home = from(); if (usableHome(home)) return home; } catch { /* no such entry */ }
+  }
+  return null;
+}
+
+export function tokenFilePath({ root, home = accountHome() }) {
+  if (!usableHome(home)) throw new Error('no home folder for this account to keep the MCP token in');
   const real = fs.realpathSync(root);
   const install = `${path.basename(real)}-${createHash('sha256').update(real).digest('hex').slice(0, 8)}`;
   return path.join(home, '.config', 'tmuxifier', install, 'mcp-token.json');
@@ -41,17 +54,17 @@ export function writeTokenRecord(file, record) {
   }
 }
 
-// { record } when usable, { missing: true } when there is no file, else
-// neither: something is there and it is not a token record.
+// { record } when usable, { missing: true } when there is no file, else what is
+// wrong with it: a file that cannot be read may well hold a live token.
 function readRecord(file) {
   let text;
   try { text = fs.readFileSync(file, 'utf8'); }
-  catch (e) { return e?.code === 'ENOENT' ? { missing: true } : {}; }
+  catch (e) { return e?.code === 'ENOENT' ? { missing: true } : { problem: `cannot be read (${e?.code || 'read failed'})` }; }
   try {
     const v = JSON.parse(text);
     if (v && typeof v === 'object' && typeof v.token === 'string' && v.token) return { record: v };
   } catch { /* not JSON */ }
-  return {};
+  return { problem: 'holds no usable token' };
 }
 
 const ownedBy = (file, uid) => {
@@ -65,20 +78,29 @@ const ownedBy = (file, uid) => {
 // once, one per client session; a process that finds no old file then knows
 // the move is finished and the new file is there. The other way round it could
 // miss both.
-export function settleTokenFile({ root, home = os.homedir(), uid = process.getuid?.(), justEnrolled = false, log = () => {} }) {
+export function settleTokenFile({ root, home = accountHome(), uid = process.getuid?.(), justEnrolled = false, log = () => {} }) {
   const oldFile = path.join(root, OLD_TOKEN_FILE);
-  const newFile = tokenFilePath({ root, home });
   const old = readRecord(oldFile);
+  if (!usableHome(home)) {
+    if (!old.missing) log(`this account has no home folder to move the token to; ${OLD_TOKEN_FILE} stays where the server can read it`);
+    return { record: old.record ?? null, file: oldFile };
+  }
+  const newFile = tokenFilePath({ root, home });
   const cur = readRecord(newFile);
   const current = { record: cur.record ?? null, file: newFile };
 
   if (old.missing) return current;
   if (!old.record) {
-    log(`${OLD_TOKEN_FILE} holds no usable token; left as it is`);
+    log(`${OLD_TOKEN_FILE} ${old.problem}; left as it is`);
     return current;
   }
-  // Another account's file: moving it into this home would take it from its owner.
-  if (!ownedBy(oldFile, uid)) return cur.record ? current : { record: old.record, file: oldFile };
+  // Another account's file: moving it into this home would take it from its
+  // owner. Said at every start, because the token is still where the server can
+  // read it.
+  if (!ownedBy(oldFile, uid)) {
+    log(`${OLD_TOKEN_FILE} belongs to another account and was not moved: the server can still read it. Enroll as the account that runs this MCP server, revoke the old device in Settings → Devices, then delete that file`);
+    return cur.record ? current : { record: old.record, file: oldFile };
+  }
 
   // Comparing with NaN is false: a missing date keeps the new file.
   const oldIsLater = Date.parse(old.record.enrolledAt) > Date.parse(cur.record?.enrolledAt);
