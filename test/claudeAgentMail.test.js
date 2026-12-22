@@ -9,6 +9,7 @@ import {
   buildAgentMailInstallScript, createAgentMailPusher,
 } from '../src/server/claudeAgentMail.js';
 import { buildAgentHooksInstallScript } from '../src/server/claudeAgentHooks.js';
+import { AGENT_EFFORTS, AGENT_MODELS } from '../src/server/agentWorkerRules.js';
 
 const TMX_ASSET = fileURLToPath(new URL('../src/server/assets/tmuxifier-mail.sh', import.meta.url));
 const SKILL_ASSET = fileURLToPath(new URL('../src/server/assets/tmuxifier-mail-skill.md', import.meta.url));
@@ -149,6 +150,19 @@ test('the skill tells an agent about starting one on a box with none (agent work
   expect(skill).toContain('--project');
   expect(skill).toContain('can start an agent');
   expect(skill).toContain('A new agent knows nothing the message does not say');
+});
+
+test('the skill says how to hand long work to a subagent, and names exactly the models and efforts a sender may ask for', async () => {
+  const skill = (await readAssets()).skill.toString('utf8');
+  const at = skill.indexOf('## Work that takes a while');
+  expect(at).toBeGreaterThan(skill.indexOf('## Messages you receive'));
+  expect(at).toBeLessThan(skill.indexOf('## Decisions and go-aheads'));
+  for (const h of ['### Choosing a model and effort', '### Choosing for the agent you send work to']) expect(skill).toContain(h);
+  expect(skill).toContain(`tmx send --model <${AGENT_MODELS.join('|')}> --effort <${AGENT_EFFORTS.join('|')}> <target> "text"`);
+  for (const word of [...AGENT_MODELS, ...AGENT_EFFORTS]) expect(skill, word).toMatch(new RegExp(`\\b${word}\\b`));
+  expect(skill).not.toMatch(/fable|xhigh|\bmax\b/i);
+  // The agent given work reads the skill for it, not only the one that sends.
+  expect(skill).toMatch(/^description: .*or when a message from another agent gives you work\./m);
 });
 
 test('the skill teaches sending a file and fetching one, with the limits and the hidden-file rule (attachments design 5.8)', async () => {

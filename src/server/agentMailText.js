@@ -29,6 +29,10 @@
 // What the work should run on. A first message may carry `ask` (the store's: `model`, `effort`, `via`).
 // An agent already running (`via: 'subagent'`) is told it in one line of the task wording; one started
 // for the message (`launch`) already runs on it, so its wake says nothing. The thread view words both.
+//
+// Long work. No message reaches an agent in the middle of a turn, so whoever is given work is told
+// (DELEGATE) to hand anything long to a background subagent and end its turn; the box's skill holds the
+// how. Only the two wordings that give work say it: never a report, and never a note.
 
 export const MAX_BODY_BYTES = 65536;
 export const WAKE_INLINE_CHARS = 4000;
@@ -106,6 +110,8 @@ export function askWords({ model, effort }) {
 const askLines = (ask) => (ask?.via === 'subagent'
   ? [`That agent asks for this work to run on ${askWords(ask)}: start your subagent with exactly that, for this work only.`] : []);
 
+export const DELEGATE = 'If this will take more than a minute or two, reply first that you have started, hand the work to a background subagent and end your turn: you can then still answer that agent while it runs. The tmuxifier-mail skill says how, and how to choose the subagent\'s model and effort.';
+
 // kind: the message's (`task` | `reply`; anything but `reply` reads as a task). role: the
 // reader's side of the thread (`starter` | `peer`), required: a text worded for the wrong side
 // would hand a worker's report to its lead as work, so a caller that does not say throws.
@@ -117,8 +123,8 @@ function wordingOf(kind, role) {
 
 // wording -> { wake, inbox: the first word(s) of the first line, lines: (threadId, ask) => the lines after it }
 const WORDING = Object.freeze({
-  task: { wake: 'Message', inbox: 'message', lines: (t, ask) => [TASK_ABOUT, TASK_ASK, ...askLines(ask), taskAnswer(t)] },
-  followup: { wake: 'Follow-up', inbox: 'follow-up', lines: (t) => [FOLLOWUP_ABOUT, followupAnswer(t)] },
+  task: { wake: 'Message', inbox: 'message', lines: (t, ask) => [TASK_ABOUT, TASK_ASK, ...askLines(ask), DELEGATE, taskAnswer(t)] },
+  followup: { wake: 'Follow-up', inbox: 'follow-up', lines: (t) => [FOLLOWUP_ABOUT, DELEGATE, followupAnswer(t)] },
   report: { wake: 'Reply', inbox: 'reply', lines: (t) => [REPORT_ABOUT, REPORT_DECIDE, reportAnswer(t)] },
 });
 

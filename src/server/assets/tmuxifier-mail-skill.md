@@ -1,6 +1,6 @@
 ---
 name: tmuxifier-mail
-description: Use when the operator asks you to consult, ask, check with, or hand work to the agent on another box (for example "ask billing which version it runs" or "have orders run its tests"), or when you need an answer that only the agent on another machine has. Sends and receives messages between coding agents through `tmx`.
+description: Use when the operator asks you to consult, ask, check with, or hand work to the agent on another box (for example "ask billing which version it runs" or "have orders run its tests"), when you need an answer that only the agent on another machine has, or when a message from another agent gives you work. Sends and receives messages between coding agents through `tmx`.
 ---
 
 # Messaging the agent on another box
@@ -25,6 +25,9 @@ tmx who [box]                      who you may message, their state, and who is 
 tmx send <target> "text"           start a thread; prints the thread id
 tmx send --fresh [--project <name>] <box> "text"
                                    start a new agent on that box, and a thread with it
+tmx send --model <m> --effort <e> <target> "text"
+                                   say what the work runs on there (see "Choosing for the agent
+                                   you send work to")
 tmx reply <thread> "text"          answer in a thread, or ask a question back
 tmx wait <thread>... [-t seconds]  wait for a reply on any of these threads (default 90 s)
 tmx read <thread>                  print the whole thread
@@ -124,6 +127,50 @@ same message without that tag.
 - Never send a message whose only content is thanks, agreement or an acknowledgement. If an
   exchange is going in circles, stop replying and tell your operator.
 - Messages that arrived while you were not listening are in `tmx inbox`.
+
+## Work that takes a while
+
+While you are in the middle of a turn, no message reaches you. So when another agent gives you
+work that takes more than a minute or two, stay free to answer it:
+
+1. Reply that you have started, and say which model and effort the work runs on.
+2. Start a background subagent for the work, then end your turn. Do not wait for it: its result
+   starts a new turn for you.
+3. When it finishes, check the result yourself, then send one report.
+
+Do short work yourself, and work that depends on what was said in this session.
+
+- The subagent knows this machine's rules, but not this conversation or the message. Tell it the
+  whole task, its limits and what to hand back. It never uses `tmx`: you do the talking.
+- Give it a progress file outside the project (your scratchpad or the temp directory) and have it
+  note there what is done, what is left and what is in its way. When you are asked how it is
+  going, read that file and answer from it.
+- One subagent at a time may change a project. Work that only reads may run beside it. More of the
+  same work goes to the subagent that already knows it.
+- If your tools have no background subagents, do the work yourself and say so in your first reply.
+
+### Choosing a model and effort
+
+Choose both for every subagent you start for this work, by how much judgement it needs and what a
+mistake would cost, never by how long it takes.
+
+| The work | Model | Effort |
+|---|---|---|
+| Fixed steps, nothing to decide: run, collect, list, convert | `haiku` | `low` |
+| Well described, and a test or check shows whether it is right | `sonnet` | `medium` |
+| Unclear cause, design, security, or hard to undo | leave it out: your own model | `high` |
+
+- If the message asks for a model or an effort, use exactly that.
+- Otherwise never go above the model you run on yourself, unless this machine's rules say so.
+- In doubt, leave both out: the subagent then runs as you do.
+- If its result fails your check, go one row down the table. Do not repeat the same choice.
+- If a model is refused, start the subagent again without one.
+
+### Choosing for the agent you send work to
+
+`tmx send --model <haiku|sonnet|opus> --effort <low|medium|high> <target> "text"`, either or both.
+A new agent is started with them. An agent that is already running keeps its own model, and gives
+yours to the subagent that does the work. Use the same table. In doubt, leave them out.
 
 ## Decisions and go-aheads
 

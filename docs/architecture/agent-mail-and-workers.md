@@ -402,7 +402,9 @@ listener.
   needs `--fresh`, and `--fresh` refuses `box/session`, each exit 2 before any request; spelled
   without `=` so the OpenCode plugin's `TMX_ARGS_RE` allowlist stays as it is (pinned by
   `test/opencodeAgentPermission.test.js`). The skill's "A box with no agent" section says when to
-  ask for a fresh worker. `--attach <path>` (send and reply, up to 5, before the target, also
+  ask for a fresh worker; "Work that takes a while" says how an agent given work hands it to a
+  background subagent, and which model and effort to pick (`agentMailText.js`'s `DELEGATE`, in every
+  task and follow-up, points there). No message wakes a turn that is running, which is why. `--attach <path>` (send and reply, up to 5, before the target, also
   spelled without `=`): the attach fence (Load-bearing rules) runs on every path before any request,
   then the text is taken and one that is empty or only blanks is refused (exit 2, nothing
   uploaded; without files an empty text still goes to the server, which refuses it), then each
