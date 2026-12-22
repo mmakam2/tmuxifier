@@ -2441,7 +2441,8 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 .mail-thread-title { grid-area: title; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .mail-thread-meta { grid-area: meta; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mail-thread-status { grid-area: status; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-/* Dark chip at rest; an open thread still in progress is live, so its chip lights amber. */
+/* Dark chip at rest; it lights amber for a live thread: in the list an open one still in progress,
+   in the thread view any open one. */
 .mail-thread-state { grid-area: state; padding: 1px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel-2); color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; white-space: nowrap; }
 .mail-thread-state.open { background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent-ink); }
 

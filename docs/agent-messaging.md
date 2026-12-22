@@ -1031,8 +1031,8 @@ drawer; the collapsed sidebar keeps it as its envelope icon. The drawer has thre
 
 **Threads** lists every thread in two groups, each newest activity first:
 
-- **In progress**: the exchange is still going, or somebody has not answered. A message nobody
-  replied to stays here however old it is.
+- **In progress**: the exchange is still going. A message from the agent that started the thread
+  stays here until it is answered, however old it is.
 - **Finished**: the thread is closed, or its newest message is a report that the agent which started
   the thread received two hours ago or more.
 
@@ -1041,9 +1041,8 @@ new message moves it back to **In progress**. It is a judgement by time, because
 read what a message says: a question that the starting agent leaves unanswered for two hours is
 listed under **Finished** too. A group with no threads is not shown.
 
-Each row shows who started it and who it
-went to (`orders/main → billing/main`), how many messages and how long ago (`4 messages · 2 min
-ago`), the thread's state, and where it stands:
+Each row shows who started it and who it went to (`orders/main → billing/main`), how many messages
+and how long ago (`4 messages · 2 min ago`), the thread's state, and where it stands:
 
 | State | Meaning |
 |---|---|

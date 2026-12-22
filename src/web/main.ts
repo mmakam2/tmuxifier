@@ -5119,7 +5119,8 @@ function renderMailThreads(content: HTMLElement) {
   ]));
   content.replaceChildren(list);
   list.scrollTop = top;
-  if (focused) list.querySelector<HTMLElement>(`.mail-thread-row[data-id="${CSS.escape(focused)}"]`)?.focus();
+  // preventScroll: the row may now be out of sight in the other group, and the list must not jump to it.
+  if (focused) list.querySelector<HTMLElement>(`.mail-thread-row[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
 // A file's download key, or none: a real link the browser follows and saves (never a fetch, so

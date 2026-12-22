@@ -808,6 +808,14 @@ test('threads are grouped into In progress and Finished, and a poll keeps the fo
   threads = [summary(many[0].id, reported(5)), ...many.slice(1)];
   await expect(panel.locator(row(many[0].id)).locator('.mail-thread-status')).toHaveText('localhost/api reported back 5 h ago', { timeout: 10000 });
   expect(await scroller.evaluate((n) => n.scrollTop)).toBe(200);
+
+  // Both at once: the focused row resumes and moves to the top, out of sight. It keeps the focus and
+  // the list does not jump to it.
+  const resumed = many[8].id;
+  await panel.locator(row(resumed)).evaluate((n) => (n as HTMLElement).focus({ preventScroll: true }));
+  threads = [summary(resumed, {}), ...many.filter((t) => t.id !== resumed)];
+  await expect(list(/^In progress/).locator(row(resumed))).toBeFocused({ timeout: 10000 });
+  expect(await scroller.evaluate((n) => n.scrollTop)).toBe(200);
 });
 
 // A phone (390 px): a Files row is the open-thread button and, beside it, the download key, drawn

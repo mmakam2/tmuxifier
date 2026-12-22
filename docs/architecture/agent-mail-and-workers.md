@@ -141,7 +141,7 @@ listener.
 - `agentMailHub.js` — the delivery engine and the box-side operations (`who`, `send`, `reply`,
   `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `boxChanged`,
   `openWorkerNames`, `workerStarted`, `policyChanged`, `boxRemoved`, `boxReaddressed`, `closeThread`,
-  `listening`, `prune`, `threadStatus`). Mail is addressed to
+  `listening`, `prune`, `threadStatus`, `threadPhase`). Mail is addressed to
   `box/session`; agent state is per
   pane (`paneMarksOf`, the poller snapshot's `paneMarks`, `{}` for a reachable box with none, null
   for an unreachable one). A session "runs an agent" when any pane mark names it, and where it
@@ -161,7 +161,8 @@ listener.
   one included, goes through `endThread`, so waits on the thread end. `threadStatus(thread,
   viewer)`: for a participant (`tmx wait`'s lines) it is about the newest message **that side**
   sent, `nothing new since the last reply` when the other side's newest message has reached it;
-  for `'operator'` (the browser) it is the thread's newest message. Notes are skipped in both, so a
+  for `'operator'` (the browser) it is the thread's newest message, worded `reported-back` when that
+  is a report the starter has (`threadPhase`). Notes are skipped in both, so a
   note never reads as an answer. A delivered, unanswered message says what its receiver is doing
   (`receiverState`: the `handedPane`'s mark while it names the session, else the session's
   summary): a live note after a starter's message (`judgedAs`) gives `delivered-turn-ended` /
