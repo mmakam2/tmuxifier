@@ -49,6 +49,12 @@ import { agentKindOf } from './agentKind.js';
 //              prompt or between two launches is not gone, only not marked yet
 //   working / blocked / ready   as above
 //
+// takesMail(mark) is the one rule for whether a pane can be handed a message now: it is idle
+// (`ready`), or its turn is over and only background work runs (`working` with cause `delegated`: a
+// subagent or a shell the agent will hear from later). Its state stays `working` for everything
+// else here, so a receiver that delegated is not judged to have gone quiet. A running turn and an
+// open dialog, a subagent's included, take nothing.
+//
 // "Held". Both judgements need a state to have held for a stated time and across a newer read of
 // the box: `check(key, on, ms, now, seq)` says true only when `on` has been true since the first
 // look that saw it, `ms` have passed, and `seq` (the status poller's `listingSeq(boxId)`, which
@@ -114,6 +120,8 @@ export function judgedAs(thread, m) {
   }
   return null;
 }
+
+export const takesMail = (mark) => mark?.state === 'ready' || (mark?.state === 'working' && mark.cause === 'delegated');
 
 export function receiverState({ marks, panes, session, pane }) {
   if (marks === null || typeof marks !== 'object' || typeof session !== 'string') return 'unknown';

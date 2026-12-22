@@ -3,7 +3,7 @@ import { mayStart } from './agentMailPolicy.js';
 import { STORAGE_REASON, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from './agentMailStore.js';
 import { agentKindOf } from './agentKind.js';
 import {
-  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, threadPhase as phaseOf, NOTE_ENDED_MS,
+  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, takesMail, threadPhase as phaseOf, NOTE_ENDED_MS,
   NOTE_GONE_MS, NOTE_WATCH_MS,
 } from './agentMailWatch.js';
 import { isWorkerSession, workerQuiet, CLOSE_IDLE_MIN, CLOSE_IDLE_MAX } from './agentWorkerRules.js';
@@ -76,7 +76,8 @@ import {
 // addressed to `box/session`. A session "runs an agent" when any pane mark names it
 // (`mark.session === session`): a live marker, not the dashboard's `present` flag (design 6.5).
 // Where a session needs one state word (who, the queued phrases) it is the summary of its
-// panes: blocked, then working, then ready (`who` shows ready as idle). That rule has one copy,
+// panes: blocked, then working, then ready (`who` shows ready as idle, and a working session with a
+// pane that is between turns while its background work runs as `working (can answer)`). That rule has one copy,
 // agentMailWatch.js's `receiverState`, which `sessionState` and the status line both call.
 // who/send/reply need a running agent; read/inbox need only a valid name, so an agent that has
 // just exited can still collect what was sent to it.
@@ -170,10 +171,12 @@ import {
 //
 // Delivery (design 6.7, pane-level design 8.1). A queued message for a session goes, oldest
 // first, to an open `waitReplies` of that session on its thread (state `delivered`), else to ONE
-// connected waiter of that session whose OWN pane's marker names the session and reads `ready`
-// (state `handed`, with `handedAt`/`handedPane`), the longest-held such waiter first. An idle
+// connected waiter of that session whose OWN pane's marker names the session and can take mail
+// (agentMailWatch.js's `takesMail`: `ready`, or `working` with cause `delegated`, a turn that is
+// over with only a subagent or a shell still running; state `handed`, with
+// `handedAt`/`handedPane`), the longest-held such waiter first. An idle
 // agent takes mail while a sibling pane of its session works; a waiter whose pane has no marker
-// (or one that is working or blocked) is never handed anything, so it is not what the queued
+// (or one in a turn, or blocked, by a subagent's dialog too) is never handed anything, so it is not what the queued
 // status calls listening (`who` calls a waiter listening once its pane's marker names its
 // session, whatever the state). Either way the thread's
 // permission is re-checked at that moment, and a thread whose permission is gone is closed
@@ -543,6 +546,8 @@ const TARGET_CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u
 
 // marker state -> the word `who` shows (the dashboard's words for a session with no new turn)
 const STATE_WORD = Object.assign(Object.create(null), { ready: 'idle', working: 'working', blocked: 'blocked' });
+// ... and for a session whose turn is over while its background work runs.
+const CAN_ANSWER = 'working (can answer)';
 const CLOSED_KIND = Object.assign(Object.create(null), {
   operator: 'closed-operator',
   'permission withdrawn': 'closed-withdrawn',
@@ -719,9 +724,12 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return { reachable: true, running, state: running ? sessionState(marks, session) : null };
   }
 
-  // Is this waiter's own pane marked `ready` for its own session? `marks` already read.
+  // Can this waiter's own pane take mail now (takesMail), marked for its own session? `marks` already read.
   const paneReady = (marks, w) => marks !== null && Object.hasOwn(marks, w.pane)
-    && marks[w.pane]?.session === w.me.session && marks[w.pane].state === 'ready';
+    && marks[w.pane]?.session === w.me.session && takesMail(marks[w.pane]);
+
+  // Is a pane of `session` between turns while background work runs (header: Delivery)?
+  const delegated = (marks, session) => marksNaming(marks, session).some(([, m]) => m.state === 'working' && takesMail(m));
 
   // The sessions of `boxId` that could take mail, without `me`'s own (header). `marks` is the
   // box's pane marks, already read.
@@ -965,7 +973,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       if (entry) return statusPhrase(entry.stuck ? 'queued-startup-prompt' : 'queued-starting', { who });
       return statusPhrase('queued-no-agent', { who });
     }
-    if (state === 'working') return statusPhrase('queued-working', { who });
+    if (state === 'working' && !delegated(marksOf(recipient.boxId), recipient.session)) return statusPhrase('queued-working', { who });
     if (state === 'blocked') return statusPhrase('queued-blocked', { who });
     // Only a waiter that delivery could pick counts: one on a pane with no marker of its session
     // never is (paneReady).
@@ -1216,7 +1224,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     if (set) for (const w of set) if (w.threadIds.includes(threadId)) return w;
     return null;
   };
-  // The longest-held waiter of `me` whose own pane reads ready (header), or null. `marks` is the
+  // The longest-held waiter of `me` whose own pane can take mail (header), or null. `marks` is the
   // box's pane marks, already read (null: unreachable).
   const firstWaiter = (me, marks) => {
     const set = waiters.get(me.boxId, me.session);
@@ -1225,7 +1233,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   };
 
   // Is a waiter of `me` held on a pane whose own marker names `me`'s session, whatever its state?
-  // That waiter will take mail once its pane reads ready; one on a pane with no such marker never
+  // That waiter will take mail once its pane's turn is over; one on a pane with no such marker never
   // will, so `who` does not call it listening.
   const markedWaiter = (me, marks) => {
     const set = waiters.get(me.boxId, me.session);
@@ -1369,7 +1377,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
         if (box.id === me.boxId && session === me.session) continue;
         const state = sessionState(marks, session);
         if (!Object.hasOwn(STATE_WORD, state)) continue;
-        rows.push({ box: labelOf(boxes, box.id) || box.id, session, state: STATE_WORD[state], listening: markedWaiter({ boxId: box.id, session }, marks) });
+        rows.push({ box: labelOf(boxes, box.id) || box.id, session, state: state === 'working' && delegated(marks, session) ? CAN_ANSWER : STATE_WORD[state], listening: markedWaiter({ boxId: box.id, session }, marks) });
       }
     }
     return { ok: true, text: renderWho(rows, starters) };

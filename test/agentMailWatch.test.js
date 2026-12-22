@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
+import { takesMail,
   NOTE_ENDED_MS, NOTE_GONE_MS, NOTE_WATCH_MS, FINISHED_AFTER_MS,
   watchedMessage, noteAllowed, judgedAs, receiverState, waitingOnOther, createHeld, threadPhase,
 } from '../src/server/agentMailWatch.js';
@@ -332,5 +332,13 @@ describe('threadPhase', () => {
   });
   it('a thread with no messages is active', () => {
     expect(at([], 5)).toEqual({ phase: 'active', reportedAt: null });
+  });
+});
+
+describe('takesMail', () => {
+  it('is an idle pane, or one whose turn is over while background work runs', () => {
+    for (const [state, cause] of [['ready', 'stop'], ['ready', 'start'], ['working', 'delegated']]) expect(takesMail({ state, cause }), `${state}/${cause}`).toBe(true);
+    for (const [state, cause] of [['working', 'prompt'], ['working', 'resume'], ['working', 'unblock'], ['working', undefined], ['blocked', 'permission'], ['blocked', 'delegated'], ['odd', 'delegated']]) expect(takesMail({ state, cause }), `${state}/${cause}`).toBe(false);
+    for (const m of [null, undefined, 'ready', {}]) expect(takesMail(m)).toBe(false);
   });
 });

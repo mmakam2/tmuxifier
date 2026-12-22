@@ -234,6 +234,9 @@ describe('workerQuiet', () => {
       expect(workerQuiet(quiet({ marks: { '%1': mark('worker-api-1', 'ready'), '%2': mark('worker-api-1', state) } })), `sibling ${state}`).toBe(false);
     }
   });
+  test('false for a worker whose turn is over while its subagent runs', () => {
+    expect(workerQuiet(quiet({ marks: { '%1': { ...mark('worker-api-1', 'working'), cause: 'delegated' } } }))).toBe(false);
+  });
   test('false when no mark names the session, however the marks are given', () => {
     expect(workerQuiet(quiet({ marks: {} }))).toBe(false);
     expect(workerQuiet(quiet({ marks: { '%9': mark('worker-web-1', 'ready') } }))).toBe(false);

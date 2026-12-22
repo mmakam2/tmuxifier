@@ -147,7 +147,9 @@ listener.
   for an unreachable one). A session "runs an agent" when any pane mark names it, and where it
   needs one word (`who`, the queued phrases) it is the summary of its panes (blocked, working,
   ready). A queued message goes to an open `tmx wait` of that session on its thread, else to
-  **one** waiter of the session whose own pane's marker reads `ready` (so the queued phrase says
+  **one** waiter of the session whose own pane can take mail: `takesMail` (`agentMailWatch.js`),
+  its marker `ready`, or `working` with cause `delegated`, a turn that is over while a subagent or
+  a shell still runs, which `who` words `working (can answer)` (so the queued phrase says
   `queued`, and `who` says `listening`, only for a waiter on a pane whose own marker names the
   session); the thread's permission is re-checked at every post, read, inbox,
   delivery and policy save, and a thread without it closes `permission withdrawn`. A new waiter of

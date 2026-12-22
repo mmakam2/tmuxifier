@@ -992,3 +992,20 @@ describe('agentMailHub notes: a worker that is gone', () => {
     expect(liveNotes(second).map((x) => x.note)).toEqual(['agent-gone']);
   });
 });
+
+describe('a receiver whose subagent runs', () => {
+  test('is not told on as silent; it is once its turn has really ended', async () => {
+    const { t } = await deliverTask();
+    h.marks.b.main = mark('working', 'delegated');
+    h.look('b');
+    h.clock += 10 * ENDED;
+    h.look('b');
+    expect(allNotes(t)).toEqual([]);
+    expect(status(t)).toContain('billing/main is working');
+    h.marks.b.main = mark('ready');
+    h.look('b');
+    h.clock += ENDED;
+    h.look('b');
+    expect(liveNotes(t).map((n) => n.note)).toEqual(['turn-ended']);
+  });
+});

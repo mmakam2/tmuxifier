@@ -95,6 +95,43 @@ describe('agentMailHub delivery: waiters', () => {
     expect(msgs(s.threadId)[0].state).toBe('handed');
   });
 
+  test('a pane whose turn is over while its subagent runs takes the message at once', async () => {
+    marks.b.main = mark('working', 'delegated');
+    const w = hub.waitMail(B, '%1', ac.signal);
+    const s = await hub.send(O, 'billing', 'how is it going?');
+    expect(s.text).toBe(`Sent. Thread ${s.threadId}. queued`);
+    expect((await w).messageId).toBe(msgs(s.threadId)[0].id);
+    expect(msgs(s.threadId)[0].state).toBe('handed');
+  });
+
+  test('mail held by a running turn goes out when the turn ends with work still running', async () => {
+    const w = watch(hub.waitMail(B, '%1', ac.signal));
+    const s = await hub.send(O, 'billing', 'how is it going?');
+    for (const cause of ['prompt', 'resume', 'unblock']) {
+      marks.b.main = mark('working', cause);
+      hub.boxChanged('b');
+      await flush();
+      expect(w.done, cause).toBe(false);
+    }
+    marks.b.main = mark('working', 'delegated');
+    hub.boxChanged('b');
+    expect((await w.p).messageId).toBe(msgs(s.threadId)[0].id);
+  });
+
+  test('a delegated pane nobody waits on reads not listening; who says it can answer', async () => {
+    marks.b.main = mark('working', 'delegated');
+    const s = await hub.send(O, 'billing', 'how is it going?');
+    expect(s.text).toBe(`Sent. Thread ${s.threadId}. queued: billing/main is not listening`);
+    expect((await hub.who(O)).text).toContain('billing/main  working (can answer), not listening');
+    marks.b.main = mark('working', 'prompt');
+    expect((await hub.who(O)).text).toContain('billing/main  working, not listening');
+  });
+
+  test('a delegated pane beside a blocked one: the session still reads blocked', async () => {
+    h.paneMarks.b = { '%1': paneMark('main', 'working', 'delegated'), '%2': paneMark('main', 'blocked', 'permission') };
+    expect((await hub.who(O)).text).toContain('billing/main  blocked, not listening');
+  });
+
   test('a blocked session keeps the message queued', async () => {
     marks.b.main = mark('blocked', 'permission');
     const w = watch(hub.waitMail(B, '%1', ac.signal));

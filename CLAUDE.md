@@ -186,8 +186,9 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   through one of that session's own waiters, one per agent pane: Claude Code's `asyncRewake` hook
   (`tmx hook-wait`) or OpenCode's state plugin (a held wait handed to `ctx.session.synthetic` with
   `delivery: 'queue'`, never `steer`), and only while **that waiter's pane's** marker reads
-  `ready` (an idle pane takes mail while a sibling pane works); working or blocked keeps it
-  `queued`. Hand-off is `handed`, not `delivered`: only the prompt hook's ack
+  `ready`, or `working` with cause `delegated` (its turn is over and only background work runs;
+  `takesMail`). An idle pane takes mail while a sibling pane works; a running turn or an open
+  dialog, a subagent's too, keeps it `queued`. Hand-off is `handed`, not `delivered`: only the prompt hook's ack
   (`tmx hook-ack`), the plugin's ack on OpenCode's `inbox.delivered` for the item it posted, or
   the agent reading it through `tmx wait`/`read`/`inbox`, delivers it, and an unconfirmed
   hand-off is offered again. The plugin never re-arms a pane's wait until its posted item has
