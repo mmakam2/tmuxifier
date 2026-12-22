@@ -154,7 +154,7 @@ export function parseMeta(stdout) {
 
 // Closed sets for the on-box marker `<session>:<state>:<epoch>:<cause>[:%<pane>]`.
 export const AGENT_MARK_STATES = ['working', 'blocked', 'ready'];
-export const AGENT_MARK_CAUSES = ['prompt', 'resume', 'stop', 'start', 'permission', 'question', 'elicitation', 'unblock'];
+export const AGENT_MARK_CAUSES = ['prompt', 'resume', 'stop', 'start', 'permission', 'question', 'elicitation', 'unblock', 'delegated'];
 
 // A pane whose foreground process is one of these has no agent in it any more,
 // whatever its marker says: the agent was killed before its SessionEnd hook ran.

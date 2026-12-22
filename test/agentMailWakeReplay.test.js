@@ -70,10 +70,10 @@ test('the recorded mail wakes keep the marker honest', async () => {
     // (b) `sleep 45` in the background, a wake 10 s after the turn ended, then the shell ends.
     expect(at(26).event).toBe('PreToolUse');
     expect(at(28).event).toBe('Stop');
-    expect(at(28).marker).toBe('working/prompt'); // Stop before the wake: the shell token holds it
+    expect(at(28).marker).toBe('working/delegated'); // Stop before the wake: the shell token holds it
     expect(wakeAt(30)).toBe('working/resume');
     expect(at(33).event).toBe('Stop');
-    expect(at(33).marker).toBe('working/prompt'); // the wake's Stop: the shell is still running
+    expect(at(33).marker).toBe('working/delegated'); // the wake's Stop: the shell is still running
     expect(at(35).event).toBe('UserPromptSubmit');
     expect(payloads[34].prompt).toContain('<task-id>'); // the real completion
     expect(at(35).marker).toBe('working/resume');
@@ -83,15 +83,16 @@ test('the recorded mail wakes keep the marker honest', async () => {
     // (c) a background subagent's permission dialog is open when a message arrives.
     expect(at(40).event).toBe('SubagentStart');
     expect(at(42).event).toBe('Stop');
-    expect(at(42).marker).toBe('working/prompt'); // the subagent's token holds the turn open
+    expect(at(42).marker).toBe('working/delegated'); // the subagent's token holds the turn open
     expect(at(44).event).toBe('PermissionRequest');
     expect(at(44).marker).toBe('blocked/permission');
     expect(at(46).event).toBe('Notification');
     expect(at(46).marker).toBe('blocked/permission');
     expect(wakeAt(47)).toBe('blocked/permission'); // at the wake: still blocked
-    // Not pinned: the main agent's Stop after the woken turn (line 50) writes working/prompt
-    // while the subagent's dialog is still on screen (see the README). After the approval the
-    // subagent finishes, its completion resumes the main agent and the turn ends ready.
+    // The main agent's Stop after the woken turn leaves the subagent's dialog showing. After the
+    // approval the subagent finishes, its completion resumes the main agent and the turn ends ready.
+    expect(at(50).event).toBe('Stop');
+    expect(at(50).marker).toBe('blocked/permission');
     expect(at(54).event).toBe('UserPromptSubmit');
     expect(payloads[53].prompt).toContain('<task-id>');
     expect(at(54).marker).toBe('working/resume');

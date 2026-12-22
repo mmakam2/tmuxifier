@@ -141,7 +141,7 @@ function expectOwnSessionTrail(at) {
   expect(at(31).marker).toBe('ready/stop');
   // A background subagent turn afterwards: the session's own hooks all still land.
   expect(at(36).event).toBe('SubagentStart');
-  expect(at(37).marker).toBe('working/prompt'); // Stop held open by the subagent's token
+  expect(at(37).marker).toBe('working/delegated'); // Stop held open by the subagent's token
   expect(at(42).marker).toBe('working/resume');
   expect(at(43).marker).toBe('ready/stop');
   expect(at(45).event).toBe('SessionEnd');

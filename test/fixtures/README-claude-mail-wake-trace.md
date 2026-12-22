@@ -78,6 +78,9 @@ checked during the recording):
   `working/prompt`**: the main agent's Stop after the woken turn writes over the subagent's
   block while its dialog is still on screen, for the 36 s until the approval. The hook's `stop`
   branch does not look at a block; the replay test leaves this line unpinned.
+  Fixed later (2026-12-22): `stop` leaves a running subagent's block alone and records that the turn is
+  over, so the replay now pins `blocked/permission` at line 50, and `working/delegated` where a turn
+  ended with work running.
 
 Notes
 

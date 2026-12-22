@@ -14,9 +14,11 @@
 # State vocabulary (state/cause):
 #   ready/start, ready/stop      idle at the prompt (session began / turn ended)
 #   working/prompt, /resume, /unblock   a turn is running
+#   working/delegated            the turn is over and only background work (a subagent, a
+#                                shell) runs: the agent is at its prompt and can take a message
 #   blocked/permission, /question, /elicitation   Claude is waiting on the operator
-# Dispatch: start -> ready/start; stop -> ready/stop (working/prompt while
-# background work is outstanding); prompt -> working/prompt (working/resume for
+# Dispatch: start -> ready/start; stop -> ready/stop (working/delegated while
+# background work is outstanding; a running subagent's open block stays, see below); prompt -> working/prompt (working/resume for
 # a <task-notification>; a mail wake, which also carries the [tmuxifier-mail tag,
 # keeps the busy tokens and leaves a blocked marker untouched); permission -> blocked/question when the payload's
 # tool_name is AskUserQuestion (Claude Code also fires PermissionRequest for
@@ -36,6 +38,11 @@
 # blocked/<session><pane> holds the blocker's agent_id (empty = main agent) so
 # `unblock` only clears a block its own agent raised. Like busy/, the directory
 # is invisible to the probe, which reads only `[ -f ]` entries of .tmuxifier-agent/*.
+# A second line, `over`, says the main agent's turn has ended while a subagent's block is
+# open: the subagent's dialog outlives that turn, so `stop` leaves the marker blocked and only
+# adds the line, and the `unblock` that clears it writes working/delegated, not
+# working/unblock. A new turn takes the line away. A subagent's block is kept only while its
+# own token is live: one that ended with its dialog unanswered blocks nothing.
 #
 # `unblock` (PostToolUse / PostToolUseFailure) fires after EVERY tool call, so
 # it short-circuits before stdin is read: when the marker is not `blocked` it
@@ -103,12 +110,26 @@ KEY="$SAFE$PANE"
 FILE="$DIR/$KEY"
 BUSY="$DIR/busy/$KEY"
 
-# Sets CUR to the state field of this session's marker (empty when absent).
-# Sets a variable rather than printing, so no command substitution forks.
+# Sets CUR and CUR_CAUSE to the state and cause of this session's marker (empty when absent).
+# Sets variables rather than printing, so no command substitution forks.
 cur_state() {
-  CUR=''
-  [ -f "$FILE" ] && { IFS=: read -r _ CUR _ < "$FILE"; } 2>/dev/null
+  CUR='' CUR_CAUSE=''
+  [ -f "$FILE" ] && { IFS=: read -r _ CUR _ CUR_CAUSE _ < "$FILE"; } 2>/dev/null
   return 0
+}
+
+# Sets OWNER and OVER from the block record: who raised the block (empty = the main agent, or no
+# record) and whether the main turn is over (see the header).
+block_record() {
+  OWNER='' OVER=''
+  [ -f "$DIR/blocked/$KEY" ] && { IFS= read -r OWNER; IFS= read -r OVER; } < "$DIR/blocked/$KEY" 2>/dev/null
+  return 0
+}
+
+# True when the marker shows the block of a subagent that is still running; sets OWNER and OVER.
+subagent_blocked() {
+  cur_state; [ "$CUR" = blocked ] || return 1
+  block_record; [ -n "$OWNER" ] && [ -f "$BUSY/sub.$OWNER" ]
 }
 
 # Runs BEFORE stdin is read: leaving a pipe unread is tolerated by Claude Code.
@@ -243,9 +264,14 @@ case "${1:-}" in
     # (and its owner record) alone, hence the exit before the marker rewrite.
     case "$IN" in
       *'<task-notification>'*'[tmuxifier-mail '*)
-        cur_state; [ "$CUR" = blocked ] && exit 0
+        if subagent_blocked; then printf '%s\n' "$OWNER" > "$DIR/blocked/$KEY" 2>/dev/null; fi
+        [ "$CUR" = blocked ] && exit 0
         CAUSE=resume ;;
-      *'<task-notification>'*) rm -f "$BUSY"/bg.* 2>/dev/null; CAUSE=resume ;;
+      *'<task-notification>'*)
+        # A sibling's completion must not hide the dialog of a subagent that is still waiting.
+        rm -f "$BUSY"/bg.* 2>/dev/null
+        if subagent_blocked; then printf '%s\n' "$OWNER" > "$DIR/blocked/$KEY" 2>/dev/null; exit 0; fi
+        CAUSE=resume ;;
       *) rm -rf "$BUSY" 2>/dev/null; CAUSE=prompt ;;
     esac
     STATE=working ;;
@@ -271,7 +297,10 @@ case "${1:-}" in
     busy_add "bg.$$"
     exit 0 ;;
   stop)
-    if busy_live; then STATE=working CAUSE=prompt; else STATE=ready CAUSE=stop; fi ;;
+    if busy_live; then
+      if subagent_blocked; then printf '%s\nover\n' "$OWNER" > "$DIR/blocked/$KEY" 2>/dev/null; exit 0; fi
+      STATE=working CAUSE=delegated
+    else STATE=ready CAUSE=stop; fi ;;
   permission)
     # Claude Code also fires PermissionRequest for AskUserQuestion; that is a
     # question, not a tool permission.
@@ -283,10 +312,10 @@ case "${1:-}" in
     # agent_id) may clear it, so a running subagent's tool calls cannot dismiss
     # the main agent's dialog, nor the reverse.
     AID=$(json_str agent_id)
-    OWNER=''
-    [ -f "$DIR/blocked/$KEY" ] && { IFS= read -r OWNER < "$DIR/blocked/$KEY"; } 2>/dev/null
+    block_record
     [ "$AID" = "$OWNER" ] || exit 0
-    STATE=working CAUSE=unblock ;;
+    STATE=working CAUSE=unblock
+    [ "$OVER" = over ] && CAUSE=delegated ;;
   notify)
     # idle_prompt is a TIMER, not a request: it fires a fixed interval after
     # any turn ends, including one that ended awaiting background work.
@@ -317,9 +346,15 @@ case "${1:-}" in
   *) exit 0 ;;
 esac
 mkdir -p "$DIR"
-# Record who raised a block (empty = main agent); drop the record otherwise.
+# Record who raised a block (empty = main agent), and `over` when a subagent raised it after the
+# main turn ended; drop the record otherwise.
 if [ "$STATE" = blocked ]; then
-  mkdir -p "$DIR/blocked" 2>/dev/null && printf '%s\n' "$(json_str agent_id)" > "$DIR/blocked/$KEY" 2>/dev/null
+  AID=$(json_str agent_id)
+  cur_state; block_record
+  [ "$CUR" = blocked ] || OVER=''
+  [ "$CUR/$CUR_CAUSE" = working/delegated ] && OVER=over
+  [ -n "$AID" ] || OVER=''
+  mkdir -p "$DIR/blocked" 2>/dev/null && printf '%s\n' "$AID" ${OVER:+over} > "$DIR/blocked/$KEY" 2>/dev/null
 else
   rm -f "$DIR/blocked/$KEY" 2>/dev/null
 fi

@@ -145,7 +145,7 @@ test('one pane\'s operator prompt does not clear the other pane\'s background wo
   await b.run('subagent-start', '%1', '{"agent_id":"a1"}');
   await b.run('prompt', '%2', '{"prompt":"hi"}');
   await b.run('stop', '%1');
-  expect(await b.read('web%1')).toMatch(/^web:working:\d+:prompt:%1\n$/);
+  expect(await b.read('web%1')).toMatch(/^web:working:\d+:delegated:%1\n$/);
 });
 
 test('one pane\'s tool call does not clear the other pane\'s block', async () => {
@@ -163,4 +163,38 @@ test('without a usable TMUX_PANE the hook falls back to the session-wide marker'
     await b.run('prompt', pane);
     expect(await b.read('web'), String(pane)).toMatch(/^web:working:\d+:prompt\n$/);
   }
+});
+
+describe('a turn that ended with work still running', () => {
+  const RESUME = '{"prompt":"<task-notification>\\n<task-id>x</task-id>"}';
+  const ask = (id) => JSON.stringify({ tool_name: 'Bash', ...(id ? { agent_id: id } : {}) });
+  const by = (id) => JSON.stringify({ agent_id: id });
+  const rows = [
+    ['a subagent runs', [['subagent-start', by('A')], ['stop']], 'working/delegated'],
+    ['a background shell runs', [['pretool', '{"tool_input":{"run_in_background":true}}'], ['stop']], 'working/delegated'],
+    ['nothing runs', [['prompt'], ['stop']], 'ready/stop'],
+    ['the subagent\'s completion starts a turn', [['subagent-start', by('A')], ['stop'], ['prompt', RESUME]], 'working/resume'],
+    ['a subagent\'s block outlives the main turn', [['subagent-start', by('A')], ['permission', ask('A')], ['stop']], 'blocked/permission'],
+    ['... and clears to delegated', [['subagent-start', by('A')], ['permission', ask('A')], ['stop'], ['unblock', by('A')]], 'working/delegated'],
+    ['a block raised after the turn clears to delegated', [['subagent-start', by('A')], ['stop'], ['permission', ask('A')], ['unblock', by('A')]], 'working/delegated'],
+    ['a second block of the same subagent does too', [['subagent-start', by('A')], ['stop'], ['permission', ask('A')], ['permission', ask('A')], ['unblock', by('A')]], 'working/delegated'],
+    ['a block cleared mid-turn is a running turn', [['subagent-start', by('A')], ['permission', ask('A')], ['unblock', by('A')]], 'working/unblock'],
+    ['another subagent does not clear it', [['subagent-start', by('A')], ['subagent-start', by('B')], ['permission', ask('A')], ['stop'], ['unblock', by('B')], ['subagent-stop', by('B')]], 'blocked/permission'],
+    ['the main agent\'s own block ends with its turn', [['subagent-start', by('A')], ['permission', ask()], ['stop']], 'working/delegated'],
+    ['a block whose subagent is gone ends with the turn', [['subagent-start', by('A')], ['permission', ask('A')], ['subagent-stop', by('A')], ['stop']], 'ready/stop'],
+    ['a sibling\'s completion does not hide a waiting subagent', [['subagent-start', by('A')], ['subagent-start', by('B')], ['stop'], ['permission', ask('A')], ['subagent-stop', by('B')], ['prompt', RESUME]], 'blocked/permission'],
+    ['... and the turn it started is a running one', [['subagent-start', by('A')], ['subagent-start', by('B')], ['stop'], ['permission', ask('A')], ['subagent-stop', by('B')], ['prompt', RESUME], ['unblock', by('A')]], 'working/unblock'],
+    ['a subagent that ended unanswered blocks nothing', [['subagent-start', by('A')], ['stop'], ['permission', ask('A')], ['subagent-stop', by('A')], ['prompt', RESUME]], 'working/resume'],
+    ['a new turn forgets that the last one was over', [['subagent-start', by('A')], ['stop'], ['permission', ask('A')], ['unblock', by('A')], ['prompt', RESUME], ['permission', ask('A')], ['unblock', by('A')]], 'working/unblock'],
+  ];
+  test.each(rows)('%s', async (_name, events, want) => {
+    const b = await box();
+    for (const [event, json] of events) await b.run(event, '%1', json);
+    expect((await b.read('web%1')).trim().replace(/^web:(\w+):\d+:(\w+):%1$/, '$1/$2')).toBe(want);
+  });
+
+  it('is a cause the server reads', () => {
+    const out = `${paneRow('main', '%1')}\n__AGENT__ main:working:1700000100:delegated:%1`;
+    expect(parsePaneMarks(out)['%1']).toEqual({ session: 'main', state: 'working', cause: 'delegated', ts: 1700000100 });
+  });
 });

@@ -92,7 +92,7 @@ test('stop with a live subagent token writes working, not waiting', async () => 
   const { dir, env } = await hookEnv('web');
   await runHook('subagent-start', env, SUBAGENT('sub-1'));
   await runHook('stop', env);
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/);
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
 });
 
 test('subagent-stop clears only its own token, by agent_id', async () => {
@@ -101,7 +101,7 @@ test('subagent-stop clears only its own token, by agent_id', async () => {
   await runHook('subagent-start', env, SUBAGENT('sub-2'));
   await runHook('subagent-stop', env, SUBAGENT('sub-1'));
   await runHook('stop', env);
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/); // sub-2 still outstanding
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/); // sub-2 still outstanding
   await runHook('subagent-stop', env, SUBAGENT('sub-2'));
   await runHook('stop', env);
   expect(await marker(dir)).toMatch(/^web:ready:\d+:stop\n$/);
@@ -116,7 +116,7 @@ test('a backgrounded tool call gates stop; a foreground one does not', async () 
   const bg = await hookEnv('web');
   await runHook('pretool', bg.env, BG_TOOL);
   await runHook('stop', bg.env);
-  expect(await marker(bg.dir)).toMatch(/^web:working:\d+:prompt\n$/);
+  expect(await marker(bg.dir)).toMatch(/^web:working:\d+:delegated\n$/);
 });
 
 test('a resume clears outstanding shell tokens — a re-invocation is the only completion signal a background shell gives', async () => {
@@ -141,7 +141,7 @@ test('a mail wake keeps outstanding shell tokens, so the next stop still reads w
   await runHook('prompt', env, WAKE_JSON);
   expect(await fs.readdir(busyDir(dir))).toHaveLength(1);
   await runHook('stop', env);
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/);
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
 });
 
 test('a mail wake over a ready marker writes working/resume', async () => {
@@ -193,14 +193,14 @@ test('a harness resume leaves a live subagent token alone', async () => {
   await runHook('subagent-start', env, SUBAGENT('sub-1'));
   await runHook('subagent-start', env, SUBAGENT('sub-2'));
   await runHook('stop', env);
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/);
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
 
   await runHook('subagent-stop', env, SUBAGENT('sub-1')); // one finishes...
   await runHook('prompt', env, RESUME); // ...and the harness resumes the main agent
   expect(await fs.readdir(busyDir(dir))).toEqual(['sub.sub-2']);
 
   await runHook('stop', env);
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/); // sub-2 is still running
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/); // sub-2 is still running
 
   await runHook('subagent-stop', env, SUBAGENT('sub-2'));
   await runHook('stop', env);
@@ -228,7 +228,7 @@ test('a background-shell token expires on a far shorter clock than a subagent on
   const aged = new Date(Date.now() - 10 * 60 * 1000); // 10min: past bg's TTL, far inside the subagent's
   for (const f of await fs.readdir(busyDir(dir))) await fs.utimes(path.join(busyDir(dir), f), aged, aged);
   await runHook('stop', env);
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/); // the subagent still gates
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/); // the subagent still gates
   expect(await fs.readdir(busyDir(dir))).toEqual(['sub.sub-1']); // the shell token is gone
 
   const solo = await hookEnv('web');
@@ -252,7 +252,7 @@ test('idle_prompt is gated by outstanding work; every other notification still m
   await runHook('subagent-start', env, SUBAGENT('sub-1'));
   await runHook('stop', env);
   await runHook('notify', env, NOTIFY('idle_prompt'));
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/); // the +60s timer must not ping
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/); // the +60s timer must not ping
   await runHook('notify', env, NOTIFY('permission_prompt'));
   expect(await marker(dir)).toMatch(/^web:blocked:\d+:permission\n$/); // a real request still does
 });
@@ -267,7 +267,7 @@ test('agent_completed is gated by outstanding work, and lands once nothing is', 
   await runHook('stop', env); // turn ends with both live -> working
   await runHook('subagent-stop', env, SUBAGENT('sub-1'));
   await runHook('notify', env, NOTIFY('agent_completed'));
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/); // sub-2 still running
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/); // sub-2 still running
 
   await runHook('subagent-stop', env, SUBAGENT('sub-2'));
   await runHook('notify', env, NOTIFY('agent_completed'));
@@ -291,17 +291,17 @@ test('newline-terminated and multi-line JSON payloads keep exact notification_ty
   expect((await fs.readdir(busyDir(dir))).sort()).toEqual(['sub.sub-1', 'sub.sub-2']);
 
   await runHook('stop', env, '{"hook_event_name":"Stop"}\n');
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/);
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
 
   await runHook('notify', env, '{\n  "hook_event_name": "Notification",\n  "notification_type": "idle_prompt",\n  "message": "Claude is waiting"\n}\n');
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/);
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
 
   // Pair multi-line SubagentStart with compact single-line SubagentStop.
   await runHook('subagent-stop', env, SUBAGENT('sub-1'));
   expect(await fs.readdir(busyDir(dir))).toEqual(['sub.sub-2']);
 
   await runHook('notify', env, '{"hook_event_name":"Notification","notification_type":"agent_completed"}\r\n');
-  expect(await marker(dir)).toMatch(/^web:working:\d+:prompt\n$/);
+  expect(await marker(dir)).toMatch(/^web:working:\d+:delegated\n$/);
 
   await runHook('subagent-stop', env, SUBAGENT('sub-2'));
   await runHook('notify', env, '{\n  "hook_event_name": "Notification",\n  "notification_type": "agent_completed"\n}\n');

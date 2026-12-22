@@ -1336,3 +1336,11 @@ test('the sample entry carries no provenance field, from a session-wide mark or 
   expect(JSON.stringify(h.getSeries('b1'))).not.toContain('wide');
   expect(Object.keys(sampleOf(wideProbe(), 1).agents['%1'])).toEqual(keys);
 });
+
+test('a turn that ended with work still running reads working, and its real end is one done', () => {
+  expect(deriveAgentState({ state: 'working', cause: 'delegated', ts: 5 }, 9)).toBe('working');
+  const before = sampleOf(status({ paneMarks: marks({ '%0': ['working', 'delegated', 90] }) }), 1).agents;
+  expect(before['%0'].state).toBe('working');
+  const st = status({ paneMarks: marks({ '%0': ['ready', 'stop', 95] }) });
+  expect(agentEdges(before, sampleOf(st, 2), new Set()).map((e) => [e.kind, e.pane])).toEqual([['agent-input', '%0']]);
+});

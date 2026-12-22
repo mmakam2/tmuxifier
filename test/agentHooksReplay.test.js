@@ -95,8 +95,8 @@ test('the recorded trace drives the marker through blocked -> working -> ready w
   expect(at(31)).toBe('working/prompt');
   expect(states[33].event).toBe('SubagentStart');
   expect(states[34].event).toBe('Stop');
-  expect(at(35)).toBe('working/prompt');
-  expect(at(37)).toBe('working/prompt');
+  expect(at(35)).toBe('working/delegated');
+  expect(at(37)).toBe('working/delegated');
   expect(states[39].event).toBe('UserPromptSubmit');
   expect(at(40)).toBe('working/resume');
   expect(states[40].event).toBe('Stop');

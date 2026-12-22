@@ -38,7 +38,7 @@ a change to a module updates its entry here in the same commit.
   four-field session-wide file, which the server applies to that session's agent panes with no
   marker of their own) under `~/.tmuxifier-agent/`, the
   **sole** source of agent state. States `working|blocked|ready`; causes `prompt|resume|stop|start|
-  permission|question|elicitation|unblock`. Old three-field markers still parse (`waiting` reads as
+  permission|question|elicitation|unblock|delegated`. Old three-field markers still parse (`waiting` reads as
   a finished turn); until setup is rerun and claude restarted, the old hook rewrites `waiting` with a
   fresh ts on every notification (incl. the ~60s idle timer), so an acknowledged `done` re-arms within
   a minute, and session start reads `done`, not `idle`. `PermissionRequest` is the primary `permission` writer (fires the moment Claude asks);
@@ -55,7 +55,11 @@ a change to a module updates its entry here in the same commit.
   (`busy/<session><%pane>/` tokens: `sub.` bracketed by SubagentStart/Stop with a 120min TTL, `bg.` from
   PreToolUse `Bash` with a ~2min TTL) keeps `Stop`, `idle_prompt` and `agent_completed` from
   reading as a finished turn while background work runs; a `<task-notification>` resume clears only
-  `bg.` tokens, the operator's own prompt clears all. A mail wake (a `<task-notification>` that
+  `bg.` tokens, the operator's own prompt clears all. `Stop` writes `working/delegated` in that case:
+  the turn is over and only background work runs, so the pane still reads `working` everywhere, and
+  agent mail may reach it. A block raised by a subagent that still runs outlives the main turn and a
+  sibling's completion: `Stop` leaves the marker `blocked` and adds a second line, `over`, to the
+  record, and clearing the block then writes `working/delegated`. A mail wake (a `<task-notification>` that
   also carries `[tmuxifier-mail `) clears no tokens and exits without writing over a `blocked`
   marker; else `working/resume`. Pinned by `test/fixtures/claude-mail-wake-trace.jsonl` (a real
   Claude Code 2.1.325 recording, see its README) + `test/agentMailWakeReplay.test.js`.

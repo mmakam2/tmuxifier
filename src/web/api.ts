@@ -54,7 +54,7 @@ export interface Status {
 // sampleOf), so this flag is how the sparkline/health UI tells "healthy stopped"
 // apart from a genuinely reachable box.
 export type AgentState = 'working' | 'blocked' | 'done' | 'idle';
-export type AgentCause = 'prompt' | 'resume' | 'stop' | 'start' | 'permission' | 'question' | 'elicitation' | 'unblock';
+export type AgentCause = 'prompt' | 'resume' | 'stop' | 'start' | 'permission' | 'question' | 'elicitation' | 'unblock' | 'delegated';
 export type AgentKind = 'claude' | 'opencode' | 'codex' | 'pi' | 'agy';
 // `pane` is the pane that was captured (the active one when none was asked for);
 // `agentTs` is that pane's marker epoch, so a preview can tell a fresh state from a stale one.
