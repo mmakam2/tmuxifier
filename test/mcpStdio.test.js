@@ -45,6 +45,22 @@ async function runMain({ cwd, env = {} }) {
   return { code: await code, log: logs.join('\n'), out };
 }
 
+// Once an enrolled checkout's token moves by itself at start, a child started
+// from the checkout under test would move the operator's own token. So the
+// helper runs a copy, with a home of its own; this pins that it does.
+test('spawnMcp runs a copy: its root and its home are never the real ones', async () => {
+  const mcp = spawnMcp({
+    env: { TMUXIFIER_MCP_URL: 'http://127.0.0.1:1' },
+    files: { 'data/mcp-token.json': JSON.stringify({ token: 'copytok' }) },
+  });
+  try {
+    await mcp.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+    expect(mcp.stderr()).toContain('token from file');
+    expect(path.resolve(mcp.root)).not.toBe(path.resolve(REPO_ROOT));
+    expect(path.resolve(mcp.home)).not.toBe(os.homedir());
+  } finally { await mcp.close(); }
+});
+
 // Drive the real entry point as a child over pipes: the transport, the stdout
 // discipline and the exit path are exactly what a client sees.
 test('the entry point speaks MCP over stdio against the configured URL and keeps stdout clean', async () => {
@@ -88,12 +104,9 @@ test('a closed stdout makes the process exit cleanly instead of crashing on EPIP
   expect(mcp.stderr()).toContain('stdout closed');
 });
 
-// Driven in-process rather than through spawnMcp: a spawned child takes the
-// CLI branch, which calls main() with no arguments, so its cwd defaults to
-// REPO_ROOT and it reads THIS repo's .env and data/mcp-token.json — the temp
-// cwd would be decorative and the test would go red the day the repo is
-// actually enrolled. Injecting the cwd is the only hermetic way to describe a
-// host that has no token.
+// Driven in-process rather than through spawnMcp: the exit code, the stderr
+// text and an empty stdout are all here without a child to wait for, and the
+// injected cwd describes a host that has no token.
 test('without a token it explains itself on stderr, exits 2, and writes nothing to the protocol stream', async () => {
   const cwd = await tmpdir(); // neither .env nor data/mcp-token.json in it
   const { code, log, out } = await runMain({ cwd });
