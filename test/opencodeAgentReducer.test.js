@@ -75,7 +75,7 @@ test('a question form blocks with cause question; reply and cancel both unblock'
 
 test('a backgrounded shell keeps the session working across execution.succeeded, and its completion resumes', () => {
   const bg = at(298);
-  expect(sc(bg.d)).toBe('working/prompt');
+  expect(sc(bg.d)).toBe('working/delegated');
   expect(bg.r.sessions.get(MAIN).executing).toBe(false);
   expect([...bg.r.sessions.get(MAIN).shells]).toEqual(['sh_1b8a1df3e001c9IT7xTMOXc8ST']);
   expect(sc(at(303).d)).toBe('working/resume');
@@ -140,13 +140,45 @@ test('a child session rolls up: its block and its work become the parent\'s', ()
   expect(sc(r.derive('ses_p'))).toBe('ready/stop');
 });
 
+test('a turn that is over while a child or a shell still runs is working/delegated, and its own turn is not', () => {
+  const r = createReducer();
+  let i = 0;
+  const ev = (type, data) => r.apply({ id: `g${++i}`, type, created: ++i * 1000, data });
+  const parent = () => sc(r.derive('ses_p'));
+  ev('session.created', { sessionID: 'ses_p' });
+  ev('session.execution.started', { sessionID: 'ses_p' });
+  ev('session.created', { sessionID: 'ses_c', parentID: 'ses_p' });
+  ev('session.execution.started', { sessionID: 'ses_c' });
+  expect(parent()).toBe('working/prompt'); // its own turn still runs
+  ev('session.execution.succeeded', { sessionID: 'ses_p' });
+  expect(parent()).toBe('working/delegated');
+  expect(sc(r.derive('ses_c'))).toBe('working/prompt'); // the child is in a turn itself
+  // Its next turn (a message, the child's report) is an ordinary one.
+  ev('session.inbox.enqueued', { sessionID: 'ses_p', item: { type: 'synthetic' } });
+  ev('session.execution.started', { sessionID: 'ses_p' });
+  expect(parent()).toBe('working/resume');
+  ev('session.execution.succeeded', { sessionID: 'ses_p' });
+  expect(parent()).toBe('working/delegated');
+  // The child's dialog still blocks it.
+  ev('permission.asked', { id: 'per_1', sessionID: 'ses_c' });
+  expect(parent()).toBe('blocked/permission');
+  ev('permission.replied', { requestID: 'per_1', sessionID: 'ses_c', reply: 'once' });
+  expect(parent()).toBe('working/delegated');
+  // The child waits on a shell of its own: still delegated, all the way up.
+  ev('shell.created', { info: { id: 'sh_1', metadata: { sessionID: 'ses_c' } } });
+  ev('session.execution.succeeded', { sessionID: 'ses_c' });
+  expect(parent()).toBe('working/delegated');
+  ev('shell.exited', { id: 'sh_1' });
+  expect(parent()).toBe('ready/stop');
+});
+
 test('a child already running when its session.created arrives moves its parent\'s state and ts', () => {
   const r = createReducer();
   r.apply({ id: 'k1', type: 'session.created', created: 10_000, data: { sessionID: 'ses_p' } });
   r.apply({ id: 'k2', type: 'session.execution.started', created: 20_000, data: { sessionID: 'ses_c' } });
   expect(sc(r.derive('ses_p'))).toBe('ready/start'); // the parent itself never started
   expect(r.apply({ id: 'k3', type: 'session.created', created: 30_000, data: { sessionID: 'ses_c', parentID: 'ses_p' } })).toBe(true);
-  expect(r.derive('ses_p')).toEqual({ state: 'working', cause: 'prompt', ts: 30 });
+  expect(r.derive('ses_p')).toEqual({ state: 'working', cause: 'delegated', ts: 30 });
 });
 
 test('an elicitation form on a real session blocks with cause elicitation; the "global" sentinel is ignored', () => {
@@ -226,7 +258,7 @@ test('a session that never started reads ready/start, not a finished turn', () =
   const r = createReducer({ now: () => 7 });
   r.apply({ id: 's1', type: 'session.created', data: { sessionID: 'ses_n' } });
   r.apply({ id: 's2', type: 'shell.created', data: { info: { id: 'sh_n', metadata: { sessionID: 'ses_n' } } } });
-  expect(sc(r.derive('ses_n'))).toBe('working/prompt');
+  expect(sc(r.derive('ses_n'))).toBe('working/delegated');
   r.apply({ id: 's3', type: 'shell.exited', data: { id: 'sh_n' } });
   expect(sc(r.derive('ses_n'))).toBe('ready/start');
   r.apply({ id: 's4', type: 'permission.asked', data: { id: 'per_n', sessionID: 'ses_n' } });
@@ -438,17 +470,17 @@ test('a mail wake never clears a running background shell', () => {
   // sh_1e4a703a…), the turn ends (507) with the shell still running.
   const r = at23(508);
   const SHELL = 'sh_1e4a703a1001lq7oXK0Cg0pQV9';
-  expect(sc(state23(r))).toBe('working/prompt');
+  expect(sc(state23(r))).toBe('working/delegated');
   expect([...r.sessions.get(S23).shells]).toEqual([SHELL]);
   expect(r.sessions.get(S23).executing).toBe(false);
-  expect(state23(r).ts).toBe(Math.floor(event23(507).created / 1000)); // the turn's end moved it to working/prompt
+  expect(state23(r).ts).toBe(Math.floor(event23(507).created / 1000)); // the turn's end moved it to working/delegated
 
   // Our wake lands in the idle-but-busy session: nothing moves, the shell stays.
   const T = event23(508).created + 10_000;
   const tsBefore = state23(r).ts;
   expect(r.apply(wake(T))).toBe(false);
   expect([...r.sessions.get(S23).shells]).toEqual([SHELL]);
-  expect(sc(state23(r))).toBe('working/prompt');
+  expect(sc(state23(r))).toBe('working/delegated');
   expect(state23(r).ts).toBe(tsBefore);
 
   // Its turn reads as a resume, the shell is still held through it ...
@@ -458,7 +490,7 @@ test('a mail wake never clears a running background shell', () => {
 
   // ... and when the turn ends the shell still keeps the session working.
   expect(r.apply(reuse(808, T + 5000))).toBe(true);
-  expect(sc(state23(r))).toBe('working/prompt');
+  expect(sc(state23(r))).toBe('working/delegated');
   expect(r.sessions.get(S23).executing).toBe(false);
   expect([...r.sessions.get(S23).shells]).toEqual([SHELL]);
 

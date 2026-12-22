@@ -82,6 +82,7 @@ describe('isPlainTmx', () => {
   test('tmx send --fresh --project is plain; the = spelling is not (agent workers spec 5.3)', () => {
     expect(isPlainTmx('tmx send --fresh billing "do x"')).toBe(true);
     expect(isPlainTmx('tmx send --fresh --project api billing "do x"')).toBe(true);
+    expect(isPlainTmx('tmx send --model opus --effort high billing "do x"')).toBe(true);
     expect(isPlainTmx('tmx send --fresh=api billing "do x"')).toBe(false);
   });
 

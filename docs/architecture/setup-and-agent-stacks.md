@@ -120,7 +120,8 @@ a change to a module updates its entry here in the same commit.
   upgrades it live. A session-wide file that outlives the hand-over (OpenCode restarted instead of
   hot-reloading) is applied by the server only to that session's agent panes with no marker of
   their own. A reject/dismiss ends the turn in
-  OpenCode (nothing stays `blocked`); ctrl+b background shells keep `working`. Acceptance test:
+  OpenCode (nothing stays `blocked`); a turn that ends with a shell or a subagent (a child session)
+  still running reads `working/delegated`. Acceptance test:
   `test/fixtures/opencode-event-trace.jsonl` (a real 2.2.6 recording) replayed by
   `test/opencodeAgentReplay.test.js`. Design: `docs/superpowers/specs/2026-11-07-opencode-agent-state-design.md`.
   **Mail part** (OpenCode ≥ `OPENCODE_MAIL_MIN` with `ctx.session.synthetic`; else inert, the
@@ -130,7 +131,8 @@ a change to a module updates its entry here in the same commit.
   `opencode`; none on a tie, when another tmux session's `opencode` reaches the same session's
   directory tier, or when the pane listing was incomplete (fail closed). One held
   `GET /v1/wait` per target on `~/.tmuxifier-mail/sock` (one socket-wide backoff, 30 s → 30 min),
-  armed only while the target reads `ready`; a wake is `synthetic({ delivery: 'queue', resume:
+  armed only while the target reads `ready` or `working/delegated` (OpenCode starts a turn for an
+  item queued then, README F11); a wake is `synthetic({ delivery: 'queue', resume:
   true, metadata: { tmuxifierMail } })`, acked on `inbox.delivered`. The in-flight map
   (inbox id → message id, tmux session) lives in `~/.tmuxifier-mail/opencode-inflight.json`
   (0600): a restarted server delivers with no `inbox.enqueued` replay and no metadata, so a new
@@ -150,7 +152,7 @@ a change to a module updates its entry here in the same commit.
   are process-wide and survive hand-over. Mail in projects already open when the plugin is
   installed or updated may need an OpenCode restart. Acceptance:
   `test/fixtures/opencode-2.3-event-trace.jsonl` (a real 2.3.0 recording; its README holds the
-  measured facts F1–F10), read by `test/opencodeAgentReducer.test.js`,
+  measured facts F1–F12), read by `test/opencodeAgentReducer.test.js`,
   `test/opencodeAgentReplay23.test.js`, `test/opencodeAgentMailTargets.test.js`,
   `test/opencodeAgentPaneTag.test.js`, `test/opencodeAgentPermission.test.js` and
   `test/opencodeAgentRegistry.test.js`. Design:

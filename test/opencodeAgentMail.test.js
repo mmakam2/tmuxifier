@@ -171,7 +171,11 @@ function makePart(over = {}) {
 
 // OpenCode session states as derive() reports them.
 let states;
-const derive = (sid) => (states.has(sid) ? { state: states.get(sid), cause: 'stop', ts: 1 } : null);
+const derive = (sid) => {
+  if (!states.has(sid)) return null;
+  const [state, cause = 'stop'] = states.get(sid).split('/');
+  return { state, cause, ts: 1 };
+};
 const target = (over = {}) => ({ pane: PANE, sessionID: SID, dir: DIR, ...over });
 const T = (...entries) => new Map(entries);
 const MAIN = () => T(['main', target()]);
@@ -208,10 +212,31 @@ describe('arming', () => {
     expect(listening()).toBe(1);
   });
 
+  test('a session whose turn is over while its background work runs holds a wait, and is handed the message', async () => {
+    await start();
+    const p = makePart();
+    states.set(SID, 'working/delegated');
+    const sent = await handOne(p);
+    expect(p.synthetic.calls[0]).toMatchObject({ sessionID: SID, delivery: 'queue' });
+    expect(msgOf(sent).state).toBe('handed');
+  });
+
+  test('a wait held between turns ends when a turn of its own starts', async () => {
+    await start();
+    const p = makePart();
+    states.set(SID, 'working/delegated');
+    p.part.sync(MAIN(), derive);
+    await until(() => listening() === 1, 'the wait');
+    states.set(SID, 'working/resume');
+    p.part.sync(MAIN(), derive);
+    await until(() => listening() === 0, 'the abort');
+    expect(p.waits).toHaveLength(1);
+  });
+
   test('no wait for a target that is not ready, nor for a session with no target', async () => {
     await start();
     const p = makePart();
-    for (const s of ['working', 'blocked']) {
+    for (const s of ['working', 'working/prompt', 'blocked/permission']) {
       states.set(SID, s);
       p.part.sync(MAIN(), derive);
     }

@@ -210,8 +210,8 @@ test('the recorded OpenCode 2.3.0 trace drives the per-pane markers through ever
   expect(at(find('d-approve', 'shell.created'))).toBe('working/unblock');
   expect(at(find('d-ctrl-b-sent-2', 'session.inbox.enqueued', (e) => !isShellDone(e)))).toBe('working/unblock'); // the ctrl+b notice
   const dTurnEnd = find('d-ctrl-b-sent-2', 'session.execution.succeeded', undefined, 0);
-  expect(at(dTurnEnd)).toBe('working/prompt'); // the shell still runs
-  expect(at(find('d-ctrl-b-sent-2', 'session.viewed', undefined, 0))).toBe('working/prompt');
+  expect(at(dTurnEnd)).toBe('working/delegated'); // the shell still runs
+  expect(at(find('d-ctrl-b-sent-2', 'session.viewed', undefined, 0))).toBe('working/delegated');
   // The shell's completion comes back as a synthetic (510) that starts a new execution (511).
   // Between shell.exited (509) and that execution.started the session is momentarily
   // finished, exactly as in the 2.2.6 recording (fixture 247 -> 248); not asserted.

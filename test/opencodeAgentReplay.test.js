@@ -81,7 +81,7 @@ test('the recorded OpenCode trace drives the per-pane markers through every scen
   expect(at(219)).toBe('blocked/permission'); expect(at(242).startsWith('working')).toBe(true); // shell still running
   expect(at(248)).toBe('working/resume'); expect(at(266)).toBe('ready/stop');
   // (j) clean background shell: the turn ends at 298 while the shell runs.
-  expect(at(280)).toBe('blocked/permission'); expect(at(298)).toBe('working/prompt'); // background gate
+  expect(at(280)).toBe('blocked/permission'); expect(at(298)).toBe('working/delegated'); // background gate
   expect(at(303)).toBe('working/resume'); expect(at(313)).toBe('ready/stop');
   // (k) the same-pid setup for proj2 at 316 is a hand-over: everything known
   // about proj survives it, so octest keeps its finished turn from 313.

@@ -165,6 +165,8 @@ mistake would cost, never by how long it takes.
 - In doubt, leave both out: the subagent then runs as you do.
 - If its result fails your check, go one row down the table. Do not repeat the same choice.
 - If a model is refused, start the subagent again without one.
+- Under OpenCode a model is `provider/model`, with the effort as its variant (`provider/model#high`).
+  Take the closest one your operator has set up; if there is none, leave it out.
 
 ### Choosing for the agent you send work to
 

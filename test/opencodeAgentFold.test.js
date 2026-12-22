@@ -205,7 +205,7 @@ test('foldForPanes: child sessions are never chosen directly', () => {
   const panes = [pane('%1', 'web', '/proj')];
   // The child's work rolls up into the parent: the parent is the one chosen,
   // so the ts is the parent's (moved by the child's start).
-  expect(foldForPanes(w.r, panes, new Map(), 999).get('%1')).toEqual({ session: 'web', state: 'working', cause: 'prompt', ts: 140 });
+  expect(foldForPanes(w.r, panes, new Map(), 999).get('%1')).toEqual({ session: 'web', state: 'working', cause: 'delegated', ts: 140 });
   w.ask('ses_c', 150, 'per_c');
   expect(foldForPanes(w.r, panes, new Map(), 999).get('%1')).toEqual({ session: 'web', state: 'blocked', cause: 'permission', ts: 150 });
   // An orphan child whose parent is gone is still not a root, so not a candidate.

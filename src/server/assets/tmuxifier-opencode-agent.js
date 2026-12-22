@@ -188,8 +188,11 @@ function newSession(id) {
 }
 
 // Derived state of one session (spec §4.1): blocked if it or any child is
-// blocked; else working if it is executing, holds a running shell, or has a
-// working child; else ready/stop, or ready/start for a session that has never
+// blocked; else working, with its turn's own cause, if it is executing; else
+// working/delegated if it holds a running shell or has a working child: its
+// turn is over and only background work runs, so a message can reach it (the
+// hub's `takesMail`; OpenCode starts a turn for an item queued then, README
+// F11); else ready/stop, or ready/start for a session that has never
 // seen `session.execution.started` (between `session.created` and its first
 // turn it has finished nothing, so it must not read as a finished turn).
 // Children are sessions whose `parent` is this one; `visiting` keeps a
@@ -207,11 +210,10 @@ export function deriveState(session, reducer, visiting = new Set()) {
   }
   const blockedChild = childStates.find((d) => d.state === 'blocked');
   if (blockedChild) return { state: 'blocked', cause: blockedChild.cause };
-  if (session.executing || session.shells.size > 0) {
-    return { state: 'working', cause: session.cause };
+  if (session.executing) return { state: 'working', cause: session.cause };
+  if (session.shells.size > 0 || childStates.some((d) => d.state === 'working')) {
+    return { state: 'working', cause: 'delegated' };
   }
-  const workingChild = childStates.find((d) => d.state === 'working');
-  if (workingChild) return { state: 'working', cause: workingChild.cause };
   return { state: 'ready', cause: session.started ? 'stop' : 'start' };
 }
 
@@ -445,8 +447,7 @@ export function createReducer({ now = () => Math.floor(Date.now() / 1000), state
       case 'session.execution.failed':
         s.executing = false;
         s.blocks.clear();
-        // Like the Claude hook's Stop while background work runs: a turn that
-        // ends with a shell still running reads working/prompt, not unblock.
+        // Not `unblock` or `resume` once the turn they belong to is over.
         s.cause = 'prompt';
         break;
     }
@@ -623,7 +624,7 @@ export function foldForPanes(reducer, panes, since = new Map(), now = Math.floor
 }
 
 // Which tmux pane may receive mail for which OpenCode session (spec §6.3,
-// rules 1-3; rule 4, that the target reads `ready`, is checked by the waiter
+// rules 1-3; rule 4, that the target can take mail now, is checked by the waiter
 // each time it would hold a request). tmux session -> { pane, sessionID, dir }
 // for every tmux session that has exactly one target; one with none, or with
 // an ambiguous one, is absent.
@@ -929,8 +930,8 @@ export function createMailSocketClient(options) {
 //   off      Nothing held, nothing in flight. -> waiting when sync() (or a
 //            pump after a timer or a settled item) finds: a target, a tmux
 //            name the hub accepts (MAIL_SESSION_RE, else the wait is a 400 that
-//            would back the whole socket off), derive(target.sessionID).state
-//            === 'ready' (rule 4), no socket backoff running, no hold-off for
+//            would back the whole socket off), derive(target.sessionID)
+//            `ready` or `working/delegated` (rule 4; "ready" below means both), no socket backoff running, no hold-off for
 //            this session, and NO in-flight entry naming this tmux session.
 //   waiting  One held GET /v1/wait?session=&pane= with its own AbortController.
 //            sync() aborts it (-> off, never a backoff: our own abort is told
@@ -1161,9 +1162,12 @@ export function createMailPart({
     }
   }
 
+  // Can this session take a message now: idle, or between turns while its
+  // background work runs? The same rule as the hub's `takesMail`.
   function ready(sessionID) {
     try {
-      return last.derive(sessionID)?.state === 'ready';
+      const d = last.derive(sessionID);
+      return d?.state === 'ready' || (d?.state === 'working' && d.cause === 'delegated');
     } catch {
       return false;
     }
