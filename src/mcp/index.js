@@ -2,6 +2,7 @@
 // tmuxifier -- node /path/to/tmuxifier/src/mcp/index.js`. stdout is the
 // protocol stream; every diagnostic goes to stderr.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../server/config.js';
@@ -10,7 +11,8 @@ import { createLineParser, encode } from './jsonrpc.js';
 import { createMcpServer } from './mcpServer.js';
 import { createApiClient, trustBundle } from './apiClient.js';
 import { createToolRegistry } from './tools.js';
-import { resolveMcpConfig, TOKEN_FILE } from './config.js';
+import { resolveMcpConfig } from './config.js';
+import { settleTokenFile } from './tokenFile.js';
 
 console.log = (...args) => console.error(...args); // stdout discipline, before anything can print
 
@@ -19,11 +21,7 @@ console.log = (...args) => console.error(...args); // stdout discipline, before 
 // found from the module, never from process.cwd(). Overridable for tests.
 export const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-function readJsonIfPresent(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
-}
-
-export async function main({ env: envIn = process.env, cwd = REPO_ROOT, stdin = process.stdin, stdout = process.stdout, log = (m) => process.stderr.write(`${m}\n`) } = {}) {
+export async function main({ env: envIn = process.env, cwd = REPO_ROOT, home = os.homedir(), stdin = process.stdin, stdout = process.stdout, log = (m) => process.stderr.write(`${m}\n`) } = {}) {
   // One env map for both resolvers: loadConfig folds in <cwd>/.env itself, so
   // passing raw process.env to resolveMcpConfig left the TMUXIFIER_MCP_* knobs
   // documented in .env.example working for the enroll CLI but not for this one.
@@ -32,10 +30,12 @@ export async function main({ env: envIn = process.env, cwd = REPO_ROOT, stdin = 
   try {
     serverConfig = loadConfig({}, { env, cwd });
   } catch (e) { log(`server config unavailable (${e?.message || e}); using defaults/env`); }
-  const tokenFile = readJsonIfPresent(path.join(cwd, TOKEN_FILE));
+  // Run whatever supplies the token: a file an earlier release left in the repo
+  // folder has to leave it even when the env wins.
+  const { record: tokenFile, file: tokenPath } = settleTokenFile({ root: cwd, home, log });
   let cfg;
   try { cfg = resolveMcpConfig({ env, serverConfig, tokenFile }); }
-  catch (e) { log(String(e?.message || e)); return 2; }
+  catch (e) { log(String(e?.message || e)); log(`looked for a token in ${tokenPath}`); return 2; }
 
   const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   // A config-derived https URL is this repo's own server, so trust exactly the

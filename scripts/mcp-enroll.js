@@ -1,14 +1,17 @@
 // One-time enrollment of the MCP server as a Tmuxifier device: posts to
 // POST /api/devices/enroll with a pairing code (any auth mode) or the password
-// (password mode only) and writes the returned token to data/mcp-token.json,
-// owner-only. The token is shown once by the server and never again — losing
-// the file means re-enrolling. Revoke in Settings → Devices.
+// (password mode only) and writes the returned token, owner-only, to the
+// service user's home (src/mcp/tokenFile.js says where and why not the repo
+// folder). The token is shown once by the server and never again — losing the
+// file means re-enrolling. Revoke in Settings → Devices.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { httpRequest, trustBundle } from '../src/mcp/apiClient.js';
-import { resolveMcpConfig, TOKEN_FILE } from '../src/mcp/config.js';
+import { resolveMcpConfig } from '../src/mcp/config.js';
+import { tokenFilePath, writeTokenRecord, settleTokenFile } from '../src/mcp/tokenFile.js';
 import { loadConfig } from '../src/server/config.js';
 import { readEnvFile } from '../src/server/envFile.js';
 
@@ -28,19 +31,18 @@ export async function enroll({ baseUrl, code, password, name = 'MCP orchestrator
 }
 
 export function writeTokenFile(file, record) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  // Unique per-call name (jsonFile.js's tmpName idea), and the write/chmod/rename
-  // sequence is wrapped so a mid-write failure (e.g. rename onto a directory)
-  // cannot leave the plaintext token sitting in an orphaned tmp file.
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeTokenRecord(file, { ...record, enrolledAt: new Date().toISOString() });
+}
+
+// Proved before anything is sent: a pairing code works once and the server
+// shows a token once, so finding out afterwards costs the operator both.
+function assertWritable(file) {
+  const probe = `${file}.${process.pid}.probe`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ ...record, enrolledAt: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600 });
-    fs.chmodSync(tmp, 0o600);
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
-    throw e;
-  }
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(probe, '', { mode: 0o600 });
+    fs.unlinkSync(probe);
+  } catch (e) { throw new Error(`cannot write the token to ${file} (${e?.code || e?.message || e}); nothing was enrolled`); }
 }
 
 export function parseArgs(argv) {
@@ -101,12 +103,14 @@ async function promptHidden(question) {
 // The repo's own files, found from the module rather than from process.cwd() —
 // `npm run mcp-enroll` sets cwd to the repo, but a direct `node
 // /path/to/tmuxifier/scripts/mcp-enroll.js` does not, and it would then read a
-// stranger's .env and write the token beside it. Same rule as src/mcp/index.js.
+// stranger's .env and name the token's folder after it. Same rule as src/mcp/index.js.
 export const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-async function main({ cwd = REPO_ROOT, argv = process.argv.slice(2) } = {}) {
+export async function main({ cwd = REPO_ROOT, home = os.homedir(), argv = process.argv.slice(2), log = (m) => process.stderr.write(`${m}\n`) } = {}) {
   const args = parseArgs(argv);
-  if (args.help) { process.stderr.write(`${USAGE}\n`); return 0; }
+  if (args.help) { log(USAGE); return 0; }
+  const file = tokenFilePath({ root: cwd, home });
+  assertWritable(file);
   const env = { ...readEnvFile(path.join(cwd, '.env')), ...process.env };
   let serverConfig = null;
   try { serverConfig = loadConfig({}, { env, cwd }); } catch {}
@@ -123,8 +127,14 @@ async function main({ cwd = REPO_ROOT, argv = process.argv.slice(2) } = {}) {
   }
   const password = args.code ? undefined : await promptHidden(`Tmuxifier password for ${resolved.baseUrl}: `);
   const r = await enroll({ baseUrl: resolved.baseUrl, code: args.code, password, name: args.name, insecure: resolved.insecure, ca });
-  writeTokenFile(path.join(cwd, TOKEN_FILE), { id: r.id, name: r.name, token: r.token, url: resolved.baseUrl });
-  process.stderr.write(`enrolled device "${r.name}" (${r.id}) — token written to ${TOKEN_FILE} (0600). Revoke it any time in Settings → Devices.\n`);
+  try { writeTokenFile(file, { id: r.id, name: r.name, token: r.token, url: resolved.baseUrl }); }
+  catch (e) {
+    throw new Error(`enrolled device "${r.name}" (${r.id}), but its token could not be written to ${file} (${e?.code || 'write failed'}) and is lost: revoke that device in Settings → Devices, then enroll again`);
+  }
+  // This enrollment wins over whatever an earlier release left in the repo
+  // folder, even if a wrong clock dated that one later.
+  settleTokenFile({ root: cwd, home, justEnrolled: true, log });
+  log(`enrolled device "${r.name}" (${r.id}) — token written to ${file} (0600). Revoke it any time in Settings → Devices.`);
   return 0;
 }
 

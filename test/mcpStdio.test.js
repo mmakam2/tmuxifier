@@ -10,17 +10,20 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { spawnMcp } from './helpers/mcpStdio.js';
 import { main, REPO_ROOT } from '../src/mcp/index.js';
+import { tokenFilePath } from '../src/mcp/tokenFile.js';
 
 const tmpdir = () => fs.mkdtemp(path.join(os.tmpdir(), 'tmuxifier-mcp-'));
 
-// Drive the exported entry point in-process: cwd, env, stdin and stdout are all
-// injected, so this observes exactly which files a given cwd resolves to.
+// Drive the exported entry point in-process: cwd, home, env, stdin and stdout
+// are all injected, so this observes exactly which files a given cwd resolves
+// to. The home always is one of the test's own: main() writes there.
 // Same, but kept alive: hands the body a live rpc() so a tool call actually
 // goes over the wire the resolved config built.
-async function withMain({ cwd, env = {} }, fn) {
+async function withMain({ cwd, env = {}, home }, fn) {
+  home ??= await tmpdir();
   const stdin = new PassThrough(); const stdout = new PassThrough();
   const logs = [];
-  const done = main({ cwd, env, stdin, stdout, log: (m) => logs.push(m) });
+  const done = main({ cwd, home, env, stdin, stdout, log: (m) => logs.push(m) });
   const waiters = new Map();
   let buf = '';
   stdout.on('data', (c) => {
@@ -36,11 +39,12 @@ async function withMain({ cwd, env = {} }, fn) {
   try { return await fn({ rpc, logs }); } finally { stdin.end(); await done; }
 }
 
-async function runMain({ cwd, env = {} }) {
+async function runMain({ cwd, env = {}, home }) {
+  home ??= await tmpdir();
   const stdin = new PassThrough(); const stdout = new PassThrough();
   const logs = []; let out = '';
   stdout.on('data', (c) => { out += c; });
-  const code = main({ cwd, env, stdin, stdout, log: (m) => logs.push(m) });
+  const code = main({ cwd, home, env, stdin, stdout, log: (m) => logs.push(m) });
   stdin.end();
   return { code: await code, log: logs.join('\n'), out };
 }
@@ -113,6 +117,48 @@ test('without a token it explains itself on stderr, exits 2, and writes nothing 
   expect(code).toBe(2);
   expect(log).toMatch(/no MCP token: set TMUXIFIER_MCP_TOKEN or run `npm run mcp-enroll`/);
   expect(out).toBe('');
+});
+
+test('without a token the message says where it looked', async () => {
+  const cwd = await tmpdir(); const home = await tmpdir();
+  const { code, log } = await runMain({ cwd, home });
+  expect(code).toBe(2);
+  expect(log).toContain('no MCP token');
+  expect(log).toContain(tokenFilePath({ root: cwd, home }));
+});
+
+// The token an earlier release left in the repo folder, where the sandboxed
+// server can read it, moves out the first time a client starts this server.
+test('an enrolled checkout moves its token at start and answers with it', async () => {
+  const srv = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.headers.authorization !== 'Bearer tok') { res.statusCode = 401; return res.end('{"error":"unauthorized"}'); }
+    res.end(req.url === '/api/boxes' ? '[]' : '{}');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const mcp = spawnMcp({ files: { 'data/mcp-token.json': JSON.stringify({ token: 'tok', url }) } });
+  try {
+    expect(await mcp.call('list_boxes')).toEqual({ content: [{ type: 'text', text: 'no boxes' }] });
+    const file = tokenFilePath({ root: mcp.root, home: mcp.home });
+    expect(JSON.parse(fsSync.readFileSync(file, 'utf8'))).toEqual({ token: 'tok', url });
+    expect(fsSync.existsSync(path.join(mcp.root, 'data/mcp-token.json'))).toBe(false);
+    expect(mcp.stderr()).toContain(`moved the token from data/mcp-token.json to ${file}`);
+  } finally {
+    await mcp.close();
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('the file moves even when the environment supplies the token', async () => {
+  const cwd = await tmpdir(); const home = await tmpdir();
+  await fs.mkdir(path.join(cwd, 'data'));
+  await fs.writeFile(path.join(cwd, 'data/mcp-token.json'), JSON.stringify({ token: 'filetok' }));
+  const { code, log } = await runMain({ cwd, home, env: { TMUXIFIER_MCP_URL: 'http://127.0.0.1:1', TMUXIFIER_MCP_TOKEN: 'envtok' } });
+  expect(code).toBe(0);
+  expect(log).toContain('token from env');
+  expect(fsSync.existsSync(path.join(cwd, 'data/mcp-token.json'))).toBe(false);
+  expect(JSON.parse(fsSync.readFileSync(tokenFilePath({ root: cwd, home }), 'utf8'))).toEqual({ token: 'filetok' });
 });
 
 // An MCP client spawns this server with its OWN working directory, which is

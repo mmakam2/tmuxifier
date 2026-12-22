@@ -3,9 +3,7 @@
 // URL precedence: env vars, then the URL recorded at enrollment (the token
 // file's `url`, i.e. what `--url` was pointed at), then the repo's own
 // loadConfig(), then the default bind. The token comes from the env or that
-// same file.
-export const TOKEN_FILE = 'data/mcp-token.json';
-
+// same file, whose place is tokenFile.js's to know.
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 const WILDCARD_BINDS = new Set(['0.0.0.0', '::', '']);
 

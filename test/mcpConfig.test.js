@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { resolveMcpConfig, TOKEN_FILE } from '../src/mcp/config.js';
+import { resolveMcpConfig } from '../src/mcp/config.js';
 
 test('env vars win over everything', () => {
   const c = resolveMcpConfig({ env: { TMUXIFIER_MCP_URL: 'https://tmux.example.com/', TMUXIFIER_MCP_TOKEN: 'envtok', TMUXIFIER_MCP_INSECURE: 'yes' },
@@ -28,10 +28,6 @@ test('a missing token is a descriptive error naming both remedies', () => {
 test('insecure parses common truthy spellings only', () => {
   for (const v of ['1', 'true', 'TRUE', 'yes', 'on']) expect(resolveMcpConfig({ env: { TMUXIFIER_MCP_INSECURE: v }, tokenFile: { token: 't' } }).insecure).toBe(true);
   for (const v of ['0', 'false', '', 'maybe']) expect(resolveMcpConfig({ env: { TMUXIFIER_MCP_INSECURE: v }, tokenFile: { token: 't' } }).insecure).toBe(false);
-});
-
-test('the token file path is the documented one', () => {
-  expect(TOKEN_FILE).toBe('data/mcp-token.json');
 });
 
 const TLS_CONFIG = { bindAddress: '127.0.0.1', port: 8443, tlsCert: 'tls/cert.pem', tlsKey: 'tls/key.pem' };

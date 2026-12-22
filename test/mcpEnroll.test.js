@@ -10,7 +10,8 @@ import { createDeviceStore } from '../src/server/deviceStore.js';
 import { createPasskeyStore } from '../src/server/passkeyStore.js';
 import { createPairingCodes } from '../src/server/pairingCodes.js';
 import { hashPassword } from '../src/server/auth.js';
-import { enroll, writeTokenFile, parseArgs } from '../scripts/mcp-enroll.js';
+import { enroll, writeTokenFile, parseArgs, main } from '../scripts/mcp-enroll.js';
+import { tokenFilePath } from '../src/mcp/tokenFile.js';
 
 let app, dir, baseUrl;
 beforeEach(async () => {
@@ -102,4 +103,49 @@ test('the enroll CLI resolves the repo from the module, not from the caller\'s c
   });
   expect(path.resolve(out.trim())).toBe(repo);
   expect(path.resolve(out.trim())).not.toBe(path.resolve(elsewhere));
+});
+
+// The CLI itself, against the suite's real server. cwd and home are always the
+// test's own: main() writes to one and deletes from the other.
+async function enrollSetup() {
+  const cwd = path.join(dir, 'checkout'); const home = path.join(dir, 'home');
+  await fs.mkdir(path.join(cwd, 'data'), { recursive: true }); await fs.mkdir(home);
+  const { code } = (await app.inject({ method: 'POST', url: '/api/devices/pair', headers: await cookie() })).json();
+  const logs = [];
+  const run = (extra = {}) => main({ cwd, home, argv: ['--code', code, '--url', baseUrl], log: (m) => logs.push(m), ...extra });
+  const devices = async () => (await createDeviceStore({ dataDir: dir }).list());
+  return { cwd, home, code, logs, run, devices, file: tokenFilePath({ root: cwd, home }) };
+}
+
+test('enrolling writes the token to the home and drops an old file', async () => {
+  const t = await enrollSetup();
+  const old = path.join(t.cwd, 'data/mcp-token.json');
+  await fs.writeFile(old, JSON.stringify({ token: 'old', enrolledAt: '2099-01-01T00:00:00.000Z' }));
+  expect(await t.run()).toBe(0);
+  const rec = JSON.parse(await fs.readFile(t.file, 'utf8'));
+  const authed = await app.inject({ method: 'GET', url: '/api/boxes', headers: { authorization: `Bearer ${rec.token}` } });
+  expect(authed.statusCode).toBe(200);
+  await expect(fs.access(old)).rejects.toThrow(/ENOENT/);
+  expect(t.logs.join('\n')).toContain(t.file);
+  expect(t.logs.join('\n')).not.toContain(rec.token);
+});
+
+test('a home that cannot be written is refused before the code is spent', async () => {
+  const t = await enrollSetup();
+  const notAFolder = path.join(dir, 'file'); await fs.writeFile(notAFolder, '');
+  await expect(t.run({ home: notAFolder })).rejects.toThrow(/cannot write/);
+  expect(await t.devices()).toEqual([]);
+  expect(await t.run()).toBe(0);
+  expect(await t.devices()).toHaveLength(1);
+});
+
+test('a write that fails after enrolling names the device to revoke', async () => {
+  const t = await enrollSetup();
+  await fs.mkdir(t.file, { recursive: true }); // a folder where the file goes: the probe passes, the rename does not
+  const err = await t.run().then(() => null, (e) => e);
+  const [device] = await t.devices();
+  expect(err.message).toContain(device.name);
+  expect(err.message).toContain(device.id);
+  expect(err.message).toContain('Settings → Devices');
+  expect(err.message).not.toMatch(/[A-Za-z0-9_-]{43}/);
 });
