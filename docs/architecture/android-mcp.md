@@ -45,7 +45,20 @@ with `pane` on that pane in whatever session it is, a `session` also given havin
 pane's own; `send_key` enum = `NAMED_KEYS`), `shape.js` (strips SGR; `agentNames(agents, panes)` is the row
 naming rule, counting the sample's `panes` as the browser does, `agentEntryOf`/`agentOf` pick the entry a wait reads), `config.js` (URL: `TMUXIFIER_MCP_URL` → token file →
 `loadConfig()` → default bind; token: `TMUXIFIER_MCP_TOKEN` → token file; trusts the repo's own TLS
-cert additively whenever the resolved URL is this repo's endpoint), `index.js` (redirects
+cert additively whenever the resolved URL is this repo's endpoint), `tokenFile.js` (below), `index.js` (redirects
 `console.log` to stderr first — stdout is the protocol). Tool descriptions mark box output as
 untrusted data. `scripts/mcp-enroll.js` (`npm run mcp-enroll`) posts `/api/devices/enroll` and
-writes `data/mcp-token.json` (`0600`, `{ id, name, token, url }`; `config.js` reads the `url` back). Full-stack test: `test/helpers/mcpStdio.js`'s `spawnMcp`.
+writes the token file (`{ id, name, token, url, enrolledAt }`; `config.js` reads the `url` back),
+after proving it can write there: a pairing code works once. Full-stack test:
+`test/helpers/mcpStdio.js`'s `spawnMcp`, which runs a copy of the source with a home of its own,
+because started from the checkout the entry point would move the operator's own token.
+
+`tokenFile.js` owns the token's place, `~/.config/tmuxifier/<checkout name>-<8 hex of the SHA-256 of
+its real path>/mcp-token.json` (`0600` in `0700` folders, `XDG_CONFIG_HOME` ignored), and the move
+there from `data/mcp-token.json`, where earlier releases kept it and the sandboxed server can read
+it. `settleTokenFile` runs at every start and after an enrollment: the old file is deleted only once
+the new one is in place; of two usable files the later `enrolledAt` stays (a tie or a missing date
+keeps the new one, and so does a fresh enrollment); an unusable old file is left alone; one owned by
+another account, or a home that cannot be written, means the old file is used where it is. It reads
+the old file before the new one, so that servers starting together never miss both. Tests:
+`test/mcpTokenFile.test.js`.

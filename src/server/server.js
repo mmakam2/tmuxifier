@@ -793,7 +793,7 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     return true;
   }
   // Default-deny route allowlist for Bearer device tokens (Android Console and
-  // the MCP server, whose token lives in plaintext data/mcp-token.json). Every
+  // the MCP server, whose token is a plaintext file in its user's home). Every
   // host-shell, credential/settings, upload/voice, export/import, and deletion
   // route requires an interactive browser session.
   const DEVICE_LIFECYCLE_ACTIONS = new Set(['start', 'shutdown', 'reboot', 'stop']);

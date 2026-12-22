@@ -21,13 +21,31 @@ npm run mcp-enroll -- --code XXXX-XXXX
 npm run mcp-enroll
 ```
 
-The token is written to `data/mcp-token.json` (owner-only, gitignored with the rest of
-`data/`). The server shows a token once and never again: losing the file means enrolling
-again. Revoke it any time in **Settings → Devices** — the next request fails with a message
+The token is written to `~/.config/tmuxifier/<install>/mcp-token.json`, readable by its owner only.
+`<install>` is the checkout folder's name and a short code made from its path, so two checkouts never
+share a token; `mcp-enroll` prints the full path. The file is outside the repo folder on purpose: the
+sandboxed server can read everything in that folder, and it never needs this token. Run
+`mcp-enroll` as the account your MCP client runs as, since the file is in that account's home.
+
+The server shows a token once and never again: losing the file means enrolling
+again, and so does moving the checkout to another path, another account or another host. Revoke it
+any time in **Settings → Devices** — the next request fails with a message
 telling you to re-enroll. Like every device token it never expires, and neither log-out nor
 "Sign out everywhere" ends it, so revoke it when an orchestrator retires.
 
-Options: `--name "MCP orchestrator"` (the device name in Settings → Devices), `--url
+### Coming from an earlier release
+
+Earlier releases kept the token in `data/mcp-token.json`. The MCP server moves it to the new place
+the next time a client starts it, and deletes the old file; you do nothing. It says so on stderr, as
+it does when it cannot (the home is not writable, say), and then goes on using the old file.
+
+**Enroll again once, and revoke the old device.** The old token was readable by the server for as
+long as it was in `data/`, and a backup of `data/` still holds it. After going back to an earlier
+release, enroll again too: it looks only in `data/`.
+
+### Options
+
+`--name "MCP orchestrator"` (the device name in Settings → Devices), `--url
 https://host:port` (default: `TMUXIFIER_MCP_URL`, else derived from this repo's `.env`),
 `--insecure` (accept a self-signed certificate). The URL enrollment paired against is recorded
 in the token file and reused on every start — host **and** port — so changing `TMUXIFIER_PORT`
@@ -55,7 +73,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 No configuration is needed on the Tmuxifier host, wherever the client starts the process from:
 the repo folder is derived from the module, so the base URL comes from the URL recorded at
 enrollment (`--url`), else this repo's `.env` (bind address, port, TLS), and the token from
-`data/mcp-token.json`. When the server is configured with its own TLS certificate
+the file `mcp-enroll` wrote. When the server is configured with its own TLS certificate
 (`TMUXIFIER_TLS_CERT`/`TMUXIFIER_TLS_KEY`), the MCP server trusts exactly that certificate
 automatically; `TMUXIFIER_MCP_INSECURE=1` remains the fallback for a served chain that differs
 from it (a reverse proxy in front, say).
@@ -68,11 +86,13 @@ claude mcp add tmuxifier -e TMUXIFIER_MCP_URL=https://tmuxifier.example.com -e T
 ```
 
 That stores the plaintext token in Claude Code's own configuration file, so treat that file
-like `data/mcp-token.json`: it is a fleet credential, and revoking the device in Settings →
+like the token file itself: it is a fleet credential, and revoking the device in Settings →
 Devices is what retires it.
 
 Environment variables win over everything else — including the `TMUXIFIER_MCP_*` lines in this
-repo's own `.env`, which the server reads like every other setting. The process logs one line
+repo's own `.env`, which the server reads like every other setting. That also means a token set there
+is within the server's sight, which the token file is not: leave `TMUXIFIER_MCP_TOKEN` out of `.env`
+on the Tmuxifier host. The process logs one line
 to stderr at start naming the URL it resolved and where each setting came from; stdout is the
 protocol stream.
 
@@ -130,7 +150,7 @@ The exclusion is enforced on both sides: the HTTP client behind the tools implem
 routes the tools need, and the server's `requireAuth` enforces a default-deny device-token
 allowlist (`403 browser session required` outside the Android Console and MCP surface, with
 lifecycle jobs restricted to non-destructive power actions). Neither `src/mcp/apiClient.js` nor
-the server, with the token from `data/mcp-token.json`, offers a route for deprovisioning or
+the server, with the token `mcp-enroll` got, offers a route for deprovisioning or
 readdressing guests, the Host Shell, deleting boxes, devices, passkeys or scripts, forgetting SSH
 host keys, AI-auth seeding, or any settings or credential administration (Proxmox hosts and keys,
 NetBox, services, voice, appearance, export/import, the Android APK). Widening that surface is a
@@ -139,7 +159,7 @@ deliberate, reviewed edit to both `src/mcp/apiClient.js` and `src/server/server.
 ### What a stolen token can still do
 
 The routes above are closed, but the tools that remain are powerful, so treat
-`data/mcp-token.json` like SSH access to your fleet:
+the token file like SSH access to your fleet:
 
 - **It can run any command on every box**, through `run_fleet_command`. That includes reading
   whatever a box holds, such as AI credentials seeded onto it earlier from the browser.

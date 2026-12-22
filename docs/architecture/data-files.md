@@ -15,7 +15,6 @@ row here in the same commit.
   | `services.json` | dashboard service tiles | a tile's credential **sealed**; switching credential kind drops it |
   | `passkeys.json` | WebAuthn credentials, pinned RP id, passkey-only flag | public keys only, nothing sealed |
   | `devices.json` | Android device tokens, FCM tokens, notify toggles, each device's per-box session view | SHA-256 digests only |
-  | `mcp-token.json` | the MCP server's device token (`npm run mcp-enroll`) | **plaintext** — revoke in Settings → Devices |
   | `sessions.json` | browser sessions: for each, when it was made, when it expires and which sign-in made it (`password`, `oidc`, `passkey`) | SHA-256 digests only; the token is in the browser's cookie and nowhere on the host |
   | `auth-state.json` | the old logout record (one timestamp) | — ; no longer read or written, left in place so the previous release still finds it after a rollback |
   | `fleet-scripts.json` | Fleet Command saved scripts | plaintext by design |
@@ -34,3 +33,8 @@ row here in the same commit.
   | `known_hosts` (+ `.old`) | the server's own SSH known hosts, in `user-manager` mode only: copied once from `~/.ssh/known_hosts`, then written by ssh and `ssh-keygen -R`, not by `jsonFile.js` (`0600` through the unit's `UMask`) | — |
   | `fcm-service-account.json`, `google-services.json` | not the server's: the usual places for the two Firebase files an operator sets up for Android push, named by `TMUXIFIER_FCM_CREDENTIALS` and `TMUXIFIER_FCM_APP_CONFIG` (any path the server can see works). The server only reads them: the service account on the first push, then kept in memory until a restart (`fcmPush.js`); the client config on each `GET /api/devices/fcm-config` | the service account holds a **plaintext private key** (keep it `0600`); the client config is public identifiers |
   | `icons/`, `app/`, `cm/` | scraped favicons; the published APK (served by `GET /api/devices/apk`, never committed); SSH ControlMaster sockets | — |
+
+  Not here on purpose: the MCP server's device token (`npm run mcp-enroll`), **plaintext** in
+  `~/.config/tmuxifier/<install>/mcp-token.json`, because the sandboxed server can read all of
+  `data/`. A `mcp-token.json` in `data/` is from an earlier release, and the MCP server moves it at its
+  next start (`src/mcp/tokenFile.js`).

@@ -722,11 +722,16 @@ Nor is a read of the repo folder stopped, so it is worth knowing what one gives:
   cookie but cannot make one the server knows. The password hash is another matter: it can be
   attacked offline, and in password mode without "Require a passkey" a guessed password is a
   sign-in.
-- **`data/`:** the sealed secrets that key opens, the Firebase service account when push is set
-  up, and `mcp-token.json` when the MCP server is enrolled: a device token in plaintext.
-  Whoever reads it can do what a device can (Fleet commands on every box, reading panes and
-  typing into them, setup, provisioning, power actions) from anywhere the app answers, until you
-  revoke it in **Settings → Devices**.
+- **`data/`:** the sealed secrets that key opens, and the Firebase service account when push is
+  set up.
+
+The MCP server's device token is not among them. It is in the service user's home, under
+`~/.config/tmuxifier/`, which the unit hides. Whoever has that token can do what a device can
+(Fleet commands on every box, reading panes and typing into them, setup, provisioning, power
+actions) from anywhere the app answers, until you revoke it in **Settings → Devices**. Three things
+put it back within reach of a read: a token set as `TMUXIFIER_MCP_TOKEN` in `.env`; a
+`data/mcp-token.json` from an earlier release, until the MCP server starts once and moves it; and a
+unit without `PrivateUsers=true` (next section).
 
 #### The way around through `/proc`
 
@@ -834,8 +839,8 @@ box list) is a way back to the host that no unit file can close.
 - **A session list does not hold against code running in the server, or a write into `data/`.**
   Sessions the server keeps stop a browser session being made from the cookie secret in `.env`,
   and nothing more: code running in the server can add a session to its list, and a digest
-  written into `data/sessions.json` is a session after the next restart. `data/mcp-token.json`
-  is still a device token for whoever reads it. Restoring a backup of `data/` brings back the
+  written into `data/sessions.json` is a session after the next restart, as one
+  written into `data/devices.json` is a device token. Restoring a backup of `data/` brings back the
   sessions that were in it: press **Sign out everywhere** (Settings → Passkeys) after a restore.
 - **The server can write `vendor/whisper`** when the directory existed at start. If you later run
   `npm run setup-voice` by hand, you run a tree the server could have altered.

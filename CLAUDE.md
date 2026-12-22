@@ -38,7 +38,12 @@ secrets or PII is gitignored **and ships with a placeholder counterpart** in the
 (`.env` → `.env.example`; `config.json` → its keys in `docs/configuration.md`; `tls/` → steps in
 `docs/DEPLOY.md`; `data/*` → created at runtime).
 
-**The one exception is root-owned.** Passkey approval for `sudo` installs a helper
+**Two things live outside, each because the server must not reach it.** The MCP server's device token is in
+`~/.config/tmuxifier/<install>/mcp-token.json` (`src/mcp/tokenFile.js`): the sandboxed server can
+read all of the repo folder and has no use for that token. Never put it, or a copy, back under the
+repo folder.
+
+The other is root-owned. Passkey approval for `sudo` installs a helper
 (`/usr/local/lib/tmuxifier-sudo/`, a copy of `deploy/tmuxifier-sudo-helper.mjs`), its
 configuration (`/etc/tmuxifier-sudo/config.json`) and its state (`/var/lib/tmuxifier-sudo/`).
 They cannot live in the repo folder: the service user owns it, and root must never run or trust a
@@ -64,7 +69,7 @@ npm run setup-voice  # headless Settings -> Voice: builds whisper.cpp + pinned m
 npm run fetch-icons  # pinned service-logo catalog into vendor/icons/ (server never contacts the CDN)
 npm run fetch-apk    # published Android APK into data/app/ against a pinned digest
 npm run mcp          # stdio MCP server (claude mcp add tmuxifier -- node /path/to/tmuxifier/src/mcp/index.js)
-npm run mcp-enroll   # one-time: enroll the MCP server as a device -> data/mcp-token.json
+npm run mcp-enroll   # one-time: enroll the MCP server as a device -> ~/.config/tmuxifier/<install>/
 ```
 
 **`npm run build` in the main checkout blanks the live app until a restart** (the service
@@ -465,7 +470,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   before building — generated escapes repeatedly land as raw bytes.
 - `src/mcp/` — dependency-free stdio MCP server, HTTP only, as an enrolled device:
   `jsonrpc.js`, `mcpServer.js`, `apiClient.js` (its `ROUTES` table **is** the blast-radius
-  boundary), `tools.js` (19 tools), `shape.js`, `config.js`, `index.js` (stdout is the protocol).
+  boundary), `tools.js` (19 tools), `shape.js`, `config.js`, `tokenFile.js` (the token's place and the
+  move out of `data/`), `index.js` (stdout is the protocol).
 
 ## Conventions
 

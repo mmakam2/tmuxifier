@@ -39,8 +39,7 @@ the moment of the close the server drops what the socket sends, and it cuts the 
   one written into `devices.json` is a device token. Nor a guess: the password hash in `.env`
   can be attacked offline by whoever reads it, and in password mode without "Require a passkey"
   a guessed password is a sign-in.
-- **Unchanged:** `data/mcp-token.json` is still a device token for whoever reads it (Fleet commands on every box, reading panes and typing into them, setup, provisioning, power actions). The
-  fleet SSH key, the key that opens sealed secrets and the Claude OAuth token are still readable
+- **Unchanged:** the fleet SSH key, the key that opens sealed secrets and the Claude OAuth token are still readable
   by the server. A cookie stolen from a browser still works until that session is signed out or
   expires.
 - **Two things a sign-out does not survive.** Restoring a backup of `data/` brings back the
@@ -164,7 +163,13 @@ lacks the line still has the route. It does not contain a read that can name any
 paths the unit binds in: `~/.ssh`, the repo folder. What such a read gives
 from the repo folder: `.env` (the password hash, the key that opens every sealed secret, the
 Claude OAuth token, an OIDC provider's client secret) and `data/` (the sealed secrets, the Firebase service account when push is
-set up, and `mcp-token.json`, when the MCP server is enrolled, a device token in plaintext). It no longer gives a browser session (Sessions, above). With the block it can still write `~/.ssh` through
+set up). It no longer gives a browser session (Sessions, above), nor the MCP server's device token,
+which is in the service user's home (`src/mcp/tokenFile.js`), a folder the unit hides, with
+`PrivateUsers=true` closing the way around. That holds for a read and for nothing more: code
+running in the server with the host access block can start a process that reads the home, a digest
+written into `devices.json` is still a device token, a token put in `.env` as `TMUXIFIER_MCP_TOKEN`
+is readable, and so are a `data/mcp-token.json` from an earlier release until the MCP server next
+starts and any copy of it. An install without the sandbox hides nothing. With the block it can still write `~/.ssh` through
 the Host Shell (`authorized_keys`, `config`), so an sshd `DenyUsers` rule for the service user
 stays part of the install. Read-only is not hidden: the server reads the fleet key, and it can
 rewrite its own `data/known_hosts`. It can write `vendor/whisper`, a
