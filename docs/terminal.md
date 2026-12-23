@@ -114,6 +114,15 @@ is outside Tmuxifier's safe charset. Starring the old default again puts everyth
 Claude in `<project>`** row per project: it starts a Claude Code in a new tmux session on the box
 and points the pane at it. See [Agent workers](boxes-and-setup.md#agent-workers).
 
+### A narrow pane's header
+
+A header too narrow for all it holds gives up whole parts, so nothing in it is ever covered or
+wrapped. They leave in this order, and come back when there is room again: the words on the power
+keys of a Proxmox-linked box (they become marks), the `user@host`, the power keys themselves
+(still in the Proxmox hub's Guests tab), the reason in the state chip (`blocked · permission`
+becomes `blocked`; hover it for the whole text), the box name, the status dot, and the state chip
+last. The session dropdown always stays. A power key waiting for its second click stays too.
+
 ## Layouts
 
 A **layout** is a named arrangement of the stage that you keep on purpose and bring back with one
@@ -281,9 +290,9 @@ The rules around them:
   replace or delete its layout in the manager (a rename does not end it), and when a key finds
   the layout changed elsewhere (above).
 - **In a narrow pane the notice is a small ! marker** in the chip's own lit paint. Its tooltip is
-  the chip's text, and pressing it opens the same popover. The header makes room by giving up, in
-  this order, the chip's text (to the marker), the box name, the status dot and the state chip,
-  each only while it does not fit; each comes back when it fits again or the notice ends.
+  the chip's text, and pressing it opens the same popover. It becomes the
+  marker before the header gives up any other part (see [A narrow pane's
+  header](#a-narrow-panes-header)).
 
 ### Previous stage
 

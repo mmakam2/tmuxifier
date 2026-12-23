@@ -1506,10 +1506,10 @@ button.empty-kbd:hover { color: var(--text); }
 .pane-header {
   display: flex; align-items: center; gap: 8px;
   padding: 0 8px 0 12px; min-width: 0;
-  /* Queried below to drop the lifecycle keys out of a header too narrow to hold
-     them. The container is the HEADER, not the pane: inline-size containment on
-     the pane would sit between the grid and the terminal, and the terminal's own
-     sizing is not worth risking for a label. */
+  /* Measured against by the layout notice's popover (100cqw). The container is
+     the HEADER, not the pane: inline-size containment on the pane would sit
+     between the grid and the terminal, and the terminal's own sizing is not
+     worth risking for a label. */
   container-type: inline-size;
   background: linear-gradient(180deg, var(--header-hi), var(--bg));
   border-bottom: 1px solid var(--border);
@@ -1526,15 +1526,22 @@ button.empty-kbd:hover { color: var(--text); }
 .pane-header-id { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 .pane-header-id { cursor: grab; }
 .pane-header-id:active { cursor: grabbing; }
-/* The label gives way before anything collides. It had neither a shrink floor nor
-   an ellipsis, so the identity group overflowed its own box by 12-19px even before
-   the lifecycle keys were words — the keys only made a latent bug visible. */
-.pane-header .pane-title { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+/* What shrinks in a header, and what does not. Only the address and the title do:
+   the address first (a factor of a million, so the title loses under a 64th of a
+   pixel, nothing once laid out, until the address is at its floor), each to a
+   floor. Every other part keeps its width and overflows instead, which is what
+   the header's fit looks for (headerFit.ts): it takes away what does not fit and
+   marks it in `data-away` on the header, read by the rules further down. A part
+   that could shrink to nothing would be gone with nothing to notice it. */
+.pane-header-id > .dot { flex: none; }
+.pane-header .pane-title { white-space: nowrap; min-width: 1em; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 .pane-header .pane-target {
   text-transform: none; letter-spacing: 0.02em; font-weight: 400;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1000000 auto; min-width: 4em;
 }
-.pane-header-actions { display: flex; align-items: center; gap: 6px; }
+.pane-header-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.pane-header .pane-chip { white-space: nowrap; }
 /* State chips on the bezel: lit or dark. */
 .pane-chip { padding: 1px 7px; border-radius: 4px; border: 1px solid var(--border); background: rgba(var(--wash), 0.02); letter-spacing: 0.08em; }
 .pane-chip.chip-agent-blocked, .agent-switcher-chip.chip-agent-blocked { color: var(--crit-ink); border-color: color-mix(in srgb, var(--lamp-crit) 50%, transparent); background: color-mix(in srgb, var(--lamp-crit) 12%, transparent); }
@@ -1557,20 +1564,11 @@ button.empty-kbd:hover { color: var(--text); }
    does not reflow. */
 .session-picker { position: relative; display: inline-flex; min-width: 0; }
 .session-picker[hidden] { display: none; }
-/* The floor is what keeps the dropdown out of the header's shrink order. Both
-   it and the lifecycle caps used to be squeezed by the same flex pressure, but
-   only the picker could yield — the caps are `flex: 0 0 auto` — so the control
-   naming which session you are looking at ellipsised away while three words no
-   narrower than before sat beside it. With a floor the pressure lands on the
-   target and then the label, and the caps collapse (560px) and finally leave
-   (400px) on their own container queries, always before the picker is reached.
-   It sits on the WRAPPER, not the trigger: the wrapper is the flex item, and a
-   floor on the trigger alone would let the wrapper shrink underneath it — and a
-   nowrap item squeezed under its content spills rather than clipping, the same
-   failure that once drew STOP as "OP" across the mic button. */
-.pane-header .session-picker { min-width: 13ch; }
+/* The picker keeps its width: it names which session you are looking at, so the
+   parts around it leave first (headerFit.ts). */
+.pane-header .session-picker { flex-shrink: 0; }
 .pane-header .session-picker-trigger {
-  flex: 0 1 auto; min-width: 0; max-width: 18ch;
+  flex: 0 0 auto; min-width: 0; max-width: 18ch;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--face); font-size: 11px; padding: 1px 4px;
   text-transform: none; letter-spacing: normal;
@@ -1736,57 +1734,47 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
    small hit pads, hover raises a step and brightens, destructive hover LED red. */
 /* flex: 0 0 auto is load-bearing. Without it flexbox shrinks the caps below their
    text width, and a nowrap flex item squeezed under its content SPILLS rather than
-   clipping — which is how STOP came to render as "OP" on top of the mic button.
-   The keys keep their intrinsic size; text shrinks instead, and past the container
-   query below the keys leave entirely. */
+   clipping — which is how STOP came to render as "OP" on top of the mic button. */
 .pane-lifecycle-slot, .pane-lifecycle { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 .pane-header .pane-life { flex: 0 0 auto; }
-/* Rung 1 of the ladder: the caps give up their words before anything else in
-   the header gives up anything, because three words are the widest thing here
-   that nothing needs to READ — the glyphs say the same and cost ~100px less.
-   The container is the header, so this follows the PANE's width: the same box
-   draws words full-stage and glyphs in a four-way split. */
-@container (max-width: 560px) {
-  .pane-header .pane-life:not(.armed) {
-    width: 20px; padding: 0; letter-spacing: normal;
-  }
-  .pane-header .pane-life:not(.armed) .pane-life-word { display: none; }
-  .pane-header .pane-life:not(.armed) .pane-life-icon { display: inline-flex; }
-  /* One size for all four, and no per-glyph correction anywhere: the marks are
-     one icon family (paneLifecycle.ts), so their designer has already balanced
-     a solid square against a hairline power ring. The four hand-tuned
-     font-sizes that stood here through two attempts were compensating for
-     Unicode marks drawn by four unrelated hands, and they could only ever
-     match ink HEIGHT, which is not what makes two marks look the same weight.
-     The face is pinned literally rather than var(--face): these are PUA
-     codepoints that exist only in the bundled Meslo faces, so a theme with a
-     sans chrome face would tofu them. Same rule as `.box-meta .nf`. */
-  .pane-header .pane-life-icon {
-    font-family: 'MesloLGMDZ Nerd Font', 'MesloLGSDZ Nerd Font', ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-  }
-}
-/* An ARMED cap is the one thing that never collapses — `:not(.armed)` above is
+/* What the header's fit took away (headerFit.ts decides what, and in which order).
+   First the lifecycle keys' words: three words are the widest thing here that
+   nothing needs to READ — the glyphs say the same and cost ~100px less.
+   An ARMED cap is the one thing that never collapses — `:not(.armed)` is
    load-bearing, not tidiness. The reboot glyph is a mirror image of the
    Reconnect cap's, one power-cycling a guest and the other destroying a tmux
    session, which is why the wide face is words at all. A mark cannot state its
    own consequence, so the moment a key is one click from firing it takes its
    word back and the row widens by however much that costs. */
-/* Rung 3: below this even the glyphs go. Three 20px pads are affordable where
-   three words were not, but the identity and the session picker outrank them,
-   and this fires while the picker is still at its full width — never as a
-   consequence of it having been squeezed. Power actions remain available from
-   the Proxmox hub's Guests tab. */
-@container (max-width: 400px) {
-  .pane-header .pane-lifecycle-slot { display: none; }
-}
-/* Rung 2: give up the host address before the label. Shrinking both together produced the
-   worst of both — "L… tm…", two stubs instead of one complete identity — and the
-   label is what you navigate by, while the sidebar row shows the host for every box
-   anyway. Below this the label gets the space and stays whole; its own ellipsis is
-   the last resort after the chip appears. */
-@container (max-width: 520px) {
-  .pane-header .pane-target { display: none; }
+.pane-header[data-away~="words"] .pane-life:not(.armed) { width: 20px; padding: 0; letter-spacing: normal; }
+.pane-header[data-away~="words"] .pane-life:not(.armed) .pane-life-word { display: none; }
+.pane-header[data-away~="words"] .pane-life:not(.armed) .pane-life-icon { display: inline-flex; }
+/* Then the address (the label is what you navigate by, and the sidebar row shows
+   the address for every box anyway), and the keys themselves: power actions stay
+   available from the Proxmox hub's Guests tab. */
+.pane-header[data-away~="target"] .pane-target { display: none; }
+.pane-header[data-away~="keys"] .pane-lifecycle-slot { display: none; }
+/* Then the chip's cause, the title, the dot, and the state chip last. */
+.pane-header[data-away~="cause"] .pane-chip-cause { display: none; }
+.pane-header[data-away~="title"] .pane-title { display: none; }
+.pane-header[data-away~="dot"] .pane-header-id > .dot { display: none; }
+.pane-header[data-away~="chip"] .pane-header-actions > .pane-chip { display: none; }
+/* With the dot away the trigger may be cut by its own ellipsis, and it keeps a
+   floor only while the state chip is still beside it. */
+.pane-header[data-away~="dot"] :is(.session-picker, .session-picker-trigger) { flex-shrink: 1; }
+.pane-header[data-away~="dot"]:not([data-away~="chip"]) .session-picker { min-width: 5ch; }
+/* One size for all four marks, and no per-glyph correction anywhere: they are
+   one icon family (paneLifecycle.ts), so their designer has already balanced
+   a solid square against a hairline power ring. The four hand-tuned
+   font-sizes that stood here through two attempts were compensating for
+   Unicode marks drawn by four unrelated hands, and they could only ever
+   match ink HEIGHT, which is not what makes two marks look the same weight.
+   The face is pinned literally rather than var(--face): these are PUA
+   codepoints that exist only in the bundled Meslo faces, so a theme with a
+   sans chrome face would tofu them. Same rule as `.box-meta .nf`. */
+.pane-header .pane-life-icon {
+  font-family: 'MesloLGMDZ Nerd Font', 'MesloLGSDZ Nerd Font', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
 }
 /* .pane-header-id has an 8px gap, so an empty slot would still push the layout
    of every unlinked box's header. It must take no part at all. */
@@ -1802,10 +1790,8 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 .pane-notice-slot { display: inline-flex; min-width: 0; }
 .pane-notice-slot:empty { display: none; }
 .pane-notice-wrap { display: inline-flex; flex: 1; min-width: 0; }
-/* What gives way for a notice, in this order: the chip's text, down to a
-   marker; then the title; then the dot; then the state chip. Nothing else is
-   removed, and every rule is scoped to a header that has a notice: every other
-   header lays out as it did.
+/* A notice gives way before anything else in its header does: its text is cut, down
+   to a marker, and only then does the header's fit take parts away (headerFit.ts).
    The identity grows first, up to all it holds, and the notice's slot takes
    what is left; the keys stay at the right edge. (The identity's factor is a
    million to the keys' one, so the share the keys take of the room before the
@@ -1816,39 +1802,18 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
    name, its title and its popover's), and where the box has room for fewer
    than about eight letters (66px: "api gone" whole) it is the marker: the same
    button, 18px wide, a "!" in its own paint, its text still in it past the
-   clip. So the chip is text only while the identity is whole, and the title
-   shrinks only once the chip is the marker. In the identity the title (and the
-   address, while shown) shrinks, and nothing else does: the dot never, and
-   the trigger only once the dot and the state chip are both taken away. The
-   title shrinks no narrower than 1em, about its ellipsis: narrower it would
-   show a sliver of a letter, so it overflows instead and is taken away. The
-   picker's 13ch floor is room the trigger does not use, so here it has none.
-   The state chip does not wrap, so it is drawn whole or overflows. */
+   clip. */
 .pane-header:has(.pane-notice) .pane-header-id { flex: 1000000 1 0%; max-width: max-content; }
-.pane-header:has(.pane-notice) .pane-header-id > .dot { flex: none; }
-.pane-header:has(.pane-notice) :is(.pane-title, .pane-target) { flex-shrink: 1000; }
-.pane-header:has(.pane-notice) .pane-title { min-width: 1em; }
-.pane-header:has(.pane-notice) .session-picker { min-width: 0; }
-.pane-header:has(.pane-notice) :is(.session-picker, .session-picker-trigger) { flex-shrink: 0; }
 .pane-header:has(.pane-notice) .pane-header-actions { flex: 1 1 auto; justify-content: flex-end; }
-.pane-header:has(.pane-notice) .pane-header-actions > .pane-chip { white-space: nowrap; }
 .pane-header:has(.pane-notice) .pane-notice-slot { flex: 1 0 auto; width: 18px; }
 .pane-notice-box { display: flex; flex: 1; min-width: 0; justify-content: flex-end; container-type: inline-size; }
 @container (width < 66px) {
   .pane-notice-box .pane-notice { width: 18px; padding-inline: 0; text-overflow: clip; }
   .pane-notice-box .pane-notice::before { content: '!'; display: inline-block; width: 100%; text-align: center; }
 }
-/* What does not fit is taken away by the notice's own fit (layoutNotice.ts,
-   fitNoticedHeader), which tries each in the header as laid out and marks
-   what does not fit on the header: no width here is assumed. While anything
-   is taken away the chip stays the marker (the room left goes to nothing
-   else). With the dot and the state chip both taken away nothing more can
-   be, and the trigger may then be cut by its own ellipsis. */
-.pane-header[data-notice-away] .pane-notice-slot { max-width: 18px; }
-.pane-header[data-notice-away~="title"] .pane-title { display: none; }
-.pane-header[data-notice-away~="dot"] .pane-header-id > .dot { display: none; }
-.pane-header[data-notice-away~="chip"] .pane-header-actions > .pane-chip { display: none; }
-.pane-header[data-notice-away~="dot"][data-notice-away~="chip"] :is(.session-picker, .session-picker-trigger) { flex-shrink: 1; }
+/* Once the state chip or the identity gave something up, the notice is held to its
+   marker: the room that left goes to nothing else. */
+.pane-header:is([data-away~="cause"], [data-away~="title"], [data-away~="dot"], [data-away~="chip"]) .pane-notice-slot { max-width: 18px; }
 /* The chip's ring is drawn inside it, so the marker's is whole too. */
 .pane-notice:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
 .pane-notice {

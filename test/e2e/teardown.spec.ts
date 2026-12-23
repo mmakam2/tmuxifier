@@ -167,7 +167,11 @@ test('lifecycle caps walk the ladder: words, then marks, then gone — never squ
   await page.locator('.box .name', { hasText: 'localhost' }).click();
   await expect(page.locator('.stage-pane')).toHaveCount(1);
 
-  const measure = () => page.evaluate(() => {
+  // Read two frames after the resize or the caps it follows: the header's fit (headerFit.ts) runs in
+  // the frame, before its paint (paneHeaderFit.spec.ts pins that), not in the resize itself.
+  const measure = async () => { await inject(); await settled(); return read(); };
+  const settled = () => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  const inject = () => page.evaluate(() => {
     // Mirrors paint() in paneLifecycle.ts: a word span and a mark span, both
     // always present, with style.css deciding which is shown.
     const KEYS = [['shutdown', 'SHUTDOWN', '\uf011'], ['reboot', 'REBOOT', '\uf021'], ['stop', 'STOP', '\uf04d']];
@@ -188,6 +192,8 @@ test('lifecycle caps walk the ladder: words, then marks, then gone — never squ
         slot.appendChild(b);
       }
     });
+  });
+  const read = () => page.evaluate(() => {
     const shown = (e: Element | null) => !!e && getComputedStyle(e).display !== 'none';
     return [...document.querySelectorAll('.pane-header')].map((header) => {
       const el = header as HTMLElement;

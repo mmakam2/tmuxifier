@@ -426,7 +426,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Terminal** — `terminal.ts` (the PTY learns sizes through xterm's own `onResize`: never add a
   separate `sendResize` beside `fit.fit()`), `touchGesture.ts`, `termFont.ts`, `reconnect.ts`,
   `clipboard.ts`, `upload.ts`, `termClose.ts`.
-- **Stage & panes** — `stageLayout.ts`, `stagePanes.ts`, `paneHeader.ts`, `sessionPicker.ts`
+- **Stage & panes** — `stageLayout.ts`, `stagePanes.ts`, `paneHeader.ts`, `headerFit.ts` (what a narrow
+  header gives up, measured), `sessionPicker.ts`
   (consumers **must** call `destroy()`), `paneLifecycle.ts`, `duplicateSession.ts`,
   `freshProbe.ts`, `statusDot.ts`, `goneBoxes.ts`. A pane's session pick is pane-local, not a
   box PATCH.

@@ -415,24 +415,27 @@ soft glow around it, no offset ring, and keep their raised-key fill.
   ignores padding and sat on the border.
 - **Chips/badges**: 4px mode chips in legend type — lit (amber/orange/LED color at 12–16%
   fill + colored text) or dark (chassis + putty).
+- **Narrow pane header**: nothing in a pane's header is ever drawn over another part, wrapped or
+  squeezed to a sliver. What does not fit leaves whole, in one order: the lifecycle keys' words
+  (they become marks), the address, the keys, the agent chip's cause (`blocked · permission`
+  becomes `blocked`, the whole text in its tooltip), the label (cut with its ellipsis, then gone),
+  the status dot, and the agent chip last, because it is the part that says an agent needs you.
+  The first four leave as soon as the label would be cut under about ten letters. The session
+  picker always stays: its trigger is whole while the dot is drawn, and cut by its own ellipsis
+  after that. An armed lifecycle key never leaves. The header is measured, again whenever its
+  width or anything in it changes; on top of that the words are away at 560px of header and under,
+  the address at 520 and the keys at 400, so a narrow header does not change with every chip.
 - **Header notice** (a selected layout could not bring something back): a lit chip in the
   action colour beside the pane's agent chip, Safety Orange text on a 10% orange wash as the
   done chip is, in its own case because it names a session. It is never left undrawn. Where its
   header has room for fewer than about eight of its letters (66px) once the label is whole, it is
   the **marker**: the same key, 18px wide, a single "!" in the chip's own lit paint (border, wash,
   colour, height and focus ring), never a letter and an ellipsis; its name and title stay the
-  whole text, and it opens the same popover. Wider, the chip is text, cut with an ellipsis. What
-  gives way for it, in order: the chip's text (to the marker), then the label (cut with its
-  ellipsis, then gone), then the status dot, then the agent chip, each only when it does not fit
-  in that header as it is, with its own trigger, agent chip, address and lifecycle keys: the agent
-  chip is drawn whenever it fits with the label and the dot given up, the dot whenever it fits
-  with the label given up, the label whenever there is room for it beside the dot. No width is
-  assumed; the header is measured, and again whenever its width or anything in it changes. While
-  any of them is given up the notice stays the marker, and each is back the moment it fits again
-  or the notice ends. Nothing else is removed. While the dot or the agent chip is still drawn, the
-  session picker's trigger is whole and nothing covers it or the header's keys; with both given
-  up and still too little room, the trigger alone is cut by its own ellipsis. The focus ring is
-  drawn inside the chip and the marker. A header without a notice lays out exactly as it did.
+  whole text, and it opens the same popover. Wider, the chip is text, cut with an ellipsis. It
+  gives way before anything else in its header (to the marker); after that the header gives up its
+  parts as any header does (**Narrow pane header**), and the notice stays the marker while the
+  agent chip's cause, the label, the dot or the chip is away. The focus ring is drawn inside the
+  chip and the marker.
   Pressing the chip opens a small popover under it, hung from the right edge of the header's keys
   and never wider than the header: overlay lift on panel, one sentence in bone at body size, one
   commit key that creates the missing thing (none for a worker's session; the Layouts manager's

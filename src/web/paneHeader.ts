@@ -5,6 +5,7 @@ import { dotClassFor, dotTitleFor } from './statusDot';
 import { buildClawd } from './clawd';
 import type { Status, TmuxWindow, AgentEntry } from './api';
 import { agentChipText, sessionAgents, worstOf } from './agentState';
+import { watchHeaderFit } from './headerFit';
 import { buildSessionPicker, canKillTarget, type SessionPicker } from './sessionPicker';
 
 export type ConnKind = 'connecting' | 'open' | 'retrying' | 'setup';
@@ -248,7 +249,8 @@ export interface PaneHeaderActions {
 export function buildPaneHeader(model: PaneHeaderModel, actions: PaneHeaderActions = {}): {
   el: HTMLElement; voiceSlot: HTMLElement; lifecycleSlot: HTMLElement; noticeSlot: HTMLElement; refreshBtn: HTMLButtonElement | null;
   update(m: PaneHeaderModel): void;
-  // Tears down the picker's document-level click listener. Every caller that
+  // Tears down the picker's document-level click listener and the observers that
+  // fit the header to its width (headerFit.ts). Every caller that
   // discards this header — a stage repaint, workspace teardown on logout/
   // session-expiry — must call this or the listener (and the detached popup
   // subtree it closes over) outlives the DOM it was built for.
@@ -347,13 +349,25 @@ export function buildPaneHeader(model: PaneHeaderModel, actions: PaneHeaderActio
       // text nodes.
       chip.textContent = '';
       if (m.chip.sprite) chip.append(buildClawd());
-      chip.append(document.createTextNode(m.chip.text));
+      // An agent chip's cause is a part of its own: a narrow header takes it away
+      // before the state (headerFit.ts), and the whole text stays in the tooltip.
+      const at = m.chip.kind === 'agent' ? m.chip.text.indexOf(' · ') : -1;
+      chip.append(document.createTextNode(at < 0 ? m.chip.text : m.chip.text.slice(0, at)));
+      if (at >= 0) {
+        const cause = document.createElement('span');
+        cause.className = 'pane-chip-cause';
+        cause.textContent = m.chip.text.slice(at);
+        chip.append(cause);
+      }
+      chip.title = at < 0 ? '' : m.chip.text;
     } else {
       chip.hidden = true;
       chip.className = 'pane-chip';
       chip.textContent = '';
+      chip.title = '';
     }
   };
   update(model);
-  return { el, voiceSlot, lifecycleSlot, noticeSlot, refreshBtn, update, destroy: () => picker?.destroy(), closePicker: () => picker?.close() };
+  const stopFit = watchHeaderFit(el);
+  return { el, voiceSlot, lifecycleSlot, noticeSlot, refreshBtn, update, destroy: () => { stopFit(); picker?.destroy(); }, closePicker: () => picker?.close() };
 }

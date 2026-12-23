@@ -2549,10 +2549,11 @@ test('the notice popover takes nothing from the terminal and closes on Escape or
 // or does not draw (a hidden one has no box). `form` is how the notice is drawn: the marker draws a
 // "!" before its text, the text chip does not; `inHeader` is whether the notice lies inside its
 // header. `triggerCut` is whether the trigger's text runs past its box (its own ellipsis); `away`
-// is what the notice's fit took away (`data-notice-away`); `run` is the empty run from the
+// is what the header's fit took away (`data-away`, headerFit.ts); `run` is the empty run from the
 // identity's last drawn part to the notice; `gaps` are the header's gap between the identity and
 // the keys, the identity's and the keys'; `em` is the title's font size (its floor); `chipWhole`
-// is the state chip's own width, laid out whole by a clone beside it.
+// is the state chip's own width without its cause (the last form it is drawn in), laid out whole by
+// a clone beside it; `floor` is the narrowest the picker is cut to beside a state chip (5ch).
 type Edge = { left: number; right: number; width: number };
 async function headerBoxes(pane: Locator) {
   return pane.evaluate((el) => {
@@ -2592,17 +2593,23 @@ async function headerBoxes(pane: Locator) {
     let chipWhole: number | null = null;
     if (!state.hidden) {
       const clone = state.cloneNode(true) as HTMLElement;
+      clone.querySelector('.pane-chip-cause')?.remove();
       clone.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden;display:inline-block;white-space:nowrap';
       header.append(clone);
       chipWhole = r(clone.getBoundingClientRect().width);
       clone.remove();
     }
     const gap = (n: Element) => parseFloat(getComputedStyle(n).columnGap);
+    const five = document.createElement('span');
+    five.style.cssText = 'position:absolute;visibility:hidden;width:5ch';
+    header.append(five);
+    const floor = r(five.getBoundingClientRect().width);
+    five.remove();
     return {
       pane: r(p.width), dot: one('.pane-header-id > .dot'), title: one('.pane-title'), picker: one('.session-picker'),
       trigger: one('.session-picker-trigger'), chip: one('.pane-notice'), agent: one('.pane-header-actions > .pane-chip'),
       voice: one('.pane-voice-slot'), refresh: one('.pane-refresh'), undock: one('.pane-undock'), form, inHeader,
-      triggerCut, away: header.dataset.noticeAway ?? '', run, chipWhole,
+      triggerCut, away: header.dataset.away ?? '', run, chipWhole, floor,
       gaps: { header: gap(header), id: gap(id), acts: gap(header.querySelector('.pane-header-actions')!) },
       em: parseFloat(getComputedStyle(header.querySelector('.pane-title')!).fontSize),
     };
@@ -2627,16 +2634,16 @@ function clashes(b: Awaited<ReturnType<typeof headerBoxes>>): string[] {
   return out;
 }
 
-// The rule a header with its notice keeps at every width (layoutNotice.ts, fitNoticedHeader), as
+// The rule a header with its notice keeps at every width (headerFit.ts, the fit every header has), as
 // measured, not as a fixed outcome: nothing clashes, the notice is drawn in its header, the trigger
-// is whole and has width, and what is not drawn did not fit. The room it would have had is the
+// has width and is whole while the dot is drawn, and what is not drawn did not fit. The room it would have had is the
 // empty run from the identity's last part to the notice, less the header's gap between the
 // identity and its keys (which no part can use), plus what the parts it outranks hold: the state
-// chip outranks the dot and the title, the dot the title. Not drawn, the state chip would take its
+// chip outranks the dot, the title and all of the trigger past its floor, the dot the title. Not drawn, the state chip would take its
 // own width (measured in `plain`, the pane beside it, or in this header where there is none) and
 // the keys' gap; the dot 9px (style.css `.dot`) and the identity's gap; the title its 1em floor and
-// that gap. Measured to a hundredth of a pixel, so a twentieth is the tolerance. While anything is
-// taken away the notice is the marker. Returns the noticed header's parts.
+// that gap. Measured to a hundredth of a pixel, so a twentieth is the tolerance. While the state chip's
+// cause, the title, the dot or the state chip is taken away the notice is the marker. Returns the noticed header's parts.
 const DOT = 9;
 const FIT_TOLERANCE = 0.05;
 async function expectFit(noticed: Locator, plain: Locator | null) {
@@ -2647,17 +2654,18 @@ async function expectFit(noticed: Locator, plain: Locator | null) {
   expect(b.inHeader, where).toBe(true);
   if (p.trigger) {
     expect(b.trigger?.width ?? 0, where).toBeGreaterThan(0);
-    expect(b.triggerCut, where).toBe(false);
+    if (b.dot) expect(b.triggerCut, where).toBe(false);
   }
   const room = b.run! - b.gaps.header;
   const title = b.title ? b.title.width + b.gaps.id : 0;
   const dot = b.dot ? DOT + b.gaps.id : 0;
-  if (p.chipWhole !== null && !b.agent) expect(room + dot + title, where).toBeLessThan(p.chipWhole + b.gaps.acts + FIT_TOLERANCE);
+  const spare = b.picker ? Math.max(0, b.picker.width - b.floor) : 0;
+  if (p.chipWhole !== null && !b.agent) expect(room + dot + title + spare, where).toBeLessThan(p.chipWhole + b.gaps.acts + FIT_TOLERANCE);
   if (!b.dot) expect(room + title, where).toBeLessThan(DOT + b.gaps.id + FIT_TOLERANCE);
   if (b.dot && !b.title) expect(room, where).toBeLessThan(b.gaps.id + b.em + FIT_TOLERANCE);
   if (b.title) expect(b.dot, where).not.toBeNull();
   if (b.dot) expect(b.dot.width, where).toBeCloseTo(DOT, 1);
-  if (b.away) expect(b.form, where).toBe('marker');
+  if (/cause|title|dot|chip/.test(b.away)) expect(b.form, where).toBe('marker');
   return b;
 }
 
@@ -2695,7 +2703,7 @@ async function expectOwnRead(page: Page, boxId: string, session: string, states:
 // place, by the box's own marker, to blocked with its cause and back, and the header fits again
 // each time with no resize. The plain pane's header is the same with the notice up and once it is
 // dismissed, and the second's, without its notice, measures as the first; a resize after the
-// dismiss leaves both the same, the notice's observers ended with it. Two panes at 1440 draw the
+// dismiss leaves both the same. Two panes at 1440 draw the
 // text chip.
 const NARROW = [
   { viewport: 900, about: 270, withAgent: false, pane: [255, 290] },
@@ -2787,8 +2795,8 @@ for (const c of NARROW) {
 
       if (agents && c.about === 270) {
         // The chip changes in place, by the box's own marker, with no resize in between: blocked
-        // with its cause does not fit beside the marker, and the header gives it up; back to
-        // idle, it is drawn again. Blocked is only ever this case's own marker, and the idle after
+        // with its cause does not fit beside the marker, so the header gives the cause up and keeps
+        // the state; back to idle, it lays out as before. Blocked is only ever this case's own marker, and the idle after
         // it, on a read made after the blocked one, is the second ready marker's, seen.
         writePaneMarker(configured, agents.one.pane, 'blocked', now(), 'permission');
         await expectOwnRead(page, boxId, configured, { [agents.one.pane]: 'blocked' });
@@ -2796,7 +2804,9 @@ for (const c of NARROW) {
         await settle(page);
         const blocked = await expectFit(noticed, plain);
         console.log(`header with its notice, blocked: ${JSON.stringify(blocked)}`);
-        expect(blocked.agent).toBeNull();
+        expect(blocked.agent?.width ?? 0).toBeGreaterThan(0);
+        expect(blocked.away.split(' ')).toContain('cause');
+        for (const p of [plain, noticed]) await expect(p.locator('.pane-chip-cause')).toBeHidden();
         writePaneMarker(configured, agents.one.pane, 'ready', now(), 'stop');
         await expectOwnRead(page, boxId, configured, { [agents.one.pane]: 'idle' });
         for (const p of [plain, noticed]) await expect(stateChip(p)).toHaveText(/^idle$/i);
@@ -2827,13 +2837,12 @@ for (const c of NARROW) {
       await page.waitForTimeout(300);
       expect(await headerBoxes(plain)).toEqual(plainWith);
       expect(await headerBoxes(noticed)).toEqual(plainWith);
-      // The fit ended with the notice: a resize now lays the header out as the plain pane's.
+      // One fit for both headers: a resize now lays this one out as the plain pane's.
       await page.setViewportSize({ width: c.viewport + 40, height: 800 });
       await settle(page);
       const wider = await headerBoxes(plain);
       expect(wider.pane).toBeGreaterThan(plainWith.pane);
       expect(await headerBoxes(noticed)).toEqual(wider);
-      await expect(noticed.locator('.pane-header')).not.toHaveAttribute('data-notice-away', /.*/);
       await page.setViewportSize({ width: c.viewport, height: 800 });
       await settle(page);
       expect(await headerBoxes(noticed)).toEqual(await headerBoxes(plain));

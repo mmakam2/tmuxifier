@@ -17,7 +17,7 @@ export interface LifecycleKey {
   // other destroys a tmux session — and a word cannot be mistaken for its mirror.
   face: string;
   // The face the cap collapses to when the header is too narrow for words. Both
-  // faces are always in the DOM; style.css swaps them on a container query, so
+  // faces are always in the DOM; style.css swaps them on the mark headerFit.ts leaves, so
   // nothing here reads a width. The mirror hazard the words were introduced to
   // fix is contained rather than reintroduced: the marks sit at the opposite end
   // of the header from Reconnect, they keep their titles, and - the load-bearing
@@ -209,7 +209,7 @@ export function buildPaneLifecycle(deps: PaneLifecycleDeps): {
       // per-action any more. In word form, armed differs from idle by one '?'
       // and the colour, so the cap barely changes width.
       btn.className = `pane-life pane-life-${key.action}${key.danger ? ' danger' : ''}${armed ? ' armed' : ''}`;
-      // Both faces always ship; style.css picks one on a container query, so a
+      // Both faces always ship; style.css picks one by the mark headerFit.ts leaves, so a
       // pane resize never has to reach back into this module. An armed key is
       // the exception the CSS honours in both directions: it shows the WORD even
       // in collapsed form, because a glyph cannot state its own consequence and

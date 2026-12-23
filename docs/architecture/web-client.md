@@ -71,8 +71,27 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   session/window targets, which carry no agent state: that belongs to a pane, and a row is a
   session or a window; `targets: null` in phone mode; besides the voice and lifecycle slots its
   header has `noticeSlot`, the first of its actions, where `main.ts` mounts a layout's notice:
-  a chip, or in a narrow header a marker; what gives way for it is decided by the notice's own
-  fit in `layoutNotice.ts` and drawn by `style.css`),
+  a chip, or in a narrow header a marker; an agent chip's cause is a span of its own,
+  `.pane-chip-cause`, and the whole text its `title`; what a narrow header gives up is
+  `headerFit.ts`'s, started for every header and stopped by its `destroy()`),
+  `headerFit.ts` (what a header gives up when it is too narrow, for every header, with a layout's
+  notice or without: `fitHeader` tries the parts in the header as laid out and marks what does not
+  fit in `data-away` on it, which `style.css` draws. The parts leave in one order: the lifecycle
+  keys' words (they become marks), the address, the keys, the state chip's cause
+  (`blocked · permission` becomes `blocked`), the title, the dot, and the state chip last; the
+  picker is never away, and is cut by its ellipsis once the dot is, to no less than 5ch while the
+  state chip is drawn. The first four need the title readable (whole, or 8em of it). An armed key
+  outranks everything, so its second click is never taken from under the pointer, and a power
+  action's own chip comes right after the state chip. `CAPS` are upper bounds: at or under a header
+  content width of 560px the words are away, 520 the address, 400 the keys, fit or not, so a
+  narrow header changes little with its chip. Only the title (to 1em) and the address (to 4em,
+  first) shrink; every other part overflows instead, which is how "does not fit" is read, from the
+  drawn parts' `getBoundingClientRect`, to 0.01px. Nothing depends on the marks it found, so it
+  cannot flap. `watchHeaderFit` runs it on a width change (a `ResizeObserver`, before the first
+  paint too), on a change in the header (a `MutationObserver` on its parts' `class`, `hidden` and
+  text, which never sees the fit's own mark), on a theme or mode change and when a font loads.
+  `chooseAway`/`fitOrder` are the pure half, pinned by `test/headerFit.test.js`; the measured one by
+  `test/e2e/paneHeaderFit.spec.ts`, every width from 640 to 200px in each theme),
   `sessionPicker.ts` (popup replacing native `<select>` so rows can carry a kill ×;
   never rebuilds while a row is armed or while the create row's name field is open: a refresh
   that arrives meanwhile is held and applied after; the field's keys stop at the field, so the
@@ -339,36 +358,17 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   notice, a cap pass and `readForLayout`), and the machinery above reads the box, judges, puts the
   window in front and raises the next notice: a pane missing its session, its window and its splits
   takes three presses. No worker's session gets a key. An answer after a sign-out (`layoutEpoch`)
-  does nothing. What gives way for a notice is, in order, the chip's text (down to a marker), the
-  title, the dot, then the state chip, each only when it does not fit. `style.css` lays the header
-  out and every rule is scoped to `.pane-header:has(.pane-notice)` or to the fit's mark, so a
-  header without a notice lays out as before. The identity grows first (`flex: 1000000 1 0%`, up
+  does nothing. A notice gives way before
+  anything else in its header: its text is cut, down to a marker, and only then does the header's
+  own fit (`headerFit.ts`) take parts away. The identity grows first (`flex: 1000000 1 0%`, up
   to `max-content`; a million to the keys' one, so the keys' share before it is whole is under a
   layout unit) and the notice slot (`width: 18px`, growing) takes what is left. The box is a size
   container (`container-type: inline-size`; the popover is outside it, so neither its place nor
   `100cqw` is the box's): the chip sits at its right edge, cut with an ellipsis, and where the box
   is narrower than 66px (about eight letters, `api gone` whole) it is the marker, 18px wide, a
-  `::before` "!" in the chip's own paint with its text clipped after it. So the chip is text only
-  while the identity is whole. In the identity only the title and the address shrink
-  (`flex-shrink: 1000`), the title to no less than `1em`; the dot never does, and the picker and
-  its trigger hold their width (no 13ch floor here, `flex-shrink: 0`) until the dot and the state
-  chip are both taken away. The state chip does not wrap. The marker's ring is drawn inside it.
-  The fit (`fitNoticedHeader`) is the view's, from `mount` on: it tries the header as laid out with
-  the title and the dot taken away to decide the state chip, then with the title taken away to
-  decide the dot, then, while the dot is drawn, with nothing more to decide the title, and marks
-  what does not fit on the header (`data-notice-away`, any of `title`, `dot`, `chip`), which
-  `style.css` takes away and which holds the slot at 18px. "Does not fit" is read from the drawn
-  parts' `getBoundingClientRect`, to 0.01px: a key or chip past the header's content edge or out of
-  its group on the left, or an identity part past the first drawn key less the header's gap. With
-  everything taken away and still too little room, nothing more is: the trigger is cut by its own
-  ellipsis. The lifecycle keys are shown only above a 400px header, where the identity has room
-  for the widest of them (a running guest's three keys, one armed, or `lost track of job`) beside
-  the marker and the keys, so they stay clear. A run depends only on the header as it is laid
-  out, so it cannot flap: it runs at `mount`, on a width change of the header (a `ResizeObserver`),
-  on a change in it (a `MutationObserver` on its parts' `class`, `hidden` and text, which never
-  sees the fit's own `data-*` marks), on a theme or mode change (`data-theme`, `data-mode` on the
-  root) and when a font loads. `destroy()` disconnects both observers, drops the font listener and
-  takes the marks off the header.
+  `::before` "!" in the chip's own paint with its text clipped after it. While the state chip's
+  cause, the title, the dot or the state chip is away the slot is held at 18px, so the notice
+  stays the marker. The marker's ring is drawn inside it.
   Pinned by `test/e2e/layouts.spec.ts` (the notice tests: each of the three
   keys, a key pressed after the thing came back, a worker's session, the key held while its create
   is out and across a header rebuild, the clears, the manager's replace and delete (and a rename

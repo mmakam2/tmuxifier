@@ -3625,8 +3625,8 @@ function restampLayout(before: Layout, after: Layout): void {
 }
 
 // Each header's notice slot shows its pane's notice (layoutNotice.ts). A view is kept while its
-// header and its entry are the ones it was built for, else destroyed (its document listener and the
-// observers that fit its header with it) and, for an entry that stands, built again in the header
+// header and its entry are the ones it was built for, else destroyed (its document listener with
+// it) and, for an entry that stands, built again in the header
 // there is now: with its key disabled while that entry's create is out.
 function syncPaneNotices(): void {
   for (const [iid, m] of [...noticeViews]) {
