@@ -27,6 +27,16 @@ test('dropTargets: stage edges, pane edges, and replace, gated by the cap', () =
   expect(targets.filter((t) => t.kind === 'replace').map((t) => t.paneId)).toEqual(['a', 'b']);
 });
 
+test('dropTargets with ownMiddle: the dragged pane keeps its own middle, and only that', () => {
+  // A session row whose session a docked pane shows: dropped on that pane, the
+  // row's window still has to come to the front (sessionDrag.ts `focus`).
+  const own = dropTargets(row(['a', 'b']), 'a', 4, true).filter((t) => t.kind !== 'stage-edge' && t.paneId === 'a');
+  expect(own).toEqual([{ kind: 'replace', paneId: 'a' }]);
+  // Nothing changes for a pane that is not docked, or without the flag.
+  expect(dropTargets(row(['a', 'b']), 'c', 4, true)).toEqual(dropTargets(row(['a', 'b']), 'c', 4));
+  expect(dropTargets(row(['a', 'b']), 'a', 4).some((t) => t.kind !== 'stage-edge' && t.paneId === 'a')).toBe(false);
+});
+
 test('dropTargets at the cap: replace only for a foreign box, edges stay for a docked one', () => {
   const four = col([row(['a', 'b']), row(['c', 'd'])]);
   expect(dropTargets(four, 'e', 4).every((t) => t.kind === 'replace')).toBe(true);

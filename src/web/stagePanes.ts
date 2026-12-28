@@ -35,14 +35,20 @@ const EDGES: Edge[] = ['left', 'right', 'top', 'bottom'];
 // Splitting zones (stage edges + pane edges) are gated by the cap unless the
 // dragged pane is already docked (then it's a move, pane count unchanged).
 // Replace is always offered — it never grows the pane count.
-export function dropTargets(root: PaneNode | null, draggedId: string, maxPanes: number): DropTarget[] {
+// `ownMiddle` (a session row's drag): the dragged pane keeps its own middle,
+// since a drop there still has something to do, putting the row's window in
+// front. A pane header's drag has nothing to do on its own pane.
+export function dropTargets(root: PaneNode | null, draggedId: string, maxPanes: number, ownMiddle = false): DropTarget[] {
   const panes = panesOf(root);
   const docked = panes.includes(draggedId);
   const canSplit = docked || panes.length < maxPanes;
   const out: DropTarget[] = [];
   if (canSplit) for (const edge of EDGES) out.push({ kind: 'stage-edge', edge });
   for (const paneId of panes) {
-    if (paneId === draggedId) continue;
+    if (paneId === draggedId) {
+      if (ownMiddle) out.push({ kind: 'replace', paneId });
+      continue;
+    }
     if (canSplit) for (const edge of EDGES) out.push({ kind: 'pane-edge', paneId, edge });
     out.push({ kind: 'replace', paneId });
   }

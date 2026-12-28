@@ -51,7 +51,7 @@ import { pk, getPasskey, serializeAssertion, hasWebAuthn, evaluateOrigin } from 
 import { goneBoxPanes, statusLostBox, goneBoxesLine } from './goneBoxes';
 import { type PaneNode, type Edge, type DropSpec, panesOf, phonePaneOf, movePane, undockPane, replacePane, setRatio, toggleOrientation, serialize, restore, instanceId, boxOfInstance, ordinalOfInstance, nextOrdinal } from './stageLayout';
 import { chooseDuplicateSession, sessionAfterReconnect, overrideAfterDefaultChange } from './duplicateSession';
-import { renderStagePanes, applyRatios, focusMove, dropTargets, type PaneHooks, type PaneRect } from './stagePanes';
+import { renderStagePanes, applyRatios, focusMove, dropTargets, type DropTarget, type PaneHooks, type PaneRect } from './stagePanes';
 import { paneHeaderModel, buildPaneHeader, isSwitchableSession, type PaneConn, type PaneHeaderModel, type SessionTarget } from './paneHeader';
 import { sessionNameProblem } from './sessionPicker';
 import { buildPaneLifecycle } from './paneLifecycle';
@@ -61,7 +61,8 @@ import { buildTouchKeyBar, createStickyCtrl } from './touchKeys';
 import { hotkeys } from './hotkeys';
 import { createAgentSwitcher } from './agentSwitcher';
 import { bumpMru, focusedAgentKey, liveRows, parseMru, switcherRows, LOCAL_BOX, LOCAL_SESSION, MRU_STORAGE_KEY, type SwitcherRow } from './agentSwitcherList';
-import { planCommit } from './agentSwitcherCommit';
+import { planCommit, sessionInstance } from './agentSwitcherCommit';
+import { SESSION_DRAG_TYPE, decodeSessionDrag, encodeSessionDrag, planSessionDrop } from './sessionDrag';
 import { previewText } from './ansiStrip';
 import { layoutsApi, type Layout, type LayoutPane } from './layouts';
 import { decodePrevious, draftOfStage, droppedLine, encodePrevious, judgePane, layoutChangedLine, liveOfLocal, liveOfStatus, noBoxLeftLine, noticeKey, planSelect, PREVIOUS_STAGE_KEY, sameArrangement, sameStage, shownSessions, stageMatches, WORKER_SESSION_RE, type Notice, type PreviousStage } from './layoutsView';
@@ -312,6 +313,25 @@ function buildAgentRow(boxId: string, pane: string): HTMLButtonElement {
   btn.className = 'box-agent';
   btn.dataset.pane = pane;
   btn.addEventListener('click', () => { void jumpToAgent(boxId, pane); });
+  // The row drags onto the stage's drop zones, as its box's row does, and opens
+  // ITS session where it is dropped (dropSession). The payload is the box and
+  // the pane id only; what the pane's session is gets read again at the drop.
+  // A row with nothing to open (its pane has left the sample, or its session's
+  // name is one /term refuses) starts no drag.
+  btn.draggable = true;
+  btn.addEventListener('dragstart', (e) => {
+    const t = agentTargetOf(boxId, pane);
+    if (!t || !e.dataTransfer || !sessionOpens(t)) { e.preventDefault(); return; }
+    // Zone gating needs the INSTANCE in flight: the docked pane that already
+    // shows the session (a move, exempt from the cap) or the one a drop would add.
+    dragSourceId = sessionInstance(sessionInstanceInput(t)).iid;
+    e.dataTransfer.setData(SESSION_DRAG_TYPE, encodeSessionDrag(boxId, pane));
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  btn.addEventListener('dragend', () => {
+    dragSourceId = null;
+    app.querySelector('#stage')?.classList.remove('dragging');
+  });
   return btn;
 }
 
@@ -2416,12 +2436,23 @@ async function renderDashboard() {
       preview.style.display = 'block';
     };
 
-    const buildZones = (draggedId: string) => {
+    // The three payloads the stage takes: a box row, a pane header, a session row.
+    const isStageDrag = (dt: DataTransfer | null): boolean =>
+      !!dt && ['text/x-tmuxifier-box', 'text/x-tmuxifier-pane', SESSION_DRAG_TYPE].some((t) => dt.types.includes(t));
+    const zoneTarget = (zone: HTMLElement): DropTarget | null => {
+      const { kind, edge, paneId } = zone.dataset;
+      if (kind === 'stage-edge') return { kind, edge: edge as Edge };
+      if (kind === 'pane-edge' && paneId) return { kind, paneId, edge: edge as Edge };
+      if (kind === 'replace' && paneId) return { kind, paneId };
+      return null;
+    };
+
+    const buildZones = (draggedId: string, ownMiddle: boolean) => {
       zones.replaceChildren();
       const host = stage.getBoundingClientRect();
       const paneRect = (paneId: string) =>
         stageGrid().querySelector<HTMLElement>(`.stage-pane[data-pane-id='${paneId}']`)?.getBoundingClientRect();
-      for (const t of dropTargets(stageRoot, draggedId, MAX_PANES)) {
+      for (const t of dropTargets(stageRoot, draggedId, MAX_PANES, ownMiddle)) {
         const z = document.createElement('div');
         if (t.kind === 'stage-edge') {
           z.className = `drop-zone drop-zone-${t.edge}`;
@@ -2463,8 +2494,7 @@ async function renderDashboard() {
     };
 
     stage.addEventListener('dragenter', (e) => {
-      const types = e.dataTransfer?.types;
-      if (!types?.includes('text/x-tmuxifier-box') && !types?.includes('text/x-tmuxifier-pane')) return;
+      if (!isStageDrag(e.dataTransfer)) return;
       // Cancelling dragenter is what makes the hovered element the drop
       // target; without it dragover/drop fire elsewhere and never reach us.
       e.preventDefault();
@@ -2472,7 +2502,9 @@ async function renderDashboard() {
       // Build once per drag: dragenter bubbles here from every zone, and
       // rebuilding would replace the element the browser just accepted as
       // the drop target — a removed node can never receive the drop.
-      if (!zones.childElementCount) buildZones(dragSourceId ?? '');
+      // A session row keeps the middle of the pane already showing its session
+      // (dropTargets' ownMiddle): its window still comes to the front there.
+      if (!zones.childElementCount) buildZones(dragSourceId ?? '', !!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE));
     });
     document.addEventListener('dragend', () => {
       stage.classList.remove('dragging');
@@ -2480,8 +2512,7 @@ async function renderDashboard() {
       preview.style.display = 'none';
     });
     stage.addEventListener('dragover', (e) => {
-      const types = e.dataTransfer?.types;
-      if (!types?.includes('text/x-tmuxifier-box') && !types?.includes('text/x-tmuxifier-pane')) return;
+      if (!isStageDrag(e.dataTransfer)) return;
       e.preventDefault(); // required, or the browser refuses the drop
       showPreview(document.elementFromPoint(e.clientX, e.clientY)?.closest('.drop-zone') as HTMLElement | null);
     });
@@ -2509,6 +2540,17 @@ async function renderDashboard() {
           focusedPaneId = movedPane;
           repaintStage();
         }
+        return;
+      }
+      // A session row: its drag state is cleared here for the reason a box
+      // row's is (below): the drop can repaint the sidebar under the drag.
+      const sessionDrag = decodeSessionDrag(e.dataTransfer?.getData(SESSION_DRAG_TYPE));
+      if (sessionDrag) {
+        zones.replaceChildren();
+        dragSourceId = null;
+        preview.style.display = 'none';
+        const target = zone && zoneTarget(zone);
+        if (target) dropSession(sessionDrag.boxId, sessionDrag.pane, target);
         return;
       }
       const id = e.dataTransfer?.getData('text/x-tmuxifier-box');
@@ -3358,6 +3400,71 @@ function dockSwitcherTarget(boxId: string, session: string) {
   // After replacePane: the occupant is off the layout, so closeTab does not undock.
   if (plan.kind === 'replace') closeTab(plan.occupant, { release: true });
   repaintStage();
+}
+
+// What a session row's drag reads of the stage (agentSwitcherCommit.ts
+// sessionInstance), shared by its dragstart and its drop.
+const sessionInstanceInput = (t: JumpTarget) => {
+  const panes = panesOf(stageRoot);
+  return {
+    target: { boxId: t.boxId, session: t.session },
+    panes,
+    parked: [...tabs.keys()].filter((iid) => !panes.includes(iid)),
+    sessionOf: paneAgentSession,
+  };
+};
+
+// Whether a pane can be opened on the target's session at all: the box is one
+// this browser lists, and /term takes the name (the Host Shell's is fixed).
+const sessionOpens = (t: JumpTarget): boolean =>
+  t.boxId === LOCAL_BOX || (allBoxes.some((b) => b.id === t.boxId) && isSwitchableSession(t.session));
+
+// A sidebar pane row dropped on a stage zone (sessionDrag.ts): the same jump as
+// a click on the row, docked where the drop says instead of in the focused
+// pane. `boxId` and `pane` come from the drag's payload and are only lookup
+// keys: the session and window are the pane's own in the latest sample.
+function dropSession(boxId: string, pane: string, zone: DropTarget) {
+  const t = agentTargetOf(boxId, pane);
+  if (!t || !sessionOpens(t)) return;
+  const plan = planSessionDrop({ ...sessionInstanceInput(t), zone, maxPanes: MAX_PANES });
+  if (plan.kind === 'none') return;
+  void jumpToTarget(t, () => {
+    if (plan.kind === 'focus') {
+      focusedPaneId = plan.paneId;
+      syncPaneFocus();
+      persistStage();
+      tabs.get(plan.paneId)?.term.focus();
+      return;
+    }
+    if (plan.kind === 'move') { dockBox(plan.iid, plan.drop); return; }
+    if (plan.kind === 'swap') {
+      // Both docked: replacePane swaps the two panes in place.
+      stageRoot = replacePane(stageRoot, plan.with, plan.iid);
+      focusedPaneId = plan.iid;
+      repaintStage();
+      return;
+    }
+    if (plan.kind === 'switch') {
+      focusedPaneId = plan.paneId;
+      switchPaneSession(plan.paneId, t.session);
+      return;
+    }
+    const { iid } = plan;
+    // A parked terminal on another session would be reused as is by ensureTab;
+    // it goes before the override moves (openPane, same case).
+    if (plan.resetTab) closeTab(iid, { keepPane: true });
+    if (boxId !== LOCAL_BOX) {
+      // The pane is born on the session: its override is set before the repaint,
+      // so the first and only /term attach goes straight to it (openPane).
+      if (t.session === (boxFor(iid)?.sessionName || 'web')) paneSessions.delete(iid);
+      else paneSessions.set(iid, t.session);
+    }
+    if (plan.kind === 'dock') { dockBox(iid, plan.drop); return; }
+    // The occupant is parked, as under a box row's drop on the same zone.
+    stageRoot = replacePane(stageRoot, plan.occupant, iid);
+    focusedPaneId = iid;
+    repaintStage();
+  });
 }
 
 // The check of a pane a layout select placed, or that a notice's key gave a pane again

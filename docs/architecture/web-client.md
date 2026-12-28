@@ -130,6 +130,22 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   a duplicate pane's `<configured>-N` beside a pane on the box's own, which keeps its name).
   Pane drag (`text/x-tmuxifier-pane`) moves; sidebar drag of a docked box duplicates; Host Shell
   is move-only and single-instance. `MAX_PANES` is 4.
+  A sidebar pane row drags onto the same zones (`text/x-tmuxifier-session`, `sessionDrag.ts`, pure;
+  `buildAgentRow`'s dragstart and `dropSession` in `main.ts`): the payload is `[boxId, pane]` and
+  is parsed as untrusted text (`decodeSessionDrag`: a string and a `%N` pane id, nothing else),
+  used only as two lookup keys, so the session and window are the pane's own in the latest sample
+  at the drop (`jumpTargetOf`), never the row's or the payload's. `planSessionDrop` decides:
+  a session a docked pane shows is never opened twice (`move` to an edge, `swap` on another pane's
+  middle, `focus` on its own pane); otherwise an edge adds a pane (`dock`, gated by `MAX_PANES`), the
+  middle of a pane of the same box re-points it (`switch`, as the switcher does) and the middle of
+  another box's pane takes its place (`replace`, the occupant parked as under a box drop). The
+  instance comes from `sessionInstance` (`agentSwitcherCommit.ts`, shared with `planCommit`), which
+  dragstart also asks so the zones are gated by the pane in flight; for this payload alone
+  `dropTargets` keeps that pane's own middle (`ownMiddle`), where the drop is the `focus` case. The new pane's override is set
+  before the repaint (one `/term` attach, straight to the session), and the whole drop runs as
+  `jumpToTarget`'s dock step, so the select, the seen hold and the refresh are the row click's own.
+  A row with no target, or whose session `/term` would refuse (`isSwitchableSession`), starts no
+  drag. Tests: `test/sessionDrag.test.js`, `test/e2e/sessionDrag.spec.ts`.
 - **Layouts** — saved stage layouts; the routes are in `server-routes.md` and the store in
   `boxes-ssh-tmux.md` (both "Layouts"). `layouts.ts` is the fetch layer over `http.ts` (so a 401
   reaches the seam: `test/webHttp.test.js` reads `layoutsApi.list()` beside the other layers) and the
@@ -416,7 +432,8 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   overlay never takes focus; its root is a backdrop — a click outside the panel cancels) over pure
   halves `agentSwitcherList.ts` (rows, MRU, highlight), `agentSwitcherChord.ts` (idle/open/drain
   reducer), `agentSwitcherPreview.ts` (250 ms rest, abort, 5 s cache), `agentSwitcherCommit.ts`
-  (`planCommit`: focus / switch in place / replace / open) and `ansiStrip.ts`. `hotkeys.ts` is the combo model, validation and per-browser store. `termClose.ts`
+  (`planCommit`: focus / switch in place / replace / open; `sessionInstance`: the pane instance
+  that shows or will show a session, shared with a session row's drag) and `ansiStrip.ts`. `hotkeys.ts` is the combo model, validation and per-browser store. `termClose.ts`
   mirrors `TERM_RELEASE_CODE`, sent for the pane a jump replaces. Rows, previews and the MRU are per
   agent pane (`rowKey(boxId, pane)`, named as the sidebar names them; old session-keyed MRU entries
   never match; the preview captures that pane through the pane route's `pane`). A commit goes

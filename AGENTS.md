@@ -429,6 +429,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Stage & panes** — `stageLayout.ts`, `stagePanes.ts`, `paneHeader.ts`, `headerFit.ts` (what a narrow
   header gives up, measured), `sessionPicker.ts`
   (consumers **must** call `destroy()`), `paneLifecycle.ts`, `duplicateSession.ts`,
+  `sessionDrag.ts` (pure: a sidebar pane row dragged onto the stage opens its session there),
   `freshProbe.ts`, `statusDot.ts`, `goneBoxes.ts`. A pane's session pick is pane-local, not a
   box PATCH.
 - **Layouts** — `layouts.ts` (fetch layer), `layoutsView.ts` (pure: plan, verdicts, words, Previous

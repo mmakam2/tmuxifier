@@ -400,6 +400,33 @@ docking a box from the sidebar. Dragging a box's *sidebar* row is still how you 
 per above, duplicate one that's already docked) — the header is for rearranging what's already
 on the stage, not for adding to it.
 
+### Dragging a session onto the stage
+
+The rows under a box in the sidebar, one per tmux pane, drag too. Dragging the box's own row
+gives you the box's default session, or for a box already on the stage whichever session the
+adopt-then-create rule above picks. Dragging one of the rows under it opens **that row's
+session**, in the place you drop it, and puts the row's window and pane in front, as a click on
+the row does. The drop zones are the same ones a box row uses:
+
+- **A stage edge or a pane's edge** adds a pane there, on that session. The four-pane limit
+  applies, so on a full stage these zones are not offered.
+- **The middle of a pane** puts the session in that spot. A pane of the *same box* is simply
+  pointed at the session (what picking it in the pane's dropdown would do). A pane of *another
+  box* is replaced, and keeps running off the stage like any undocked pane.
+- **A session that is already on the stage is moved, not opened twice.** If a pane is showing
+  that session, the drop moves that pane to where you dropped the row (or swaps it with the pane
+  you dropped it on), because two panes on one session would only mirror each other. Dropping the
+  row on the pane that already shows it just puts the row's window in front.
+
+Putting the window in front moves every client attached to that session, as a click on the row
+or a window pick does. A row whose session name is outside the safe charset described above does
+not start a drag, since no pane can be opened on it. Rows under **Host Shell** drag the same way,
+and, as with its own row, only ever move or dock its one pane.
+
+In Firefox a drag starts only from a row's text, not from the empty space beside it (a
+long-standing limit of dragging buttons in that browser); Chrome, Edge and Safari take the whole
+row.
+
 ### When a pane's session ends
 
 A pane's terminal creates two kinds of session when it attaches and finds none: the box's own
