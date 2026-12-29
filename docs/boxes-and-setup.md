@@ -128,8 +128,9 @@ Ticking it makes the setup run do five things, each skipping cleanly when alread
   delivery confirmation stand down the same way. Boxes set up before v1.24.95 get this with
   their next setup run with Claude Code ticked; a running claude need not be restarted.
 - **Install agent messaging**: the `tmx` command (`~/.tmuxifier-mail/tmx`, linked from
-  `~/.local/bin/tmx`), a Claude Code skill that teaches the agent to use it, three hook entries
-  (`SessionStart` and `Stop` listen for mail, `UserPromptSubmit` confirms delivery) merged beside
+  `~/.local/bin/tmx`), a Claude Code skill that teaches the agent to use it, four hook entries
+  (`SessionStart` and `Stop` listen for mail, `UserPromptSubmit` confirms delivery, `PostToolUse`
+  asks whether mail waits while the agent works) merged beside
   your own hooks, two permission rules in `permissions.allow` (`Bash(tmx *)`, so Claude Code runs
   `tmx` without asking, and `Read(~/.tmuxifier-mail/files/**)`, so it reads a file it fetched
   with `tmx fetch` without asking), and, on Claude Code 2.1.228 or later, two auto-mode entries.

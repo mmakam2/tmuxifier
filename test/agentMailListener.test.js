@@ -5,15 +5,16 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createAgentMailListener } from '../src/server/agentMailListener.js';
-import { refusalText } from '../src/server/agentMailText.js';
-import { createMailHarness, O, mark } from './helpers/agentMailHarness.js';
+import { refusalText, waitingText, waitingHookOutput } from '../src/server/agentMailText.js';
+import { createMailHarness, O, mark, paneMark } from './helpers/agentMailHarness.js';
+import { WAITING_AFTER_MS } from '../src/server/agentMailHub.js';
 
 // The per-box mail listener over a real unix socket, in front of the real hub from the harness.
 // `counted` wraps the hub's request methods in pass-throughs that record each call (and the
 // signal a held call was given, and every send's arguments), so a test can prove a request
 // never reached the hub, or what it reached it with.
 
-const HUB_CALLS = ['who', 'send', 'reply', 'read', 'inbox', 'waitMail', 'waitReplies', 'ack'];
+const HUB_CALLS = ['who', 'send', 'reply', 'read', 'inbox', 'waitMail', 'waitReplies', 'ack', 'waiting'];
 
 function counted(hub) {
   const calls = [];
@@ -310,6 +311,28 @@ describe('agentMailListener: requests', () => {
     expect(c.signals[0].aborted).toBe(false);
   });
 
+  // Mail is waiting (agentMailHub.js): the answer is the one line the box's PostToolUse hook prints.
+  test('GET /v1/waiting answers 204 with nothing to tell, and once per message the hook\'s JSON line', async () => {
+    h.paneMarks.o = { '%1': paneMark('main', 'working') };
+    const quiet = await get('/v1/waiting?session=main&pane=%251');
+    expect(quiet).toMatchObject({ status: 204, text: '' });
+    // orders/main asks billing/main, which answers while orders/main works
+    const s = await h.hub.send(O, 'billing', 'q');
+    await h.hub.read({ boxId: 'b', session: 'main' }, s.threadId);
+    await h.hub.reply({ boxId: 'b', session: 'main' }, s.threadId, 'the answer body');
+    h.clock += WAITING_AFTER_MS;
+    const told = await get('/v1/waiting?session=main&pane=%251');
+    expect(told.status).toBe(200);
+    expect(told.headers['content-type']).toBe('text/plain; charset=utf-8');
+    expect(told.text).toBe(`${waitingHookOutput(waitingText([{ from: 'billing/main', threadId: s.threadId, kind: 'reply', role: 'starter' }]))}\n`);
+    expect(JSON.parse(told.text).hookSpecificOutput.hookEventName).toBe('PostToolUse');
+    expect(told.text).not.toContain('the answer body');
+    expect((await get('/v1/waiting?session=main&pane=%251')).status).toBe(204);
+    expect(c.calls.filter((n) => n === 'waiting')).toHaveLength(3);
+    // a POST is no such route
+    expect((await post('/v1/waiting', { session: 'main', pane: '%1' })).status).toBe(404);
+  });
+
   test('bad session, bad pane, bad thread id, 17 thread ids are 400 and never reach the hub', async () => {
     const ids = (n) => Array.from({ length: n }, (_, i) => `t-${'abcdefghjkmnpqrst'[i]}bcdefgh`).join(',');
     const bad = [
@@ -326,6 +349,11 @@ describe('agentMailListener: requests', () => {
       ['GET', '/v1/wait?session=main&pane=%25x'],
       ['GET', '/v1/wait?session=main&pane=%251234567890'],
       ['GET', '/v1/wait?session=bad.name&pane=%251'],
+      ['GET', '/v1/waiting?session=main'],
+      ['GET', '/v1/waiting?session=main&pane=1'],
+      ['GET', '/v1/waiting?session=main&pane=%251&pane=%252'],
+      ['GET', '/v1/waiting?session=bad.name&pane=%251'],
+      ['GET', '/v1/waiting?pane=%251'],
       ['GET', '/v1/threads/t-ABCDEFGH?session=main'],
       ['GET', '/v1/threads/t-abcdefgi?session=main'],
       ['GET', '/v1/threads/m-abcdefgh?session=main'],
@@ -626,7 +654,47 @@ describe('agentMailListener: a progress reply', () => {
       expect((await request(sock, 'GET', `/v1/wait?session=main&pane=%251${more}`)).status).toBe(204);
       expect((await request(sock, 'GET', `/v1/inbox?session=main${more}`)).status).toBe(200);
     }
-    expect(seen).toEqual([['wait', { delegates: false }], ['inbox', { delegates: false }], ['wait', { delegates: true }], ['inbox', { delegates: true }]]);
+    const no = { knowsNoReply: false };
+    expect(seen).toEqual([['wait', { delegates: false, ...no }], ['inbox', { delegates: false, ...no }], ['wait', { delegates: true, ...no }], ['inbox', { delegates: true, ...no }]]);
     expect((await request(sock, 'GET', '/v1/wait?session=main&pane=%251&progress=2')).status).toBe(400);
+  });
+});
+
+describe('agentMailListener: a reply that expects no reply', () => {
+  beforeEach(() => listener.listen());
+  test('noreply=1 marks the reply; any other value is 400 and posts nothing', async () => {
+    const sent = await request(sock, 'POST', '/v1/threads', { form: { session: 'main', to: 'billing', body: 'x' } });
+    const id = /t-[a-z0-9]{8}/.exec(sent.text)[0];
+    const real = h.hub.reply; const seen = [];
+    h.hub.reply = (...a) => { seen.push(a[3]); return real(...a); };
+    const reply = (form) => request(sock, 'POST', `/v1/threads/${id}/messages`, { form: { session: 'main', body: 'y', ...form } });
+    expect((await reply({ noreply: '1' })).status).toBe(200);
+    expect((await reply({})).status).toBe(200);
+    expect(seen.map((o) => [o.noReply, o.progress])).toEqual([[true, false], [false, false]]);
+    // the store has it on the lead's message, as sent through the real hub
+    expect(h.store.thread(id).messages.map((m) => m.noReply)).toEqual([undefined, true, undefined]);
+    for (const v of ['yes', '0', '', 'true']) {
+      const bad = await reply({ noreply: v });
+      expect([bad.status, bad.text], v).toEqual([400, 'bad request: noreply is not one of 1\n']);
+    }
+    const twice = await request(sock, 'POST', `/v1/threads/${id}/messages`, { body: 'session=main&body=y&noreply=1&noreply=1', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    expect([twice.status, twice.text]).toEqual([400, 'bad request: noreply is given more than once\n']);
+    expect(seen).toHaveLength(2);
+  });
+  test('a waiter or an inbox that knows the option says so (noreply=1), beside or without progress=1', async () => {
+    const seen = [];
+    h.hub.waitMail = async (...a) => { seen.push(['wait', a[3]]); return { idle: true }; };
+    h.hub.inbox = async (...a) => { seen.push(['inbox', a[1]]); return { ok: true, text: 'inbox empty' }; };
+    for (const more of ['&noreply=1', '&progress=1&noreply=1']) {
+      expect((await request(sock, 'GET', `/v1/wait?session=main&pane=%251${more}`)).status).toBe(204);
+      expect((await request(sock, 'GET', `/v1/inbox?session=main${more}`)).status).toBe(200);
+    }
+    expect(seen).toEqual([
+      ['wait', { delegates: false, knowsNoReply: true }], ['inbox', { delegates: false, knowsNoReply: true }],
+      ['wait', { delegates: true, knowsNoReply: true }], ['inbox', { delegates: true, knowsNoReply: true }],
+    ]);
+    expect((await request(sock, 'GET', '/v1/wait?session=main&pane=%251&noreply=2')).status).toBe(400);
+    expect((await request(sock, 'GET', '/v1/inbox?session=main&noreply=')).status).toBe(400);
+    expect(seen).toHaveLength(4);
   });
 });

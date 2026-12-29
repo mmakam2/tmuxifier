@@ -222,6 +222,18 @@ describe('arming', () => {
     expect(msgOf(sent).state).toBe('handed');
   });
 
+  test('a lead is told of --no-reply where it is handed a report: the plugin said that this box knows the option', async () => {
+    await start();
+    const p = makePart();
+    const sent = await h.hub.send({ boxId: 'o', session: 'main' }, 'billing', 'check the totals');
+    expect(sent.ok).toBe(true);
+    p.part.sync(MAIN(), derive);
+    await until(() => listening() === 1, 'the wait to connect');
+    expect((await h.hub.reply(B, sent.threadId, 'the totals match')).ok).toBe(true);
+    await until(() => p.synthetic.calls.length >= 1, 'synthetic to be called');
+    expect(JSON.stringify(p.synthetic.calls[0])).toContain(`tmx reply --no-reply ${sent.threadId}`);
+  });
+
   test('a wait held between turns ends when a turn of its own starts', async () => {
     await start();
     const p = makePart();

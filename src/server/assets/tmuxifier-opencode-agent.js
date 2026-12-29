@@ -65,7 +65,9 @@
 // 10. The mail socket (agent messaging, spec §6.5): the box's listener, a
 //    plain HTTP server on the unix socket `~/.tmuxifier-mail/sock`. The plugin
 //    talks to it through `createMailSocketClient` (below): a held
-//    `GET /v1/wait?session=&pane=%N&progress=1` that answers 200 with the wake text or 204
+//    `GET /v1/wait?session=&pane=%N&progress=1&noreply=1` (the two words say that this box's
+//    `tmx` knows `reply --progress` and `reply --no-reply`, so the agent may be told to use
+//    them: setup installs the script beside this plugin) that answers 200 with the wake text or 204
 //    idle, and `POST /v1/ack` (form body `session`, `m`). Every outcome is a
 //    resolved value, never a throw or a rejection (see the client's comment).
 //
@@ -869,7 +871,7 @@ export function createMailSocketClient(options) {
     if (typeof session !== 'string' || typeof pane !== 'string') return Promise.resolve(down('args'));
     return call({
       method: 'GET',
-      urlPath: `/v1/wait?${new URLSearchParams({ session, pane, progress: '1' })}`,
+      urlPath: `/v1/wait?${new URLSearchParams({ session, pane, progress: '1', noreply: '1' })}`,
       signal,
       timeoutMs: waitTimeoutMs,
       failure: down,

@@ -202,6 +202,39 @@ describe('tmx: user commands', () => {
     expect(seen).toHaveLength(3);
   });
 
+  test('reply --no-reply marks the reply; misplaced or repeated it is one line and no request', async () => {
+    await listener.listen();
+    const id = threadOf((await run(['send', 'billing', 'long work'])).stdout);
+    const me = h.hub.reply; const seen = [];
+    h.hub.reply = (...a) => { seen.push([a[1], a[2], a[3].noReply, a[3].progress]); return me(...a); };
+    expect((await run(['reply', '--no-reply', id, 'approved, nothing to report'])).code).toBe(0);
+    expect((await run(['reply', id, 'and'])).code).toBe(0);
+    expect((await run(['reply', id, '--no-reply is an option'])).code).toBe(0);
+    // with the other options, in any order; which of them counts is the hub's to say
+    expect((await run(['reply', '--progress', '--no-reply', id, 'both'])).code).toBe(0);
+    expect((await run(['reply', '--no-reply', '--progress', id, 'both again'])).code).toBe(0);
+    expect(seen).toEqual([
+      [id, 'approved, nothing to report', true, false], [id, 'and', false, false], [id, '--no-reply is an option', false, false],
+      [id, 'both', true, true], [id, 'both again', true, true],
+    ]);
+    // orders/main started the thread: its word is kept, and only where it said it
+    expect(h.store.thread(id).messages.map((m) => m.noReply)).toEqual([undefined, true, undefined, undefined, true, true]);
+    for (const [args, message] of [
+      [['reply', '--no-reply', '--no-reply', id, 'x'], '--no-reply is given more than once'],
+      [['reply', id, '--no-reply'], 'options come before the thread id'],
+      [['reply', id, '--no-reply', 'x'], 'options come before the thread id'],
+      [['reply', '--progress', id, '--no-reply', 'x'], 'options come before the thread id'],
+    ]) {
+      const r = await run(args);
+      expect([r.code, r.stdout, r.stderr], args.join(' ')).toEqual([2, '', `tmx: ${message}\n`]);
+    }
+    expect(seen).toHaveLength(5);
+    // send has no such option: a thread's first message gives work, and work is answered
+    const s = await run(['send', '--no-reply', 'billing', 'x']);
+    expect(s.code).not.toBe(0);
+    expect(s.stdout).toBe('');
+  });
+
   test('wait prints the reply; wait -t 1 with no reply prints the status lines and exits 0', async () => {
     await listener.listen();
     const id = threadOf((await run(['send', 'billing', 'what is 6*7?'])).stdout);
@@ -257,6 +290,8 @@ describe('tmx: user commands', () => {
     await h.hub.reply(B, id, 'from billing');
     const ib = await run(['inbox']);
     expect(curlCalls().at(-1)).toContain('progress=1'); // it knows the option, see the wait's test
+    expect(curlCalls().at(-1)).toContain('noreply=1'); // and --no-reply
+    expect(ib.stdout).toContain(`tmx reply --no-reply ${id} "<your answer>"`); // so the lead is told of it
     expect(ib.code).toBe(0);
     expect(ib.stdout).toContain(`thread ${id}`);
     expect(ib.stdout).toContain('from billing');
@@ -291,10 +326,11 @@ describe('tmx: user commands', () => {
       expect(all[at + 2]).toBe(`${' '.repeat(37)}--fresh starts a new agent on the box`);
       expect(all[at + 3]).toBe(`${' '.repeat(37)}--model haiku|sonnet|opus, --effort low|medium|high: what the`);
       expect(all[at + 4]).toBe(`${' '.repeat(37)}work runs on there`);
-      const reply = all.indexOf('  tmx reply [--progress] [--attach <path>]... <thread> ["text"]');
+      const reply = all.indexOf('  tmx reply [--progress] [--no-reply] [--attach <path>]... <thread> ["text"]');
       expect(reply).toBeGreaterThan(at);
       expect(all[reply + 1]).toBe(`${' '.repeat(37)}answer, or ask a question back`);
       expect(all[reply + 2]).toBe(`${' '.repeat(37)}--progress: the report is still to come`);
+      expect(all[reply + 3]).toBe(`${' '.repeat(37)}--no-reply: you expect no reply to this message`);
       // the descriptions share one column
       expect(all.find((l) => l.startsWith('  tmx who ')).indexOf('who this')).toBe(37);
       expect(all.find((l) => l.startsWith('  tmx fetch ')).indexOf('download a file a message carries; prints where it is')).toBe(37);
@@ -841,6 +877,22 @@ describe('tmx: a connection lost after the request went out', () => {
 });
 
 describe('tmx: hook-wait', () => {
+  test('hook-wait says that this tmx knows --no-reply: a lead is told of it where it is woken with a report', async () => {
+    await listener.listen();
+    const id = threadOf((await run(['send', 'billing', 'check the totals'])).stdout);
+    h.marks.o.main = mark('ready');
+    const w = start(['hook-wait']);
+    await until(() => listening() === 1);
+    expect((await h.hub.reply(B, id, 'the totals match')).ok).toBe(true);
+    const r = await w.done;
+    expect(r.code).toBe(2);
+    expect(curlCalls().at(-1)).toContain('pane=%3');
+    expect(curlCalls().at(-1)).toContain('noreply=1');
+    expect(r.stderr).toMatch(TAG_RE);
+    expect(r.stderr).toContain(`tmx reply --no-reply ${id} "<your answer>"`);
+    expect(r.stderr.endsWith('\n\nthe totals match\n')).toBe(true);
+  });
+
   test('hook-wait exits 2 with the tagged text on stderr when mail is handed', async () => {
     await listener.listen();
     h.marks.o.main = mark('ready');

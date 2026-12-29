@@ -76,6 +76,8 @@ describe('isPlainTmx', () => {
       '  tmx who  ',
       'tmx\twho',
       'tmx reply t-aaaaaaaa x',
+      'tmx reply --progress t-aaaaaaaa "started"',
+      'tmx reply --no-reply t-aaaaaaaa "approved, nothing to report"',
     ]) expect(isPlainTmx(c), c).toBe(true);
   });
 

@@ -665,6 +665,57 @@ describe('agentMailHub notes: a worker that is gone', () => {
     expect(allNotes(t)).toHaveLength(0);
   });
 
+  // The close asks the watch what was still unanswered, as every note does: a message that expected
+  // no reply and was taken is not (agentMailWatch.js, "A message that expects no reply").
+  describe('and a message of its lead that expected no reply', () => {
+    // The worker reports, its lead reads the report and writes back `text`, which the worker takes.
+    async function answeredThenTook(text, opts) {
+      const { t } = await deliverWorkerTask();
+      expect(await h.hub.reply(W, t, 'the api is built')).toMatchObject({ ok: true });
+      await h.hub.read(O, t);
+      const { messageId } = await deliverBy(W, '%2', () => h.hub.reply(O, t, text, opts), mark('ready'));
+      expect(entries(t).find((x) => x.id === messageId)).toMatchObject({ state: 'delivered', from: 'starter' });
+      return t;
+    }
+    test('taken before the worker ended: the thread closes with no note', async () => {
+      const t = await answeredThenTook('approved, nothing more', { noReply: true });
+      expect(entries(t).at(-1).noReply).toBe(true);
+      workerEnds();
+      lookGone();
+      expect(thread(t)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+      expect(allNotes(t)).toHaveLength(0);
+      expect((await h.hub.inbox(O)).text).toBe('inbox empty');
+    });
+    test('the same message without the mark: the close notes it, as ever', async () => {
+      const t = await answeredThenTook('now the tests, please');
+      workerEnds();
+      lookGone();
+      expect(thread(t)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+      expect(allNotes(t).map((n) => n.note)).toEqual(['agent-gone']);
+      expect((await h.hub.inbox(O)).text).toBe(noteText(workerNote(t, true)));
+    });
+    test('still on its way when the worker ended: the note says it was not delivered', async () => {
+      const { t } = await deliverWorkerTask();
+      expect(await h.hub.reply(W, t, 'the api is built')).toMatchObject({ ok: true });
+      await h.hub.read(O, t);
+      expect(await h.hub.reply(O, t, 'approved: deploy, nothing to report', { noReply: true })).toMatchObject({ ok: true });
+      expect(entries(t).at(-1)).toMatchObject({ state: 'queued', noReply: true });
+      workerEnds();
+      lookGone();
+      expect(thread(t)).toMatchObject({ state: 'closed', reason: 'worker ended' });
+      expect(allNotes(t).map((n) => n.note)).toEqual(['agent-gone']);
+      expect((await h.hub.inbox(O)).text.split('\n')[0]).toBe(`Note from Tmuxifier, thread ${t}: the worker in billing/worker-api-1 has ended and this thread is closed. Your last message was not delivered.`);
+    });
+    test('taken, with the task before it unanswered: the note is about the task and says so', async () => {
+      const { t } = await deliverWorkerTask();
+      await deliverBy(W, '%2', () => h.hub.reply(O, t, 'the branch is release-4, by the way', { noReply: true }));
+      workerEnds();
+      lookGone();
+      expect(allNotes(t).map((n) => n.note)).toEqual(['agent-gone']);
+      expect((await h.hub.inbox(O)).text.split('\n')[0]).toBe(`Note from Tmuxifier, thread ${t}: the worker in billing/worker-api-1 has ended and this thread is closed. The last message of yours that expected a reply was delivered before it ended.`);
+    });
+  });
+
   test('a thread the worker itself started closes with no note; the other side\'s tmx wait reads the peer advice', async () => {
     await h.setPolicy('b', { send: true, sendTo: [], receive: true, receiveFrom: ['o'] });
     h.marks.b[W.session] = mark('working');

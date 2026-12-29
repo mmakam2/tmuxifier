@@ -1,5 +1,5 @@
 // Push agent mail to a box (design 6.7, 6.8, 6.9, 6.10): the `tmx` command, the skill that
-// teaches an agent to use it, and in Claude's user settings.json three hook entries, two
+// teaches an agent to use it, and in Claude's user settings.json four hook entries, two
 // permission rules and two auto-mode classifier entries. Structural twin of claudeAgentHooks.js:
 // a pure remote-installer builder + a small DI pusher, run as the `agent-mail` setup phase
 // when the job's tools include `claude` or `opencode`.
@@ -73,7 +73,18 @@ import { probeSeconds, STRIP_ESCAPES_SED, SET_ESCAPE_CHARS } from './opencodeAge
 
 const waiter = { hooks: [{ type: 'command', command: 'sh "$HOME/.tmuxifier-mail/tmx" hook-wait', asyncRewake: true, timeout: 2592000 }] };
 const ack = { hooks: [{ type: 'command', command: 'sh "$HOME/.tmuxifier-mail/tmx" hook-ack' }] };
-export const MAIL_HOOKS = Object.freeze({ SessionStart: [waiter], Stop: [waiter], UserPromptSubmit: [ack] });
+// "Mail is waiting" (agentMailHub.js): after every tool call of every tool, hence no matcher. It is
+// waited for, because what it prints is put next to that tool's result, so `tmx hook-check` does
+// almost nothing on most calls (one question per pane per 30 s, tmuxifier-mail.sh's header) and
+// Claude Code ends it after 5 s whatever happens (the request itself gives up after 2 s).
+// Source: https://code.claude.com/docs/en/hooks, read 2026-12-28 (PostToolUse runs after a tool
+// call succeeds; `timeout` is in seconds; a command hook's `additionalContext` is added to the
+// conversation next to the tool result).
+// It runs only while `tmx` is there. `sh` on a missing file exits 2 (dash, busybox; bash 127), and
+// Claude Code shows a PostToolUse hook's exit 2 to the agent: on a box where `~/.tmuxifier-mail`
+// was removed and this entry left behind, that would be an error after every tool call.
+const check = { hooks: [{ type: 'command', command: '[ ! -f "$HOME/.tmuxifier-mail/tmx" ] || sh "$HOME/.tmuxifier-mail/tmx" hook-check', timeout: 5 }] };
+export const MAIL_HOOKS = Object.freeze({ SessionStart: [waiter], Stop: [waiter], UserPromptSubmit: [ack], PostToolUse: [check] });
 
 // `tmx` with any arguments, and nothing else. Source: Claude Code "Configure permissions",
 // https://code.claude.com/docs/en/permissions, read 2026-11-15:

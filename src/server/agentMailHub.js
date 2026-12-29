@@ -3,15 +3,15 @@ import { mayStart } from './agentMailPolicy.js';
 import { STORAGE_REASON, WORKER_FAILED_REASON, WORKER_CLOSED_REASON, WORKER_ENDED_REASON } from './agentMailStore.js';
 import { agentKindOf } from './agentKind.js';
 import {
-  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, createHeld, takesMail, threadPhase as phaseOf, NOTE_ENDED_MS,
-  NOTE_GONE_MS, NOTE_WATCH_MS,
+  receiverState, judgedAs, waitingOnOther, watchedMessage, noteAllowed, noReplyTaken, createHeld, takesMail, threadPhase as phaseOf,
+  NOTE_ENDED_MS, NOTE_GONE_MS, NOTE_WATCH_MS,
 } from './agentMailWatch.js';
 import { isWorkerSession, workerQuiet, CLOSE_IDLE_MIN, CLOSE_IDLE_MAX } from './agentWorkerRules.js';
 import { START_CODES, MAIL_ORIGIN } from './agentWorkers.js';
 import { MAX_FILES_PER_MESSAGE } from './agentMailFiles.js';
 import {
   cleanBody, bodyProblem, statusPhrase, agentStatusPhrase, refusalText, renderThread, renderWho, renderInbox, renderReply, wakeText, attachedLines,
-  noteText, noteWake,
+  noteText, noteWake, waitingText,
 } from './agentMailText.js';
 
 // The agent-mail hub: what a coding agent on a box can ask of the backend (design 6.5). The
@@ -26,7 +26,7 @@ import {
 //                                  the caller's send switch, then the target, the policy and
 //                                  room in the store; new thread, first message queued. May
 //                                  start a worker for it (below). `files`: staged file ids (Files)
-//   reply(caller, threadId, body, { files, progress })
+//   reply(caller, threadId, body, { files, progress, noReply })
 //                                  a post by a participant
 //   stageFile(caller, { name, size }, readable)
 //                                  an upload: the file is staged for the caller (Files, below)
@@ -41,6 +41,10 @@ import {
 //                                  `tmx wait`: { got: true, text } with the replies, or
 //                                  { got: false, text } with one status line per thread
 //   ack(caller, messageId)         the prompt hook's confirmation of a handed message
+//   waiting(caller, pane)          a pane in the middle of a turn asks whether mail waits for its
+//                                  session: { waiting: true, text } for what it has not been told
+//                                  of in the last 10 minutes, else { waiting: false } (Mail is
+//                                  waiting, below)
 //   boxChanged(boxId)              the box's markers were re-read (sweep, real-time refresh): starts
 //                                  are checked, gone workers and silences judged (Status notes, A
 //                                  worker that is gone, below), idle workers looked at (Idle
@@ -201,6 +205,44 @@ import {
 // clears the timer and the abort listener and takes it out of its registry in the same
 // synchronous step, so nothing can be handed to a request that has already answered.
 //
+// Mail is waiting (2026-12-28). Delivery above hands nothing to a pane in the middle of a turn, and
+// that stays so. But a lead that keeps working on its own task for an hour never learned that its
+// workers had reported: on the first production run one turn ran 77 minutes, reports were read only
+// because the lead polled, and a correction and four questions sat queued for 52 and 27 minutes. So
+// a pane in a turn is TOLD that mail waits, and nothing more. Its own PostToolUse hook asks
+// (`tmx hook-check`, at most every 30 s and only for the main agent's tool calls: tmuxifier-mail.sh),
+// and `waiting(caller, pane)` answers `{ waiting: true, text }` when all of this holds, else
+// `{ waiting: false }`:
+//   - the caller and the pane are well formed, and the pane's OWN marker names the caller's session
+//     and cannot take mail (`takesMail` is false: a turn is running, or a dialog is open while the
+//     main agent still calls tools). A pane that can take mail is handed it by its waiter instead;
+//     one with no marker is told nothing, as it is handed nothing;
+//   - nothing forbids handing to the session (`mayHand`);
+//   - an entry addressed to the session is `queued` (not `handed`: that one is on its way to another
+//     pane of the session), was posted WAITING_AFTER_MS ago or more (30 s: a turn that is about to
+//     end takes its mail the ordinary way, with no line first; the age is the entry's, so a hand-off
+//     that came back to `queued` is told on at once), and has no `toldAt`, or one WAITING_AGAIN_MS
+//     (10 min) old. What may be taken is decided as for `tmx inbox` (`takeable`), with what that
+//     does: the thread's permission is re-checked, an open thread whose permission is gone is
+//     closed, and a closed worker thread's kept messages whose permission is gone are dropped.
+// Each such entry then gets `toldAt` (kept with the message, a restart included) and STAYS
+// `queued`: nothing is delivered, nothing is confirmed, and the turn's end hands it over exactly as
+// before unless the agent read it meanwhile with `tmx inbox`, `tmx wait` or `tmx read`.
+// `toldAt` is set when the answer is made, not when the agent has read it: nothing confirms the
+// line. One that never arrived (the request reached the hub through a forward too slow for the
+// hook's 2 s, or Claude Code ended the hook) is therefore marked told, which is why an entry is
+// told on again after 10 minutes while it still waits and the turn still runs. That repeat is also
+// the only reminder a turn that runs for an hour gets.
+// The text (`waitingText`) names count, sender and thread by the reader's side of each thread and
+// carries no word of any message. What it does carry from elsewhere is the sender's name: the box
+// label, which is the operator's, and the session name, which is chosen on the other box and held
+// to SESSION_NAME_RE (64 of `[A-Za-z0-9_-]`), as in every wake and in `tmx who`.
+// It is Tmuxifier's own word, like a note, but it is no thread entry and either side may be told:
+// a worker in a turn learns that its lead wrote, too. Claude Code only: OpenCode's plugin asks
+// nothing, and a box whose `tmx` predates this never asks either. Who asks is decided on the box
+// (tmuxifier-mail.sh, `hook-check`): the hub tells whatever pane the request names, when that
+// pane's marker fits.
+//
 // The storage bound (design 6.3, agentMailStore.js's header). The store holds at most 1000
 // threads, and it is the hub that keeps it there, because closing an open thread to make room
 // must end the waits on it like any other close: `prune()` (once when the hub is created, which
@@ -257,14 +299,16 @@ import {
 // Status notes (worker status notes spec 7.2, 7.3, 11a). `boxChanged(boxId)`, after the starts and
 // before the delivery check, judges the box's gone workers (A worker that is gone, below), then the
 // WATCHED message (agentMailWatch.js `watchedMessage`: the newest one the starter sent, unanswered,
-// under 24 h old) of every open thread whose receiver (`peer`) is on that box, and may add one note
+// under 24 h old, a message that expects no reply and that its receiver has aside) of every open thread whose receiver (`peer`) is on that box, and may add one note
 // to the thread for its starter. A throw about one thread is logged and the look goes on with the
 // box's other threads:
 //
 //   turn-ended   the message is `delivered`, the receiver reads `ready` (`receiverState`, judged
 //                by `handedPane` while its mark names the session, else the session's summary)
 //                and is not waiting on a thread of its own (`waitingOnOther` over
-//                `threadsNaming(receiver)`); held NOTE_ENDED_MS (60 s)
+//                `threadsNaming(receiver)`); held NOTE_ENDED_MS (60 s). Never about a message
+//                its lead sent with `noReply`: delivered, it is no longer the watched one
+//                (agentMailWatch.js, "A message that expects no reply")
 //   agent-gone   the message is `queued`, `handed` or `delivered`; the receiver is `absent` (box
 //                reachable with a pane listing, no mark names the session, no pane of it runs an
 //                agent); no `starts` entry for the session (it is still starting); not a worker
@@ -402,6 +446,9 @@ import {
 //     test of the status line: the lead of an open thread whose newest agent message is its own,
 //     under 24 h). Because a `turn-ended` note comes after one minute of quiet and counts as
 //     activity once the lead takes it, the lead has N minutes from reading the note to ask again.
+//     A message the lead sent with `noReply` earns no note once the worker has it, so no note
+//     and no wait for the lead to take one stand between that worker and its close: it is closed N
+//     minutes after taking the message (the delivery is the thread's newest activity).
 // Also no `starts` entry for it (the hub is still starting it). At each `boxChanged`, after the
 // judging above, `idleStep` updates the quiet times, then, with a starter and a worker store, no
 // close of the box under way, and some session already quiet the shortest setting long and passing
@@ -575,6 +622,11 @@ const PANE_RE = /^%\d{1,9}$/; // a tmux pane id; it only tells one session's wai
 const MSG_ID_RE = /^m-[a-hj-km-np-z2-9]{8}$/;
 // A handed message no ack confirmed is offered to any waiter of its session after this long.
 const REOFFER_MS = 600_000;
+// How old an entry must be before a pane in a turn is told that it waits, and how long after
+// that it is told on again while it still waits (header: Mail is waiting).
+export const WAITING_AFTER_MS = 30_000;
+export const WAITING_AGAIN_MS = 600_000;
+const NOT_WAITING = () => ({ waiting: false });
 const WAIT_MIN_MS = 1000;
 const WAIT_MAX_MS = 540_000;
 const IDLE = () => ({ idle: true });
@@ -1024,6 +1076,9 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   function messageStatus(thread, m, boxes) {
     if (thread.state !== 'open') return closedPhrase(thread);
     if (m.state === 'queued') return queuedStatus(boxes, thread[otherSide(m.from)]);
+    // One that expects no reply and was taken: nothing is awaited, so never "no reply yet". Only
+    // the answer to the `tmx reply --no-reply` that sent it asks this; `threadStatus` passes over it.
+    if (noReplyTaken(m)) return statusPhrase('delivered-no-reply-expected');
     if (m.state === 'delivered') return deliveredStatus(thread, m, boxes);
     return statusPhrase('queued');
   }
@@ -1045,7 +1100,10 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   function threadStatus(thread, viewer, boxes = lastBoxes) {
     const side = SIDES.includes(viewer) ? viewer : null;
     if (thread.state !== 'open') return closedPhrase(thread, side);
-    const messages = thread.messages.filter((m) => m.kind !== 'note');
+    // A message that expects no reply, once its receiver has it, leaves its sender and the operator
+    // nothing to wait for (agentMailWatch.js): their line is about what stands behind it. The agent
+    // that received it reads it as the message it is.
+    const messages = thread.messages.filter((m) => m.kind !== 'note' && (side === 'peer' || !noReplyTaken(m)));
     const last = messages[messages.length - 1];
     if (!last) return statusPhrase('queued');
     if (!side && threadPhase(thread).reportedAt !== null) return statusPhrase('reported-back', { who: nameOf(boxes, thread.peer) });
@@ -1164,28 +1222,33 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     }
   }
 
-  // The starter's message a note is about: the newest one before the note.
+  // The starter's message a note is about: the newest one before the note, passing over one that
+  // expected no reply and was taken, as the watch does. `earlier`: one was passed over, so the note
+  // is not about what the starter sent last and must not say so (agentMailText.js, the note kinds).
   function judgedMessage(thread, note) {
     const at = thread.messages.findIndex((x) => x.id === note.id);
-    return thread.messages.slice(0, Math.max(0, at)).findLast((x) => x.from === 'starter' && x.kind !== 'note');
+    const sent = thread.messages.slice(0, Math.max(0, at)).filter((x) => x.from === 'starter' && x.kind !== 'note');
+    const about = sent.findLast((x) => !noReplyTaken(x));
+    return { about, earlier: about !== undefined && about !== sent[sent.length - 1] };
   }
 
   // The text that shows entry `m` of `thread` to the participant on `side`, `from` being the other
   // side's name: `use` is 'wake' (a waiter's), 'wait' (`tmx wait`'s) or 'inbox' (one `tmx inbox`
   // item). A note is addressed to the starter alone (its `from` is the peer's side), so it only ever
   // reaches this for the starter, and is worded as a note (header: Status notes), never as mail.
-  // `delegates`: the reader's `tmx` or plugin knows progress replies, so it may be told to use one.
-  function entryText(use, thread, side, m, from, delegates = false) {
+  // `knows`: what the reader's `tmx` or plugin said it knows, so that its agent may be told to use it:
+  // `delegates` (progress replies) and `knowsNoReply` (`reply --no-reply`).
+  function entryText(use, thread, side, m, from, { delegates = false, knowsNoReply = false } = {}) {
     if (m.kind === 'note') {
       // A note is only ever delivered from a closed thread when a `worker ended` close left it, and
       // then it is worded as a worker's. `delivered` reads the starter's message as it is now: one a
       // close dropped was never delivered, as the note must say.
       const worker = thread.state !== 'open' && thread.reason === WORKER_ENDED_REASON;
-      const about = judgedMessage(thread, m);
-      const ctx = { note: m.note, who: from, threadId: thread.id, delivered: about?.state === 'delivered', started: Boolean(about) && saidStarted(thread, about), worker };
+      const { about, earlier } = judgedMessage(thread, m);
+      const ctx = { note: m.note, who: from, threadId: thread.id, delivered: about?.state === 'delivered', started: Boolean(about) && saidStarted(thread, about), earlier, worker };
       return use === 'wake' ? noteWake({ messageId: m.id, ...ctx }) : noteText(ctx);
     }
-    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, ask: m.ask, progress: m.progress, delegates };
+    const item = { messageId: m.id, threadId: thread.id, from, body: m.body, kind: m.kind, role: side, files: m.files, ask: m.ask, progress: m.progress, noReply: m.noReply, delegates, knowsNoReply };
     if (use === 'wake') return wakeText(item);
     if (use === 'inbox') return renderInbox([item]);
     return renderReply(item);
@@ -1297,7 +1360,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
         wait.settle({ got: true, text: entryText('wait', thread, side, m, from) });
       } else {
         store.setMessageState(thread.id, m.id, 'handed', { handedAt: now(), handedPane: waiter.pane });
-        waiter.settle({ text: entryText('wake', thread, side, m, from, waiter.delegates), messageId: m.id });
+        waiter.settle({ text: entryText('wake', thread, side, m, from, waiter.knows), messageId: m.id });
       }
     }
   }
@@ -1495,16 +1558,16 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return { ok: true, threadId: thread.id, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };
   }
 
-  async function reply(caller, threadId, rawBody, { files: ids = [], progress = false } = {}) {
+  async function reply(caller, threadId, rawBody, { files: ids = [], progress = false, noReply = false } = {}) {
     const me = callerOf(caller);
     if (!me) return badCaller();
-    const { taken, ...out } = await replyFrom(me, threadId, rawBody, ids, progress);
+    const { taken, ...out } = await replyFrom(me, threadId, rawBody, ids, { progress, noReply });
     if (!out.ok) await letGo(me, ids, taken);
     return out;
   }
 
   // reply for a valid caller. A refusal may carry `taken` (letGo).
-  async function replyFrom(me, threadId, rawBody, ids, progress) {
+  async function replyFrom(me, threadId, rawBody, ids, { progress, noReply }) {
     const early = idsProblem(ids);
     if (early) return refuse(me, threadId, early);
     const boxes = await boxesNow();
@@ -1528,8 +1591,13 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const n of thread.messages) {
       if (n.kind === 'note' && UNDELIVERED.includes(n.state)) store.setMessageState(thread.id, n.id, 'dropped');
     }
-    // Only the side that reports can say that its report is still to come.
-    const m = store.addMessage(thread.id, { from: side, body, files: got.entries, progress: progress === true && side === 'peer' ? true : undefined });
+    // Only the side that reports can say that its report is still to come, and only the side that gave
+    // the work that it expects no reply. Said by the other side, either is left out without a word.
+    const m = store.addMessage(thread.id, {
+      from: side, body, files: got.entries,
+      progress: progress === true && side === 'peer' ? true : undefined,
+      noReply: noReply === true && side === 'starter' ? true : undefined,
+    });
     if (side === 'starter') watching.add(recipient.boxId, recipient.session, thread.id);
     queued(recipient, thread.id, boxes, policies);
     return { ok: true, text: withAttached(sentText(boxes, thread.id, m.id), got.entries) };
@@ -1550,7 +1618,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return { ok: true, text: renderThread(viewFor(store.thread(thread.id), side), namesFn(boxes)) };
   }
 
-  async function inbox(caller, { delegates = false } = {}) {
+  async function inbox(caller, { delegates = false, knowsNoReply = false } = {}) {
     const me = callerOf(caller);
     if (!me) return badCaller();
     const boxes = await boxesNow();
@@ -1570,7 +1638,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const { thread, m } of items) markDelivered(thread.id, m.id);
     // One item each, joined as renderInbox joins them, so a note can be worded as one.
     if (items.length === 0) return { ok: true, text: renderInbox([]) };
-    return { ok: true, text: items.map(({ thread, side, m, from }) => entryText('inbox', thread, side, m, from, delegates)).join('\n\n') };
+    return { ok: true, text: items.map(({ thread, side, m, from }) => entryText('inbox', thread, side, m, from, { delegates, knowsNoReply })).join('\n\n') };
   }
 
   // An upload (header: Files). Everything is decided before `files.stage` reads the stream, and
@@ -1628,7 +1696,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
   // The waiter's held request. A malformed caller or pane, or an aborted signal, is answered idle
   // at once and never listens. No marker is required: a waiter armed at SessionStart may connect
   // before the first sweep sees the agent, and handing needs a `ready` marker on its pane anyway.
-  function waitMail(caller, pane, signal, { delegates = false } = {}) {
+  function waitMail(caller, pane, signal, { delegates = false, knowsNoReply = false } = {}) {
     const me = callerOf(caller);
     if (!me || typeof pane !== 'string' || !PANE_RE.test(pane) || signal?.aborted) return Promise.resolve(IDLE());
     // One waiter runs per pane (the box-side lock), so a new one proves the older waiters of
@@ -1637,7 +1705,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     for (const w of [...(waiters.get(me.boxId, me.session) ?? [])]) if (w.pane === pane) w.settle(IDLE());
     const { held, promise } = hold(waiters, me, holdMs, signal, IDLE, IDLE());
     held.pane = pane;
-    held.delegates = delegates;
+    held.knows = { delegates, knowsNoReply };
     // Offer again: what was handed on this pane (that request has ended without an ack), or so
     // long ago that its waiter is surely gone, goes back in the queue.
     const at = now();
@@ -1712,6 +1780,37 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
     return false;
   }
 
+  // A pane in the middle of a turn asks whether mail waits for its session (header: Mail is
+  // waiting). Marks what it tells on and leaves it queued.
+  async function waiting(caller, pane) {
+    const me = callerOf(caller);
+    if (!me || typeof pane !== 'string' || !PANE_RE.test(pane)) return NOT_WAITING();
+    // Cheap first: this is asked by every working pane of every box, twice a minute.
+    if (!mayHand(me) || !pending.get(me.boxId, me.session)) return NOT_WAITING();
+    const inTurn = () => {
+      const marks = marksOf(me.boxId);
+      return marks !== null && Object.hasOwn(marks, pane) && marks[pane]?.session === me.session && !takesMail(marks[pane]);
+    };
+    if (!inTurn()) return NOT_WAITING();
+    const boxes = await boxesNow();
+    const policies = await readPolicies();
+    // Synchronous on the store from here; the turn may have ended during the reads.
+    if (!mayHand(me) || !inTurn()) return NOT_WAITING();
+    const at = now();
+    const due = [];
+    for (const { thread, side } of pendingThreads(me)) {
+      for (const m of takeable(thread, side, policies)) {
+        const again = typeof m.toldAt !== 'number' || at - m.toldAt >= WAITING_AGAIN_MS;
+        if (m.state === 'queued' && again && at - m.at >= WAITING_AFTER_MS) due.push({ thread, side, m });
+      }
+    }
+    if (due.length === 0) return NOT_WAITING();
+    due.sort((a, b) => a.m.at - b.m.at); // oldest first; stable within one thread
+    for (const { thread, m } of due) store.setMessageState(thread.id, m.id, 'queued', { toldAt: at });
+    const entries = due.map(({ thread, side, m }) => ({ from: nameOf(boxes, thread[otherSide(side)]), threadId: thread.id, kind: m.kind, role: side }));
+    return { waiting: true, text: waitingText(entries) };
+  }
+
   // The `starts` entries of `boxId` against its markers and pane listing (header table).
   function checkStarts(boxId) {
     const marks = marksOf(boxId);
@@ -1772,7 +1871,8 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
       pane: typeof m.handedPane === 'string' ? m.handedPane : undefined,
     });
     if (state === 'ready') {
-      return m.state === 'delivered' && !waitingOnOther(threadsNaming(peer), peer, at) ? 'turn-ended' : null;
+      if (m.state !== 'delivered') return null;
+      return waitingOnOther(threadsNaming(peer), peer, at) ? null : 'turn-ended';
     }
     if (state === 'absent') {
       if (!['queued', 'handed', 'delivered'].includes(m.state) || isWorkerSession(peer.session)) return null;
@@ -2308,7 +2408,7 @@ export function createAgentMailHub({ store, policyStore, listBoxes, paneMarksOf,
 
   return {
     who, send, reply, read, inbox, stageFile, fetchFile,
-    waitMail, waitReplies, ack, boxChanged, policyChanged, boxRemoved, boxReaddressed, closeThread, listening, threadStatus, threadPhase, prune,
+    waitMail, waitReplies, ack, waiting, boxChanged, policyChanged, boxRemoved, boxReaddressed, closeThread, listening, threadStatus, threadPhase, prune,
     openWorkerNames,
     workerStarted,
   };

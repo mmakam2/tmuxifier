@@ -573,3 +573,29 @@ test('messageRow: a progress reply says a report is to come, and the note after 
   expect(messages.map((m) => messageRow(m, t, list).state)).toEqual(['delivered', 'delivered, report to come', 'delivered']);
   expect(messageRow(messages[2], t, list).body).toBe('billing/main said it had started, then ended its turn without a report');
 });
+
+test('messageRow: a message that expects no reply says so, and a note about the task is read across it once it is taken', () => {
+  const build = (state) => [
+    { id: 'm-1', kind: 'task', from: 'starter', body: 'x', at: 1, state: 'delivered' },
+    { id: 'm-2', kind: 'reply', from: 'peer', body: 'Started', at: 2, state: 'delivered', progress: true },
+    { id: 'm-3', kind: 'reply', from: 'starter', body: 'the branch is release-4', at: 3, state, noReply: true },
+    { id: 'm-4', kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: 4, state: 'delivered' },
+  ];
+  const list = [{ id: 'a', label: 'orders' }, { id: 'b', label: 'billing' }];
+  const rows = (messages) => {
+    const t = { starter: { boxId: 'a', session: 'main' }, peer: { boxId: 'b', session: 'main' }, messages };
+    return messages.map((m) => messageRow(m, t, list));
+  };
+  const taken = rows(build('delivered'));
+  expect(taken.map((r) => r.state)).toEqual(['delivered', 'delivered, report to come', 'delivered, no reply expected', 'delivered']);
+  expect(taken[3].body).toBe('billing/main said it had started, then ended its turn without a report');
+  // on its way it is the message the note is about, as on the server
+  const waiting = rows(build('queued'));
+  expect(waiting[2].state).toBe('waiting, no reply expected');
+  expect(waiting[3].body).toBe('billing/main ended its turn without replying');
+  // without the mark, a lead's message between the two is what the note is about
+  const plain = build('delivered');
+  delete plain[2].noReply;
+  expect(rows(plain)[2].state).toBe('delivered');
+  expect(rows(plain)[3].body).toBe('billing/main ended its turn without replying');
+});

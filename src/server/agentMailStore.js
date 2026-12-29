@@ -50,6 +50,12 @@ import { AGENT_EFFORTS, AGENT_MODELS } from './agentWorkerRules.js';
 //     files, never one whose message is FILE_KEEP_MS old or less, and applies the plan only if it
 //     reaches room; otherwise it changes nothing. The caller deletes the bytes of the ids it returns.
 //
+// Told that it waits. A message or note may carry `toldAt`: when the hub told the pane it waits for, in the
+// middle of a turn, that mail is waiting (agentMailHub.js, "Mail is waiting"). The message stays `queued`;
+// the time is kept so that it is told once, a restart included. Written through `setMessageState`'s patch
+// like the hand-off times, never validated on read (a hand-edited value only decides whether it is told
+// again).
+//
 // What the work should run on. A thread's first message may carry `ask: { model?, effort?, via }`, what its
 // sender asked for (AGENT_MODELS, AGENT_EFFORTS; at least one of the two) and how it takes effect: `launch`
 // (the agent this send started runs on it) or `subagent` (the receiving agent is told to use it). Absent
@@ -58,6 +64,11 @@ import { AGENT_EFFORTS, AGENT_MODELS } from './agentWorkerRules.js';
 //
 // A reply of the peer may carry `progress: true`: its own word that the report is still to come. Only
 // `true`, only from the peer; anything else read back is dropped.
+//
+// A reply of the starter may carry `noReply: true`: its own word that it expects no reply to it
+// (agentMailWatch.js, "A message that expects no reply"). Only `true`, only from the starter and never on
+// a thread's first message (`kind: 'task'`: that one gives work, and work is answered); `addMessage`
+// throws on anything else, and anything else read back is dropped.
 //
 // Notes. A thread entry with `kind: 'note'` is a status line Tmuxifier itself adds, never something an
 // agent wrote: `{ id, kind: 'note', note, from: 'peer', body: '', at, state }`. `note` is one of NOTE_KINDS
@@ -192,6 +203,7 @@ const validAsk = (a) => isObj(a) && Object.keys(a).every((k) => k === 'model' ||
   && (a.model === undefined || AGENT_MODELS.includes(a.model)) && (a.effort === undefined || AGENT_EFFORTS.includes(a.effort));
 
 const validProgress = (v, from) => v === true && from === 'peer';
+const validNoReply = (v, from, kind) => v === true && from === 'starter' && kind === 'reply';
 
 // The ids of the files of `messages` that still have bytes.
 function liveFileIds(messages) {
@@ -286,6 +298,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
       for (const m of t.messages) {
         if (Object.hasOwn(m, 'ask') && !validAsk(m.ask)) delete m.ask; // see the header
         if (Object.hasOwn(m, 'progress') && !validProgress(m.progress, m.from)) delete m.progress;
+        if (Object.hasOwn(m, 'noReply') && !validNoReply(m.noReply, m.from, m.kind)) delete m.noReply;
         if (m.state === 'handed') {
           m.state = 'queued'; // no waiter survived the restart
           delete m.handedAt;
@@ -343,7 +356,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     return copy(m);
   }
 
-  function addMessage(threadId, { from, body, files = [], ask, progress } = {}) {
+  function addMessage(threadId, { from, body, files = [], ask, progress, noReply } = {}) {
     const t = getLive(threadId);
     if (!t) throw new Error('addMessage: unknown thread');
     if (t.state !== 'open') throw new Error('addMessage: thread is closed');
@@ -354,12 +367,15 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     }
     if (ask !== undefined && !validAsk(ask)) throw new Error('addMessage: ask is not a known model or effort and how it applies');
     if (progress !== undefined && !validProgress(progress, from)) throw new Error('addMessage: progress is true, of a peer message, or absent');
-    const m = { id: newMessageId(t), kind: t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply', from, body, at: now(), state: 'queued' };
+    const kind = t.messages.length === 0 && t.dropped === 0 ? 'task' : 'reply';
+    if (noReply !== undefined && !validNoReply(noReply, from, kind)) throw new Error('addMessage: noReply is true, of a starter\'s message after the first, or absent');
+    const m = { id: newMessageId(t), kind, from, body, at: now(), state: 'queued' };
     if (files.length > 0) {
       m.files = files.map((f) => ({ id: f.id, name: f.name, size: f.size, type: f.type, sha256: f.sha256, fetches: [], fetchCount: 0 }));
     }
     if (ask !== undefined) m.ask = copy(ask);
     if (progress) m.progress = true;
+    if (noReply) m.noReply = true;
     return append(t, m);
   }
 
@@ -378,7 +394,7 @@ export function createAgentMailStore({ dataDir, now = () => Date.now(), randomBy
     const m = t && t.messages.find((x) => x.id === messageId);
     if (!m) return; // trimmed or pruned meanwhile
     m.state = state;
-    for (const k of ['handedAt', 'handedPane', 'deliveredAt']) {
+    for (const k of ['handedAt', 'handedPane', 'deliveredAt', 'toldAt']) {
       if (patch && Object.hasOwn(patch, k) && patch[k] !== undefined) m[k] = patch[k];
     }
     schedule(t.id);

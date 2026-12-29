@@ -189,12 +189,16 @@ function askLine({ model, effort, via }: NonNullable<MailMessage['ask']>): strin
   return `${via === 'launch' ? 'runs on' : 'asked for'} ${[model, effort && `${effort} effort`].filter(Boolean).join(', ')}`;
 }
 
+/** A message its lead marked as expecting no reply, that its receiver has: a note is never about one.
+ *  (The server's `noReplyTaken`, agentMailWatch.js.) */
+const noReplyTaken = (m: MailMessage): boolean => m.from === 'starter' && m.noReply === true && m.state === 'delivered';
+
 /** Had the other agent said, since the message the note is about, that its report was still to come?
  *  (The server's `startedBefore`.) */
 function startedBefore(messages: readonly MailMessage[], note: MailMessage): boolean {
   for (let i = messages.indexOf(note) - 1; i >= 0; i--) {
     if (messages[i].progress === true) return true;
-    if (messages[i].from === 'starter') return false;
+    if (messages[i].from === 'starter' && !noReplyTaken(messages[i])) return false;
   }
   return false;
 }
@@ -205,7 +209,7 @@ export function messageRow(m: MailMessage, thread: Pick<MailThread, 'starter' | 
   return {
     who: note ? NOTE_WHO : participant(side, boxes),
     when: clock(m.at),
-    state: (Object.hasOwn(MESSAGE_STATE, m.state) ? MESSAGE_STATE[m.state] : String(m.state)) + (m.progress ? ', report to come' : ''),
+    state: (Object.hasOwn(MESSAGE_STATE, m.state) ? MESSAGE_STATE[m.state] : String(m.state)) + (m.progress ? ', report to come' : '') + (m.noReply === true ? ', no reply expected' : ''),
     body: note ? noteLine(String(m.note), participant(thread.peer, boxes), startedBefore(thread.messages ?? [], m)) : m.body,
     ...(m.ask ? { ask: askLine(m.ask) } : {}),
   };

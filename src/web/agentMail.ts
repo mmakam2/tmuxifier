@@ -130,11 +130,16 @@ export interface MailMessage {
   handedAt?: number;
   handedPane?: string;
   deliveredAt?: number;
+  /** When the pane this entry waits for was told, in the middle of a turn, that mail is waiting.
+   *  The entry is still `queued`: nothing was delivered. */
+  toldAt?: number;
   /** Present only on a first message whose sender said what the work should run on: `launch` is the
    *  agent this message started, `subagent` a request to one that was already running. */
   ask?: { model?: string; effort?: string; via: 'launch' | 'subagent' };
   /** Present only on a reply whose writer said that its report is still to come. */
   progress?: true;
+  /** Present only on a later message of the thread's starter that said it expects no reply. */
+  noReply?: true;
   /** Present only on a message that carries files. */
   files?: MailFile[];
 }

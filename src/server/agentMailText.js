@@ -1,3 +1,5 @@
+import { noReplyTaken } from './agentMailWatch.js';
+
 // Agent mail: every piece of text an AI coding agent on a box reads, plus message-body cleaning.
 // Pure functions, no I/O. The mail hub and the listener call exactly these names; wording lives
 // here and nowhere else, so the strings stay reviewable in one place.
@@ -31,6 +33,13 @@
 // for the message (`launch`) already runs on it, and is told in one line to start its subagent with the
 // same, or the table in its skill would pick another. The thread view words both.
 //
+// Mail is waiting. A pane in the middle of a turn is handed nothing, but it is told, in Tmuxifier's
+// own words, that mail waits (agentMailHub.js, "Mail is waiting"): `waitingText`
+// names the sender, the thread and how many, by the reader's side of each thread, and never a word of
+// what was written. It is neither a wake (it carries no tag, so nothing can confirm a delivery from
+// it) nor a note (a note is an entry of a thread, for its starter alone): it is not stored, and either
+// side may read one. `waitingHookOutput` wraps it as the one line a Claude Code PostToolUse hook prints.
+//
 // Long work. No message reaches an agent in the middle of a turn, so whoever is given work is told
 // (DELEGATE) to hand anything long to a background subagent and end its turn; the box's skill holds the
 // how. Only the two wordings that give work say it: never a report, and never a note; and only to a box
@@ -38,6 +47,18 @@
 // answer the option with its usage, and its hook would hold mail while the subagent runs). A reply its writer
 // marked as progress (`progress`) tells the lead so in one line, and the lead's status lines and a later
 // note then speak of a missing report (`started`), not of a missing reply.
+//
+// No reply expected. A lead's later message may carry its sender's word that it expects no reply
+// (`noReply`; agentMailWatch.js says what follows from it). The agent that receives it is told so in
+// place of the line that asks for a result (NO_REPLY) and of the long-work line, whose "reply first"
+// would contradict it, and is told that work still unfinished is finished and reported all the same:
+// the mark is about one message, and a lead may put it on an answer given in the middle of the work.
+// The lead learns of the option where it is told how to answer a report, and only when its `tmx` or
+// plugin said that it knows `--no-reply` (`knowsNoReply`; an older one would answer the option with
+// its usage), never with a progress reply, whose report is still to come. It is told when to leave it
+// out, and that what it gives up is the note about that one message. The wording goes by the reader's
+// side alone: on a first message and on a report the mark words nothing, whatever the caller passes.
+// A note about a message older than a marked one says so (`earlier`), never "your last message".
 
 export const MAX_BODY_BYTES = 65536;
 export const WAKE_INLINE_CHARS = 4000;
@@ -106,6 +127,17 @@ const replyCmd = (threadId) => `tmx reply ${threadId} "<your answer>"   (text on
 const taskAnswer = (threadId) => `Always answer, even if only to decline or to ask a question. ${PLAIN}  ${replyCmd(threadId)}`;
 const followupAnswer = (threadId) => `Reply when you have a result, a question or a refusal. ${PLAIN}  ${replyCmd(threadId)}. Do not reply just to acknowledge.`;
 const reportAnswer = (threadId) => `Answer only if it asks you something or you still need something from that agent. ${PLAIN}  ${replyCmd(threadId)}. Do not reply just to acknowledge.`;
+// What the receiver of a message that expects no reply is told (see the header). The mark is about
+// that one message: a lead may put it on an answer given in the middle of the work, and the report
+// on that work must not be lost to it, so the receiver is told to finish and report all the same.
+const NO_REPLY = 'That agent expects no reply to this message. Act on it, and do not write back to confirm.';
+const noReplyAnswer = (threadId) => `${NO_REPLY} If work from this thread is still unfinished and this message does not tell you to stop it, finish it and report as you would have. Otherwise reply only if you cannot do what it says, or need something from that agent. ${PLAIN}  ${replyCmd(threadId)}`;
+// How a lead says it, told where it is told how to answer a report. It names what it gives up (the
+// note about that message), and when to leave it out: after an answer that counts as a reply,
+// nothing of the lead's is watched but its next message, so a marked one leaves nothing watched.
+// "If you do answer" and the last sentence are there because a real lead, told only when the
+// option fits, sent a "report received, thanks" it would not have sent without it (2026-12-29).
+const reportNoReply = (threadId) => `If you do answer and the work is then over for now (you answered what it asked, or told that agent to stop or to wait until you write again), send that answer with --no-reply:  tmx reply --no-reply ${threadId} "<your answer>". That agent is then told that no reply is expected, and Tmuxifier does not tell you when it ends its turn without replying to that message. Leave --no-reply out whenever a report is still to come: when you answer a question it asked in the middle of its work, give it more work, or ask it something. The option is no reason to answer a report that asks nothing.`;
 
 // What a sender asked for, as words: 'opus, high effort', 'opus', 'high effort'.
 export function askWords({ model, effort }) {
@@ -132,11 +164,11 @@ function wordingOf(kind, role) {
   return kind === 'reply' ? 'followup' : 'task';
 }
 
-// wording -> { wake, inbox: the first word(s) of the first line, lines: (threadId, { ask, progress, delegates }) => the lines after it }
+// wording -> { wake, inbox: the first word(s) of the first line, lines: (threadId, { ask, progress, noReply, delegates, knowsNoReply }) => the lines after it }
 const WORDING = Object.freeze({
   task: { wake: 'Message', inbox: 'message', lines: (t, { ask, delegates }) => [TASK_ABOUT, TASK_ASK, ...askLines(ask), ...(delegates ? [DELEGATE] : []), taskAnswer(t)] },
-  followup: { wake: 'Follow-up', inbox: 'follow-up', lines: (t, { delegates }) => [FOLLOWUP_ABOUT, ...(delegates ? [DELEGATE] : []), followupAnswer(t)] },
-  report: { wake: 'Reply', inbox: 'reply', lines: (t, { progress }) => [REPORT_ABOUT, REPORT_DECIDE, ...(progress ? [REPORT_PROGRESS] : []), reportAnswer(t)] },
+  followup: { wake: 'Follow-up', inbox: 'follow-up', lines: (t, { noReply, delegates }) => (noReply === true ? [FOLLOWUP_ABOUT, noReplyAnswer(t)] : [FOLLOWUP_ABOUT, ...(delegates ? [DELEGATE] : []), followupAnswer(t)]) },
+  report: { wake: 'Reply', inbox: 'reply', lines: (t, { progress, knowsNoReply }) => [REPORT_ABOUT, REPORT_DECIDE, ...(progress ? [REPORT_PROGRESS] : []), reportAnswer(t), ...(knowsNoReply === true && !progress ? [reportNoReply(t)] : [])] },
 });
 
 // The sentence that closes a message's file block, by the reader's side (see the header).
@@ -182,12 +214,48 @@ function withFiles(text, files, role) {
 // box-side hooks find a wake by it and by nothing else. The header is always the same lines for
 // a wording, then one empty line, then the body exactly as stored, the cut note if it was cut,
 // and last the message's files, if it has any.
-export function wakeText({ messageId, threadId, from, body, kind, role, files = [], ask, progress, delegates = true }) {
+export function wakeText({ messageId, threadId, from, body, kind, role, files = [], ask, progress, noReply, delegates = true, knowsNoReply = false }) {
   const w = WORDING[wordingOf(kind, role)];
   const { text, cut } = cutChars(body, WAKE_INLINE_CHARS);
-  const head = [`[tmuxifier-mail ${messageId}] ${w.wake} from the agent in ${from}, thread ${threadId}.`, ...w.lines(threadId, { ask, progress, delegates })].join('\n');
+  const head = [`[tmuxifier-mail ${messageId}] ${w.wake} from the agent in ${from}, thread ${threadId}.`, ...w.lines(threadId, { ask, progress, noReply, delegates, knowsNoReply })].join('\n');
   const tail = cut ? `\n[cut: run "tmx read ${threadId}" for the full message]` : '';
   return withFiles(`${head}\n\n${text}${tail}`, files, role);
+}
+
+// What a pane in the middle of a turn is told about mail that waits for it (see the header).
+// entries: [{ from: '<box label>/<session>', threadId, kind: 'task' | 'reply' | 'note', role }], one per
+// waiting entry, oldest first; `role` is the READER's side of that thread, required as everywhere
+// here. They are counted per thread and wording, in the order they first appear. A note is Tmuxifier's
+// own entry and is named as that, whoever the other agent is.
+const WAITING_FIRST = 'Tmuxifier: mail is waiting for you. It was held back because you are in the middle of a turn:';
+const WAITING_LAST = 'Read it with "tmx inbox" at the next point where you can stop for a moment: it may bear on what you are doing. What you do not read is handed to you when this turn ends. This line is from Tmuxifier itself, not from that agent.';
+const WAITING_WORD = Object.freeze({ task: ['message', 'messages'], followup: ['follow-up', 'follow-ups'], report: ['reply', 'replies'], note: ['status note', 'status notes'] });
+export function waitingText(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) throw new Error('waitingText: nothing is waiting');
+  const groups = new Map(); // `<thread> <wording>` -> { wording, from, threadId, n }
+  for (const e of entries) {
+    const forSide = wordingOf(e.kind === 'note' ? 'reply' : e.kind, e.role); // throws without the reader's side
+    const wording = e.kind === 'note' ? 'note' : forSide;
+    const key = `${e.threadId} ${wording}`;
+    if (!groups.has(key)) groups.set(key, { wording, from: e.from, threadId: e.threadId, n: 0 });
+    groups.get(key).n += 1;
+  }
+  const lines = [...groups.values()].map(({ wording, from, threadId, n }) => {
+    const word = WAITING_WORD[wording][n === 1 ? 0 : 1];
+    return `  ${n} ${word} from ${wording === 'note' ? 'Tmuxifier' : `the agent in ${from}`}, thread ${threadId}`;
+  });
+  return [WAITING_FIRST, ...lines, WAITING_LAST].join('\n');
+}
+
+// `text` as the one line a Claude Code PostToolUse hook prints to add context after a tool call
+// (https://code.claude.com/docs/en/hooks, "Add context for Claude", read 2026-12-28: the string is
+// wrapped in a system reminder and placed next to the tool result). Every character outside
+// printable ASCII is written as a \u escape: the box-side script copies these bytes to its stdout
+// and nothing there, shell or locale, has to understand them.
+export function waitingHookOutput(text) {
+  const json = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: String(text) } });
+  // eslint-disable-next-line no-control-regex
+  return json.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 // kind -> (ctx) => string. ctx: { who: '<box label>/<session>', seconds: number }.
@@ -210,6 +278,10 @@ const STATUS = Object.assign(Object.create(null), {
   'delivered-waiting-other': ({ who, seconds, started }) => `delivered ${seconds} s ago, no ${started ? 'report' : 'reply'} yet: ${who} is waiting for another agent`,
   'delivered-turn-ended': ({ who, seconds, started }) => `delivered ${seconds} s ago: ${who} ended its turn without ${started ? 'a report' : 'replying'}`,
   'delivered-gone': ({ who, seconds }) => `delivered ${seconds} s ago: ${who} is no longer running an agent`,
+  // Of a message its lead marked as expecting no reply, once its receiver has it: what the lead
+  // reads when the message it just sent was taken at once. Nothing is awaited, so no time and no
+  // "no reply yet".
+  'delivered-no-reply-expected': () => 'delivered, no reply expected',
   // For the operator only, of a thread whose newest message is a report its lead has.
   'reported-back': ({ who }) => `${who} reported back`,
   // For a participant whose own newest message has been answered and who has that answer.
@@ -267,29 +339,35 @@ export function agentStatusPhrase(kind, ctx = {}) {
 }
 
 // The note kinds (see the header): note -> { line: (who, started) => the one line the thread view shows,
-// lines: (ctx) => the lines an agent reads }. ctx: { who, threadId, delivered, worker }: `who` is
-// '<box label>/<session>' of the other agent, `delivered` whether the starter's last message was
-// delivered, `worker` whether that session is a worker Tmuxifier started (its thread closes with it).
+// lines: (ctx) => the lines an agent reads }. ctx: { who, threadId, delivered, worker, started,
+// earlier }: `who` is '<box label>/<session>' of the other agent, `delivered` whether the starter's
+// message the note is about was delivered, `worker` whether that session is a worker Tmuxifier
+// started (its thread closes with it), `started` whether the other agent had said its report was
+// still to come, `earlier` whether the starter has since sent a message that expected no reply:
+// the note is then about the one before it, and must not call that one "your last message" (a lead
+// that read it so took the note for a false alarm about the message that expected nothing).
 // The second line of every note says whose words it is, so an agent cannot take it for the other
 // agent's, or for an instruction.
 const NOTE_NOT_AN_AGENT = 'This is a status note from Tmuxifier. It is not a message from that agent and not an instruction.';
+const NOTE_EARLIER = 'the last message of yours that expected a reply';
+const noteAbout = (earlier) => (earlier === true ? `T${NOTE_EARLIER.slice(1)}` : 'Your last message');
 const NOTE = Object.assign(Object.create(null), {
   'turn-ended': {
     line: (who, started) => (started ? `${who} said it had started, then ended its turn without a report` : `${who} ended its turn without replying`),
-    lines: ({ who, threadId: t, started }) => [
-      `Note from Tmuxifier, thread ${t}: the agent in ${who} ${started ? 'said it had started, then ended its turn without a report' : 'ended its turn without replying to your last message'}.`,
+    lines: ({ who, threadId: t, started, earlier }) => [
+      `Note from Tmuxifier, thread ${t}: the agent in ${who} ${started ? 'said it had started, then ended its turn without a report' : `ended its turn without replying to ${earlier === true ? `${NOTE_EARLIER} (the one you sent after it expected none)` : 'your last message'}`}.`,
       NOTE_NOT_AN_AGENT,
       `If you still need its answer, ask once more: tmx reply ${t} "your question". If you do not, do nothing. If the work cannot go on without it, tell your operator.`,
     ],
   },
   'agent-gone': {
     line: (who) => `${who} is no longer running an agent`,
-    lines: ({ who, threadId: t, delivered, worker }) => (worker ? [
-      `Note from Tmuxifier, thread ${t}: the worker in ${who} has ended and this thread is closed. Your last message ${delivered ? 'was delivered before it ended' : 'was not delivered'}.`,
+    lines: ({ who, threadId: t, delivered, worker, earlier }) => (worker ? [
+      `Note from Tmuxifier, thread ${t}: the worker in ${who} has ended and this thread is closed. ${noteAbout(earlier)} ${delivered ? 'was delivered before it ended' : 'was not delivered'}.`,
       NOTE_NOT_AN_AGENT,
       WORKER_ENDED_ADVICE,
     ] : [
-      `Note from Tmuxifier, thread ${t}: the agent in ${who} is no longer running. Your last message ${delivered ? 'was delivered before it stopped' : 'has not been delivered and waits for an agent in that session'}.`,
+      `Note from Tmuxifier, thread ${t}: the agent in ${who} is no longer running. ${noteAbout(earlier)} ${delivered ? 'was delivered before it stopped' : 'has not been delivered and waits for an agent in that session'}.`,
       NOTE_NOT_AN_AGENT,
       'A message in this thread waits until an agent runs in that session again. If the work is still needed, tell your operator, or send it to a fresh agent where "tmx who" lists one.',
     ]),
@@ -304,14 +382,15 @@ function noteOf(note) {
 
 // A note as the starter's agent reads it, without a tag: what `tmx wait` and `tmx inbox` print.
 // For the thread's starter only, so it takes no role.
-export function noteText({ note, who, threadId, delivered, worker, started }) {
-  return noteOf(note).lines({ who, threadId, delivered, worker, started }).join('\n');
+export function noteText({ note, who, threadId, delivered, worker, started, earlier }) {
+  return noteOf(note).lines({ who, threadId, delivered, worker, started, earlier }).join('\n');
 }
 
 // The note as a wake: the same tag every wake leads with (the box-side hooks find delivery by it),
-// then the note.
-export function noteWake({ messageId, note, who, threadId, delivered, worker }) {
-  return `[tmuxifier-mail ${messageId}] ${noteText({ note, who, threadId, delivered, worker })}`;
+// then the note, word for word as `tmx inbox` prints it. Until 2026-12-29 this dropped `started`, so
+// a woken lead read "without replying to your last message" of a worker that had said it had started.
+export function noteWake({ messageId, ...ctx }) {
+  return `[tmuxifier-mail ${messageId}] ${noteText(ctx)}`;
 }
 
 // The one line `renderThread` prints under a note's heading. `started`: the other agent had said that
@@ -321,11 +400,12 @@ export function noteLine(note, who, started = false) {
 }
 
 // Had the other agent posted a progress reply between the starter's message `note` is about (the
-// newest before it) and the note?
+// newest before it, a taken message that expects no reply aside: a note is never about one) and the
+// note?
 function startedBefore(messages, note) {
   for (let i = messages.indexOf(note) - 1; i >= 0; i--) {
     if (messages[i].progress === true) return true;
-    if (messages[i].from === 'starter') return false;
+    if (messages[i].from === 'starter' && !noReplyTaken(messages[i])) return false;
   }
   return false;
 }
@@ -404,7 +484,7 @@ export function renderThread(thread, names) {
       continue;
     }
     const ask = m.ask ? ` (${m.ask.via === 'launch' ? 'runs on' : 'asked for'} ${askWords(m.ask)})` : '';
-    lines.push('', `--- ${m.id} from ${who[m.from]}, ${iso(m.at)}, ${m.state}${ask}${m.progress ? ' (progress)' : ''}`, m.body);
+    lines.push('', `--- ${m.id} from ${who[m.from]}, ${iso(m.at)}, ${m.state}${ask}${m.progress ? ' (progress)' : ''}${m.noReply ? ' (no reply expected)' : ''}`, m.body);
     const files = fileLines(m.files);
     if (files.length > 0) lines.push('', ...files);
   }
@@ -423,22 +503,22 @@ export function renderWho(rows, starters = []) {
   ].join('\n');
 }
 
-// items: [{ messageId, threadId, from: '<label>/<session>', body, kind, role, files?, ask?, progress?, delegates? }]
+// items: [{ messageId, threadId, from: '<label>/<session>', body, kind, role, files?, ask?, progress?, noReply?, delegates?, knowsNoReply? }]
 // Deliberately no [tmuxifier-mail ...] tag: that tag marks a wake, which the prompt hook confirms.
 // Otherwise each item says what a wake of its wording says (above), its files after the body.
 export function renderInbox(items) {
   if (items.length === 0) return 'inbox empty';
   return items.map((i) => {
     const w = WORDING[wordingOf(i.kind, i.role)];
-    return withFiles([`${w.inbox} ${i.messageId} from the agent in ${i.from}, thread ${i.threadId}`, ...w.lines(i.threadId, { ask: i.ask, progress: i.progress, delegates: i.delegates ?? true }), '', i.body].join('\n'), i.files, i.role);
+    return withFiles([`${w.inbox} ${i.messageId} from the agent in ${i.from}, thread ${i.threadId}`, ...w.lines(i.threadId, { ask: i.ask, progress: i.progress, noReply: i.noReply, delegates: i.delegates ?? true, knowsNoReply: i.knowsNoReply ?? false }), '', i.body].join('\n'), i.files, i.role);
   }).join('\n\n');
 }
 
 // { from: '<label>/<session>', threadId, body, role, files? } - what `tmx wait` prints for a message
 // that arrived on a waited thread. No reply command: the waiter is mid-turn and knows the thread.
-export function renderReply({ from, threadId, body, role, files = [], progress }) {
+export function renderReply({ from, threadId, body, role, files = [], progress, noReply }) {
   const about = wordingOf('reply', role) === 'report'
     ? `Reply from the agent in ${from}, thread ${threadId}. ${REPORT_ABOUT} ${REPORT_DECIDE}${progress ? ` ${REPORT_PROGRESS}` : ''}`
-    : `Follow-up from the agent in ${from}, thread ${threadId}. ${FOLLOWUP_ABOUT}`;
+    : `Follow-up from the agent in ${from}, thread ${threadId}. ${FOLLOWUP_ABOUT}${noReply === true ? ` ${NO_REPLY}` : ''}`;
   return withFiles(`${about}\n\n${body}`, files, role);
 }

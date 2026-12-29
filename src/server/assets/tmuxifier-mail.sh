@@ -115,13 +115,51 @@
 #                   [tmuxifier-mail m-xxxxxxxx] tag in the prompt with POST /v1/ack. Its stdout
 #                   would become prompt context, so it prints nothing on either stream and always
 #                   exits 0. Under a `foreign` Claude Code it confirms nothing.
+#   tmx hook-check  Claude Code PostToolUse hook, run after every tool call. A pane in the middle
+#                   of a turn is handed no mail, so it is told that mail waits: GET /v1/waiting
+#                   answers 200 with the one JSON line Claude Code reads from such a hook (it puts
+#                   the line's text next to the tool result), or 204. The line is printed as it
+#                   came, after a check that it is one line holding that one key and one string
+#                   and nothing after it; nothing else is ever printed, on either stream, and it
+#                   always exits 0. It names who wrote and in
+#                   which thread, never what: the agent reads the mail with `tmx inbox`.
+#                   It runs after every tool call, so it does the least it can, in this order:
+#                   no home or no socket file (messaging is off): nothing. Under OpenCode's
+#                   markers or with TMUXIFIER_MAIL_PANE set (a Claude Code started from an
+#                   OpenCode shell: $TMUX_PANE there is the first TUI's): nothing. Then the
+#                   stamp $HOME/.tmuxifier-mail/asked.<pane digits>, the time of this pane's
+#                   last question in seconds: younger than 30 s, nothing, with stdin unread
+#                   (Claude Code tolerates that) and one `date` the only process started. A stamp
+#                   that is not a number, or lies in the future, counts as none.
+#                   Then whose tool call it was, each answer but the last ending it with no
+#                   request and no new stamp, so the main agent's next call still asks:
+#                   a subagent's (the payload has an "agent_id" key; the line would land in the
+#                   subagent's context); a `foreign` Claude Code's (above); a Claude Code that
+#                   runs under the pane's own, a `claude -p` from its Bash tool, which inherits
+#                   the pane and these hooks and would be told of mail that is not its own. That
+#                   last one is read from the agent-state hook's record of the pane's Claude Code
+#                   ($HOME/.tmuxifier-agent/owner/<session><pane>: pid and start time, so a reused
+#                   pid never matches) and from /proc; with no record or no /proc nothing is
+#                   known and it asks (the server tells only a pane whose own marker reads as in a
+#                   turn), so on such a box a `claude -p` under the pane's own can be told in its
+#                   place. So can one whose own command line holds the word `hook-check` where
+#                   `sh -c` execs its command (`find_claude` takes it for the wrapper). Then the stamp is written, before the request, so an unreachable
+#                   service costs one request per 30 s, and the request waits 2 s at most, once.
+#                   Stamps older than 7 days are removed when a pane's first one is written.
+#                   Measured on Claude Code 2.1.358 (2026-12-28) with this script as the hook: the
+#                   model read the line after the tool call, labelled "PostToolUse:<tool> hook
+#                   additional context"; a subagent's two Bash calls carried "agent_id" (before
+#                   "hook_event_name") and were told nothing, and the main agent was told when its
+#                   Agent call returned; an agent that had sent work and went on with its own ran
+#                   `tmx inbox` at its next step, answered, and went back to its work.
 #
 # Who is calling. A caller is a tmux pane: $TMUX_PANE (with $TMUX set), the pane of the agent's
 # own shell. Under OpenCode that is wrong: the agent's shell commands run from OpenCode's one
 # shared server, whose environment is the first TUI's forever, so the Tmuxifier plugin tags each
 # command with its own pane in TMUXIFIER_MAIL_PANE (design 6.9). The user commands (who, send,
 # reply, wait, read, inbox, fetch; never hook-wait or hook-ack, which Claude Code starts in its own
-# pane and which ignore the variable entirely) read it first:
+# pane and which ignore the variable entirely, nor hook-check, which does nothing when it is set)
+# read it first:
 #   unset or empty          under OpenCode (OPENCODE or OPENCODE_TERMINAL non-empty: OpenCode
 #                           sets OPENCODE_TERMINAL=1 in every shell it runs, the agent's and the
 #                           operator's `!` ones, and OPENCODE=1 in the agent's) refused like
@@ -186,9 +224,10 @@ usage:
                                      --fresh starts a new agent on the box
                                      --model haiku|sonnet|opus, --effort low|medium|high: what the
                                      work runs on there
-  tmx reply [--progress] [--attach <path>]... <thread> ["text"]
+  tmx reply [--progress] [--no-reply] [--attach <path>]... <thread> ["text"]
                                      answer, or ask a question back
                                      --progress: the report is still to come
+                                     --no-reply: you expect no reply to this message
   tmx wait <thread>... [-t seconds]  block until a reply arrives on any of them (default 90 s)
   tmx read <thread>                  print the whole thread
   tmx inbox                          print messages waiting for this session
@@ -680,10 +719,13 @@ cmd_send() {
   finish
 }
 
-# tmx reply [--progress] [--attach <path>]... <thread> ["text"]. --progress says that the work goes on
-# and its report is still to come: without it a reply counts as the answer.
+# tmx reply [--progress] [--no-reply] [--attach <path>]... <thread> ["text"]. --progress says that the
+# work goes on and its report is still to come: without it a reply counts as the answer. --no-reply
+# says that its sender expects no reply: the other agent is told so, and Tmuxifier then does not report
+# a turn that ends on it as a silence. Each is one side's to say (the side that reports, the side that
+# gave the work); the mail service leaves out one said by the other side.
 cmd_reply() {
-  _progress=
+  _progress= _noreply=
   while [ "$#" -gt 0 ]; do
     case $1 in
       --attach)
@@ -697,18 +739,23 @@ cmd_reply() {
         _progress=1
         shift
         ;;
+      --no-reply)
+        [ -z "$_noreply" ] || misuse '--no-reply is given more than once'
+        _noreply=1
+        shift
+        ;;
       *) break ;;
     esac
   done
   # As in cmd_send: the option after the thread id, with a text.
   if [ "$#" -gt 2 ]; then
     for _opt in "$@"; do
-      case $_opt in --attach) misuse 'options come before the thread id: tmx reply --attach <path> <thread> "text"' ;; --progress) misuse 'options come before the thread id' ;; esac
+      case $_opt in --attach) misuse 'options come before the thread id: tmx reply --attach <path> <thread> "text"' ;; --progress|--no-reply) misuse 'options come before the thread id' ;; esac
     done
   fi
   case $# in 1|2) ;; *) usage ;; esac
   if [ "$#" = 2 ]; then
-    case $2 in --attach|--progress) misuse 'options come before the thread id' ;; esac
+    case $2 in --attach|--progress|--no-reply) misuse 'options come before the thread id' ;; esac
   fi
   is_thread "$1" || fail 'not a thread id (t- and 8 letters or digits)'
   _thread=$1
@@ -720,6 +767,7 @@ cmd_reply() {
   ONCE="run \"tmx read $_thread\""
   set --
   [ -z "$_progress" ] || set -- "$@" --data-urlencode progress=1
+  [ -z "$_noreply" ] || set -- "$@" --data-urlencode noreply=1
   [ -z "$FILE_IDS" ] || set -- "$@" --data-urlencode "files=$FILE_IDS"
   request POST "/v1/threads/$_thread/messages" 30 "$@"
   finish
@@ -736,7 +784,8 @@ cmd_read() {
 cmd_inbox() {
   [ "$#" = 0 ] || usage
   ready
-  request GET /v1/inbox 30 --data-urlencode progress=1
+  # progress=1, noreply=1: this tmx knows both reply options, so its agent may be told to use them.
+  request GET /v1/inbox 30 --data-urlencode progress=1 --data-urlencode noreply=1
   finish
 }
 
@@ -867,20 +916,21 @@ LOCK= OWN= CHILD= CLAUDE= WATCH=
 
 # Sets PARENT to the parent pid of process $1 from /proc/$1/stat: the second field after the
 # last `)` (the command name before it may hold spaces and parentheses). Fails when unreadable.
-# Also sets TTY_NR, the fifth: the process's controlling terminal, 0 when it has none.
+# Also sets TTY_NR, the fifth: the process's controlling terminal, 0 when it has none; and
+# START, the twentieth: when the process started, which with its pid names one process only.
 parent_of() {
-  PARENT= TTY_NR=
+  PARENT= TTY_NR= START=
   [ "${TMUXIFIER_MAIL_TEST_NO_PROC:-}" = 1 ] && return 1
   _st=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
   _st=${_st##*)}
   set -- $_st
   case ${2:-} in ''|*[!0-9]*) return 1 ;; esac
-  PARENT=$2 TTY_NR=${5:-}
+  PARENT=$2 TTY_NR=${5:-} START=${20:-}
 }
 
 # Sets CLAUDE (the Claude Code that started this hook) and WATCH (the process whose parent
-# it is); both empty when that cannot be known. $1 is the hook's name, `hook-wait` or
-# `hook-ack`: the word a `sh -c` wrapper's command line carries.
+# it is); both empty when that cannot be known. $1 is the hook's name (`hook-wait`, `hook-ack`
+# or `hook-check`): the word a `sh -c` wrapper's command line carries.
 find_claude() {
   CLAUDE= WATCH=
   parent_of "$$" || return 0
@@ -1107,7 +1157,7 @@ hook_wait() {
     session_now # a renamed session is followed; on failure the last name is kept
     rm -f "$LOCK/resp" "$LOCK/code" 2>/dev/null
     hold curl -q -s --noproxy '*' --unix-socket "$SOCK" -m 330 -G -o "$LOCK/resp" -w '%{http_code}' \
-      --data-urlencode "session=$SESSION" --data-urlencode "pane=$PANE" --data-urlencode progress=1 "$URL/v1/wait" \
+      --data-urlencode "session=$SESSION" --data-urlencode "pane=$PANE" --data-urlencode progress=1 --data-urlencode noreply=1 "$URL/v1/wait" \
       > "$LOCK/code" 2>/dev/null </dev/null
     _rc=$?
     # The same decision after the held request: orphaned, taken over, or lost meanwhile. A
@@ -1157,6 +1207,82 @@ hook_ack() {
   exit 0
 }
 
+# ---- hook-check ----
+
+# True only when this hook's Claude Code is known to run under the pane's own: the Claude Code the
+# agent-state hook recorded for this pane (pid and start time) is one of its ancestors, itself
+# not counted. False whenever that cannot be told: no record, no /proc, a record that is not two
+# numbers, a walk that ends at init or after 64 steps.
+nested() {
+  [ -n "$CLAUDE" ] || return 1
+  _o= _os=
+  { read -r _o _os < "$HOME/.tmuxifier-agent/owner/$SESSION$PANE"; } 2>/dev/null
+  case $_o in ''|*[!0-9]*) return 1 ;; esac
+  case $_os in ''|*[!0-9]*) return 1 ;; esac
+  parent_of "$CLAUDE" || return 1
+  _a=$PARENT _n=0
+  while :; do
+    case $_a in 0|1) return 1 ;; esac
+    [ "$_n" -lt 64 ] || return 1
+    parent_of "$_a" || return 1
+    [ "$_a" = "$_o" ] && [ "$START" = "$_os" ] && return 0
+    _a=$PARENT _n=$((_n + 1))
+  done
+}
+
+# The header says what each step is for and why they come in this order.
+hook_check() {
+  exec 3>&1 >/dev/null 2>&1
+  [ -n "${HOME:-}" ] || exit 0
+  [ -e "$SOCK" ] || exit 0
+  [ -z "${OPENCODE:-}${OPENCODE_TERMINAL:-}${TMUXIFIER_MAIL_PANE:-}" ] || exit 0
+  in_tmux || exit 0
+  _dir=$HOME/.tmuxifier-mail
+  _stamp=$_dir/asked.$PANE_DIGITS
+  _now=$(date +%s 2>/dev/null) || exit 0
+  case $_now in ''|0*|*[!0-9]*) exit 0 ;; esac
+  [ "${#_now}" -le 11 ] || exit 0
+  _last=
+  { read -r _last < "$_stamp"; } 2>/dev/null
+  case $_last in ''|0*|*[!0-9]*) _last= ;; esac
+  [ "${#_last}" -le 11 ] || _last=
+  if [ -n "$_last" ] && [ "$_last" -le "$_now" ] && [ "$((_now - _last))" -lt 30 ]; then exit 0; fi
+  # Whose tool call. A subagent's payload carries its id as a key; inside a string the quotes
+  # would be escaped, so only a key matches. When grep cannot say, nothing is asked.
+  grep -q '"agent_id"[[:space:]]*:'
+  [ "$?" = 1 ] || exit 0
+  command -v curl >/dev/null 2>&1 || exit 0
+  session_now || exit 0
+  # The session becomes part of a path below; one outside this rule has no mail anyway.
+  case $SESSION in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*) exit 0 ;; esac
+  find_claude hook-check
+  foreign && exit 0
+  nested && exit 0
+  [ -d "$_dir" ] || mkdir -p "$_dir" || exit 0
+  [ -e "$_stamp" ] || find "$_dir" -maxdepth 1 -type f -name 'asked.*' -mtime +7 -exec rm -f {} +
+  printf '%s\n' "$_now" > "$_stamp" || exit 0
+  _out=$(curl -q -s --noproxy '*' --unix-socket "$SOCK" -m 2 -G -w '%{http_code}' \
+    --data-urlencode "session=$SESSION" --data-urlencode "pane=$PANE" "$URL/v1/waiting" </dev/null 3>&-) || exit 0
+  _line=${_out%???}
+  [ "${_out#"$_line"}" = 200 ] || exit 0
+  _line=${_line%"$NL"} # the answer ends in one newline
+  # One line of the one shape, or nothing: this goes into the agent's context as it stands.
+  case $_line in
+    *"$NL"*|*"$CR"*) exit 0 ;;
+    '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"'*'"}}') ;;
+    *) exit 0 ;;
+  esac
+  # And between that start and that end exactly one JSON string: with every escaped backslash
+  # and then every escaped quote taken out, a quote left over would close the string early and
+  # let other keys follow it, and a backslash left at the end would take the closing quote.
+  _text=${_line#'{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"'}
+  _text=${_text%'"}}'}
+  _text=$(printf '%s' "$_text" | sed 's/\\\\//g; s/\\"//g' 3>&-) || exit 0
+  case $_text in *'"'*|*'\') exit 0 ;; esac
+  printf '%s\n' "$_line" >&3
+  exit 0
+}
+
 case ${1:-} in
   who|send|reply|wait|read|inbox|fetch)
     mail_pane
@@ -1166,5 +1292,6 @@ case ${1:-} in
     ;;
   hook-wait) hook_wait ;;
   hook-ack) hook_ack ;;
+  hook-check) hook_check ;;
   *) usage ;;
 esac

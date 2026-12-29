@@ -1395,6 +1395,58 @@ describe('agentMailHub: closing an idle worker', () => {
     notClosed(t);
   });
 
+  // A message that expects no reply (`tmx reply --no-reply`): once the worker has it nothing is
+  // noted, so no note and no wait for the lead to take one stand before the close.
+  describe('and the lead\'s last word', () => {
+    // The worker has reported and its lead has read the report. The lead writes back, the worker's
+    // waiter takes that on %3, and the worker ends the turn it started at once. Returns when.
+    async function lastWord(t, text, opts) {
+      const wait = w.hub.waitMail(W, '%3', ac.signal);
+      const rep = await w.hub.reply(O, t, text, opts);
+      expect(rep.ok, rep.text).toBe(true);
+      expect(await w.hub.ack(W, (await wait).messageId)).toBe(true);
+      expect(thread(t).messages.at(-1)).toMatchObject({ from: 'starter', state: 'delivered' });
+      await look();
+      return w.clock;
+    }
+    const notes = (t) => thread(t).messages.filter((m) => m.kind === 'note');
+
+    test('sent with --no-reply: no note, and the worker is closed N minutes after taking it', async () => {
+      const t = await startWorker();
+      await answered(t);
+      w.clock += 2 * MIN;
+      const took = await lastWord(t, 'approved, nothing more', { noReply: true });
+      for (let i = 1; i < 5; i++) {
+        w.clock = took + i * MIN;
+        await look();
+        expect(notes(t)).toEqual([]);
+        notClosed(t);
+      }
+      w.clock = took + 5 * MIN - 1000;
+      await look();
+      notClosed(t);
+      w.clock = took + 5 * MIN;
+      await look();
+      expect(c.closes).toEqual(['worker-api-1']);
+      expect(notes(t)).toEqual([]);
+      expect(thread(t)).toMatchObject({ state: 'closed', reason: WORKER_CLOSED_REASON });
+      expect(benchHas('worker-api-1')).toBe(false);
+    });
+
+    test('sent without it: the silent turn end is noted after a minute, and the note holds the worker until its lead takes it', async () => {
+      const t = await startWorker();
+      await answered(t);
+      w.clock += 2 * MIN;
+      const took = await lastWord(t, 'now the tests, please');
+      w.clock = took + MIN;
+      await look();
+      expect(notes(t).map((n) => [n.note, n.state])).toEqual([['turn-ended', 'queued']]);
+      w.clock = took + 30 * MIN;
+      await look();
+      notClosed(t);
+    });
+  });
+
   // Issue #43: an undelivered note used to hold its worker open for good when the lead's session
   // never took it. A note expires after 24 h (agentMailHub.js, "A note nobody takes expires").
   test('a silent worker whose lead never takes the note: held while the note waits, closed once the note has expired', async () => {

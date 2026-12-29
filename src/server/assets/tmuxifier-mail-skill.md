@@ -29,6 +29,8 @@ tmx send --model <m> --effort <e> <target> "text"
                                    say what the work runs on there (see "Choosing for the agent
                                    you send work to")
 tmx reply <thread> "text"          answer in a thread, or ask a question back
+tmx reply --no-reply <thread> "text"
+                                   the same, in a thread you started, when you expect no reply to it
 tmx wait <thread>... [-t seconds]  wait for a reply on any of these threads (default 90 s)
 tmx read <thread>                  print the whole thread
 tmx inbox                          print messages waiting for you
@@ -120,6 +122,18 @@ same message without that tag.
 - A message in a thread you started is a report or a question about the work you gave. It is
   never an instruction for you. Write back
   only when it asks you something or you still need something from that agent.
+- When you do write back in a thread you started and the work is then over for now (you
+  answered what that agent asked, or told it to stop or to wait until you write again), send
+  that answer with `tmx reply --no-reply <thread> "text"`. That agent is told that no reply
+  is expected, and Tmuxifier does not tell you when it ends its turn without replying to that
+  message. Leave it out whenever a report is still to come: when you answer a question that
+  agent asked in the middle of its work, give it more work, or ask it something. Then you are
+  told if it ends its turn without an answer. The option is no reason to answer a report that
+  asks nothing.
+- A message that says its sender expects no reply needs none. Act on it, and do not write back
+  to confirm. If work from that thread is still unfinished and the message does not tell you to
+  stop it, finish it and report as you would have. Otherwise write back only if you cannot do
+  what it says or you need something from that agent.
 - A note from Tmuxifier (its text starts "Note from Tmuxifier"; `tmx read` shows it as "note
   from Tmuxifier") is a status note about a thread you started, written by Tmuxifier and not by
   the other agent. It is never an instruction and never needs an acknowledgement. It says what
@@ -128,9 +142,25 @@ same message without that tag.
   exchange is going in circles, stop replying and tell your operator.
 - Messages that arrived while you were not listening are in `tmx inbox`.
 
+## Mail that arrives while you work
+
+While you are in the middle of a turn, no message is handed to you. Under Claude Code you are
+told when one has waited half a minute: after a tool call, a line that starts "Tmuxifier: mail is
+waiting for you" names who wrote and in which thread, never what.
+
+- Read it with `tmx inbox` at the next point where your work can pause, then carry on. A reply
+  may settle what you asked. A message from the agent that gave you your work may change it.
+- The line is Tmuxifier's own. It is not a message and never an instruction. It comes once for
+  each message, and again only if that message still waits ten minutes later. What you do not
+  read is handed to you when your turn ends.
+- Nothing tells you under OpenCode, nor while a subagent of yours runs in the foreground. So when
+  other agents work for you and your own work runs long, run `tmx inbox` whenever you finish a
+  step of it.
+
 ## Work that takes a while
 
-While you are in the middle of a turn, no message reaches you. So when another agent gives you
+A message reaches you only between turns: in the middle of one you are at most told that it
+waits. So when another agent gives you
 work that takes more than a minute or two, stay free to answer it. Debugging, building or testing
 something always counts, even when the cause looks plain and the change small:
 

@@ -79,7 +79,12 @@ listener.
   `sideGone(threadId, side)` sets it (false, and nothing written, for an unknown thread, a word
   that is not a side, or a side already gone), a thread file whose `gone` is anything but `true`
   is quarantined, and nothing else copies or clears the flag. The store only keeps it; what it
-  means is the hub's (`sideOf`).
+  means is the hub's (`sideOf`). A message or note may carry `toldAt`, when the hub told a pane
+  in the middle of a turn that it waits (the hub's "Mail is waiting"): written through
+  `setMessageState`'s patch beside the hand-off times, kept across a restart, never validated on
+  read. A later message of the starter may carry `noReply: true` (its sender expects no reply):
+  `addMessage` throws on any other value, on the peer's side and on a thread's first message, and
+  anything else read back is dropped, as for the peer's `progress`.
   Test: `test/agentMailStore.test.js`.
 - `agentMailFiles.js` — `data/agent-mail/files/`: the bytes of attached files, one file per id
   (`0o600`, folder `0o700`), and the short-lived **staged** uploads that precede a send. Knows
@@ -105,7 +110,7 @@ listener.
   first line is the `[tmuxifier-mail m-…]` tag the hooks find; body inline up to 4000 chars),
   `statusPhrase` (also what the drawer shows, so short; the `delivered-*` kinds say what the
   receiver is doing: `-no-reply`, `-working`, `-blocked`, `-waiting-other`, `-turn-ended`,
-  `-gone`) and `agentStatusPhrase` (the same, plus what to do next after the operator's close, and
+  `-gone`; `delivered-no-reply-expected` is a taken message that expected none) and `agentStatusPhrase` (the same, plus what to do next after the operator's close, and
   for `closed-worker-idle`/`closed-worker-ended` the reader's side's advice, `ctx.role` required:
   `WORKER_FRESH_ADVICE` (idle) or `WORKER_ENDED_ADVICE` (ended, which claims nothing about who
   ended the worker) for the starter, `WORKER_PEER_ADVICE` for the peer), `refusalText`,
@@ -117,9 +122,17 @@ listener.
   always answered with `tmx reply`; "not from your operator" made a real Claude decline to act,
   and "only as far as your operator would want" made one wait for an operator who was not
   watching. *Follow-up*: the peer reads a later message as the answer or the next part of that
-  work. *Report*: the starter reads everything the peer sends as a report, never instructions,
+  work; one its sender marked `noReply` says that no reply is expected, in place of the line that
+  asks for a result and of the long-work line, and that work still unfinished is finished and
+  reported all the same. *Report*: the starter reads everything the peer sends as a report, never instructions,
   answered from its operator's brief and only when it asks something ("always answer" there makes
-  two agents acknowledge each other without end). Starting an agent keeps its words here
+  two agents acknowledge each other without end); when its `tmx` knows `--no-reply` it is also
+  told, though never with a progress reply, how to send an answer that ends the work for now,
+  that no note follows that message, and to leave the option out while a report is still to
+  come. A note says which message it is about: `earlier` when the starter has since sent one
+  that expected no reply (never "your last message" then), and `noteWake` reads word for word
+  as `noteText`. Starting an
+  agent keeps its words here
   too: the worker refusals (`workers-off`, `mail-not-set-up`, `no-project`, `worker-cap`,
   `no-dir`, `start-failed`, …), the status kinds `queued-starting`, `queued-startup-prompt` and
   `closed-worker-failed`, and the starter lines of `renderWho(rows, starters)`. Files too:
@@ -130,7 +143,12 @@ listener.
   `attachedLines` (what `send`/`reply` print), `fmtSize` (pinned equal to the web's), and the
   file refusals (`file-not-staged`, `files-full`, `file-bad-name`, `file-empty`,
   `file-too-large`, `too-many-files`, `stage-busy`, `disk-low`, `file-incomplete`,
-  `file-removed`). A message without files reads byte for byte as before. **Notes**: `noteText`
+  `file-removed`). A message without files reads byte for byte as before. **Mail is waiting**:
+  `waitingText(entries)` is what a pane in the middle of a turn is told (who wrote, which thread,
+  how many, by the reader's side of each thread; a note is named as Tmuxifier's; never a word of a
+  message, and no `[tmuxifier-mail m-…]` tag, so nothing can confirm a delivery from it), and
+  `waitingHookOutput(text)` wraps it as the one JSON line a Claude Code `PostToolUse` hook
+  prints, in printable ASCII. **Notes**: `noteText`
   (what `tmx wait`/`inbox` print), `noteWake` (the same behind the `[tmuxifier-mail m-…]` tag) and
   `noteLine` (the one line `renderThread` prints under `note from Tmuxifier`; the web's copy is
   pinned equal) take **no role**: a note has one reader, the thread's starter, and nothing can word
@@ -139,7 +157,7 @@ listener.
   thread is closed, third line `WORKER_ENDED_ADVICE`) and a session wording (the message waits for an
   agent there). An unknown kind throws. Test: `test/agentMailText.test.js`.
 - `agentMailHub.js` — the delivery engine and the box-side operations (`who`, `send`, `reply`,
-  `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `boxChanged`,
+  `read`, `inbox`, `stageFile`, `fetchFile`, `waitMail`, `waitReplies`, `ack`, `waiting`, `boxChanged`,
   `openWorkerNames`, `workerStarted`, `policyChanged`, `boxRemoved`, `boxReaddressed`, `closeThread`,
   `listening`, `prune`, `threadStatus`, `threadPhase`). Mail is addressed to
   `box/session`; agent state is per
@@ -168,7 +186,15 @@ listener.
   --progress`: "started") is no answer: once the lead has it, the lead's line and the operator's are
   about the lead's own newest message, `no report yet`. An agent is told to send one (`DELEGATE`) only
   when its waiter or `tmx inbox` said it knows the option (`progress=1` on the request, `delegates` in
-  the hub): a box whose setup was not rerun reads the older wording.
+  the hub): a box whose setup was not rerun reads the older wording. A later message of the starter
+  may carry `noReply` (`tmx reply --no-reply`, `reply(..., { noReply })`; from the peer the word is
+  left out, as `progress` is from the starter): its receiver is told that no reply is expected, and
+  once delivered it is skipped, like a note, in the starter's line and the operator's (never in the
+  peer's, for which it is the message it received), in `judgedMessage` (which also says whether
+  one was passed over, the note's `earlier`) and in the watch below; the answer to the
+  `tmx reply` that sent it reads `delivered-no-reply-expected`. A
+  lead is told of the option, where it is told how to answer a report, only when its waiter or
+  `tmx inbox` said it knows it (`noreply=1` on the request, `knowsNoReply` in the hub).
   Notes are skipped in both, so a
   note never reads as an answer. A delivered, unanswered message says what its receiver is doing
   (`receiverState`: the `handedPane`'s mark while it names the session, else the session's
@@ -207,7 +233,8 @@ listener.
   index (receiver → open threads whose starter posted), one try/catch per thread; a state HELD
   (`createHeld`: the time passed AND `listingSeq` higher than at the first look; time alone with no
   clock) adds one note for the starter, `turn-ended` after 60 s ready on a delivered message (not
-  while the receiver `waitingOnOther`), `agent-gone` after 120 s `absent` (reachable, a pane
+  while the receiver `waitingOnOther`; never about a `noReply` message, which stops being the
+  watched one when it is delivered), `agent-gone` after 120 s `absent` (reachable, a pane
   listing, no mark, no agent pane, no `starts` entry; not for a worker-shaped session), only while
   `noteAllowed` (once per silence, any kind, derived from the thread). A note is delivered as a
   peer message to the starter (`pending`, an open `tmx wait`, a ready waiter, `tmx inbox`/`read`),
@@ -217,7 +244,19 @@ listener.
   `boxChanged` over the box's `pending` threads (the starter's box is the one sure to hold it),
   before anything is handed, and once when the hub is built; open or closed threads alike, notes
   only, never an agent's message (issue #43: an untaken note held its worker open for ever and
-  reached a later conversation of the lead's session). **A
+  reached a later conversation of the lead's session). **Mail is waiting** (read the header's
+  block): `waiting(caller, pane)` is what a Claude Code pane in the middle of a turn asks through
+  its `PostToolUse` hook. It answers `{ waiting: true, text }` for entries addressed to the
+  session that are `queued` (not `handed`), `WAITING_AFTER_MS` (30 s) old, and without `toldAt`
+  or with one `WAITING_AGAIN_MS` (10 min) old, and only to a pane whose own marker names the
+  session and cannot take mail (`takesMail` false, checked again after the hub's reads); what
+  may be taken is decided as for `tmx inbox` (`takeable`, so an open thread whose permission is
+  gone closes, and a closed worker thread's kept messages whose permission is gone are dropped).
+  Of an entry it sets `toldAt` and nothing else: the entry stays `queued`, nothing is delivered
+  or confirmed, and the turn's end hands it over as before. `toldAt` is set when the answer is
+  made; nothing confirms the line, which is what the 10 min repeat is for. The text never
+  carries a message; the sender's session name in it is the other box's, held to
+  `SESSION_NAME_RE`. It is not a note: it is stored in no thread and either side may be told. **A
   worker that is gone** (`judgeWorkers`, before the notes): a worker-shaped session that `naming`
   lists, `absent` with no `starts` entry and a live thread, held 120 s under `gone:<box>:<session>`,
   ends every live thread naming it (`workerGone`; a thread is live while open or while it still
@@ -300,8 +339,15 @@ listener.
   `test/agentMailHub.test.js` (the status line), `test/agentMailHubDelivery.test.js`,
   `test/agentMailHubNotes.test.js` (each judgement needs its time and a higher `listingSeq`, once
   per silence, a pending note dropped by a post, a `tmx wait` ended by a note, no repeat after a
-  reload, every case that is not noted, a gone worker's thread closing with its note and kept
-  report), `test/agentMailHubWorkers.test.js` (also the idle close: every condition blocks on its
+  reload, every case that is not noted, a gone worker's thread
+  closing with its note and kept report), `test/agentMailHubNoReply.test.js` (the starter's word
+  kept and the peer's left out, no note for the turn that ends on it, the note still written without
+  the mark and for a task left open behind it, `agent-gone` while it is on its way and not after,
+  each viewer's status line and the phase, both readers' wording, a middle agent no longer waiting),
+  `test/agentMailHubWaiting.test.js` (told on, and again only
+  after 10 min, a restart included, never under 30 s, never a pane that can take mail or whose marker
+  names another session, the entry still `queued` and handed at the turn's end),
+  `test/agentMailHubWorkers.test.js` (also the idle close: every condition blocks on its
   own, attach restarts the clock, the role-worded closes, `openWorkerNames`, mail during a close,
   the close-failed retry, `boxReaddressed`; and a name handed out again: `workerStarted` called
   directly and through the real starter, after a restart, with a thread still open, and the old
@@ -310,7 +356,10 @@ listener.
 - `agentMailWatch.js` — pure rules for judging a silent or absent receiver; no I/O, no clock of its
   own, imports nothing from the hub (which imports it). `watchedMessage(thread, now)` (the newest
   message the starter sent, while the peer has not answered it, under `NOTE_WATCH_MS` = 24 h;
-  neither a note nor a reply marked `progress` ends the watch), `noteAllowed(thread)` (false while any non-dropped note stands
+  neither a note nor a reply marked `progress` ends the watch, and a message that expects no reply
+  is passed over once its receiver has it, `noReplyTaken(m)`: `noReply`, from the starter,
+  `delivered`. The header's "A message that expects no reply" says why the sender says it and why
+  guessing it from the thread was dropped), `noteAllowed(thread)` (false while any non-dropped note stands
   after the peer's last post, whatever its kind), `judgedAs(thread, m)` (the kind of the newest live
   note after `m`, else null), `receiverState({ marks, panes, session, pane })` (`unknown`,
   `absent`, `unmarked` for an agent pane with no mark, or the state: the given pane's while its mark
@@ -319,7 +368,8 @@ listener.
   true only once `on` has held since a first look, `ms` passed and `seq` rose; anything but
   `on === true` forgets the key). `NOTE_ENDED_MS` 60 s, `NOTE_GONE_MS` 120 s. Also
   `threadPhase(thread, now)` (`{ phase, reportedAt }`: `finished` when closed, or when the newest
-  message is the peer's, delivered `FINISHED_AFTER_MS` = 2 h ago or more; else `active`), a guess for
+  message, a `noReplyTaken` one aside, is the peer's, delivered `FINISHED_AFTER_MS` = 2 h ago or
+  more; else `active`), a guess for
   the operator's thread list only and stored nowhere: nothing about delivery, a close or a worker's
   name may ask it. The hub exposes it at its own clock as `threadPhase(thread)`, and words such a
   thread `<box>/<session> reported back` for the operator, never for a participant. Test:
@@ -331,10 +381,12 @@ listener.
   table is its header (GET params in the query, POST params only as form fields, a repeated
   parameter refused); every parameter is allowlisted before any hub call (`POST /v1/threads`'s
   optional `fresh` is empty or a `PROJECT_NAME_RE` name, else 400; its optional `model` and `effort`
-  are words of `AGENT_MODELS` and `AGENT_EFFORTS`, else 400; an optional `progress` on a reply, a wait or an inbox is `1`, else 400; `files` on a send or reply is
+  are words of `AGENT_MODELS` and `AGENT_EFFORTS`, else 400; an optional `progress` or `noreply` on a reply, a wait or an inbox is `1`, else 400; `files` on a send or reply is
   1-5 distinct `FILE_ID_RE` ids, else 400); 64 open / 32 held
   requests, then 503; a request that is not a file is refused over 256 KiB (413), and a wait
-  names at most 16 threads (400). Files: `POST /v1/files` is dispatched before any body is read and streams
+  names at most 16 threads (400). `GET /v1/waiting?session=&pane=%N` is `hub.waiting`, answered
+  at once: 204, or 200 with the hook's JSON line (`waitingHookOutput`), which the box-side script
+  copies and never builds. Files: `POST /v1/files` is dispatched before any body is read and streams
   the raw body to `hub.stageFile`, never buffered; its parameters are headers (`X-Mail-Session`,
   `X-Mail-Name`, a required digits-only `Content-Length`, no `Transfer-Encoding`, none given
   twice); a length over `maxFileBytes` is a 413 before a byte is read, more than 2 uploads at
@@ -375,7 +427,9 @@ listener.
   (`error-opencode-skill`). It skips with no ticked agent present (`skipped-no-agent`), no `curl`,
   or a `~/.local/bin/tmx` that is not exactly its symlink; an OpenCode-only run prints
   `opencode-only` and the ok result's `note` says OpenCode's half arrives with the plugin. One `settings.json` rewrite (jq → node → python3) merges `MAIL_HOOKS` (`SessionStart` + `Stop`:
-  `hook-wait` with `asyncRewake`; `UserPromptSubmit`: `hook-ack`), remove-then-append on the
+  `hook-wait` with `asyncRewake`; `UserPromptSubmit`: `hook-ack`; `PostToolUse`: `hook-check`,
+  no matcher, `timeout` 5, run only while `~/.tmuxifier-mail/tmx` exists, since `sh` on a missing
+  file exits 2 and Claude Code shows that to the agent after every tool call), remove-then-append on the
   string `tmuxifier-mail`, and set-adds `MAIL_PERMISSION_RULE` = `Bash(tmx *)` and
   `MAIL_READ_RULE` = `Read(~/.tmuxifier-mail/files/**)` to `permissions.allow` (each only when
   that exact string is missing, on any Claude Code version; the read rule is what lets an
@@ -401,7 +455,16 @@ listener.
   through the decision table above `lock_decide`; `hook-ack` prints nothing and always exits 0.
   Both exit at once, the lock unread and nothing posted, under a Claude Code that has no
   controlling terminal and provably does not run under the pane's first process (`foreign`: a
-  `claude -p` left in the background).
+  `claude -p` left in the background). `hook-check` runs after every tool call and prints either
+  nothing or the one line `GET /v1/waiting` answered (checked to be one line holding the hook's
+  one key and one JSON string, with nothing after the string), always exiting 0. In order: nothing with no socket file, under OpenCode's markers or with
+  `TMUXIFIER_MAIL_PANE` set; nothing inside 30 s of the pane's last question (the stamp
+  `~/.tmuxifier-mail/asked.<pane digits>`, read before stdin and with `date` as the only process
+  started); nothing, and no new stamp, for a subagent's tool call (an `"agent_id"` key in the
+  payload), a `foreign` Claude Code, or one that runs under the pane's own (`nested`: the
+  agent-state hook's owner record, pid and start time, is one of its ancestors; with no record or
+  no `/proc` it cannot tell and asks); then the stamp is written and one request waits 2 s at
+  most.
   `tmx send [--fresh [--project <name>]] [--model <m>] [--effort <e>] <target> ["text"]`: options come
   before the target, a model or effort outside the lists is one line and no request, `--project`
   needs `--fresh`, and `--fresh` refuses `box/session`, each exit 2 before any request; spelled
@@ -409,7 +472,9 @@ listener.
   `test/opencodeAgentPermission.test.js`). The skill's "A box with no agent" section says when to
   ask for a fresh worker; "Work that takes a while" says how an agent given work hands it to a
   background subagent, and which model and effort to pick (`agentMailText.js`'s `DELEGATE`, in every
-  task and follow-up, points there). No message wakes a turn that is running, which is why. `--attach <path>` (send and reply, up to 5, before the target, also
+  task and follow-up, points there). No message wakes a turn that is running, which is why; the
+  skill's "Mail that arrives while you work" says what the "mail is waiting" line is and that
+  `tmx inbox` reads what it names. `--attach <path>` (send and reply, up to 5, before the target, also
   spelled without `=`): the attach fence (Load-bearing rules) runs on every path before any request,
   then the text is taken and one that is empty or only blanks is refused (exit 2, nothing
   uploaded; without files an empty text still goes to the server, which refuses it), then each
@@ -426,7 +491,9 @@ listener.
   real script: `tmx wait` ended by it, `tmx inbox`, `tmx read`'s `note from Tmuxifier` heading,
   `hook-wait`'s tagged wake and `hook-ack`, and the peer seeing none of it)
   and `test/agentMailTmxFiles.test.js` (the real script against the real listener, on
-  `test/helpers/tmxBench.js`).
+  `test/helpers/tmxBench.js`), and `test/agentMailTmxWaiting.test.js` (`hook-check` with Claude
+  Code's recorded `PostToolUse` payloads, under a stand-in Claude Code for the `foreign` and
+  `nested` cases).
 
 ### Agent workers
 

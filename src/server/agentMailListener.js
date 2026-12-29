@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { SESSION_NAME_RE } from './sshCommand.js';
 import { THREAD_ID_RE, MSG_ID_RE, FILE_ID_RE } from './agentMailStore.js';
-import { MAX_BODY_BYTES, refusalText } from './agentMailText.js';
+import { MAX_BODY_BYTES, refusalText, waitingHookOutput } from './agentMailText.js';
 import { MAX_FILES_PER_MESSAGE, isFileName } from './agentMailFiles.js';
 import { AGENT_EFFORTS, AGENT_MODELS, PROJECT_NAME_RE } from './agentWorkerRules.js';
 
@@ -19,11 +19,12 @@ import { AGENT_EFFORTS, AGENT_MODELS, PROJECT_NAME_RE } from './agentWorkerRules
 //   GET  /v1/ping?n=<16 lowercase hex>          200 ok (n optional; the last 8 are kept for sawNonce)
 //   GET  /v1/who?session=                       200 | 403
 //   POST /v1/threads            session,to,body[,fresh][,model][,effort][,files] 200 | 403
-//   POST /v1/threads/<id>/messages session,body[,files] 200 | 403
+//   POST /v1/threads/<id>/messages session,body[,files][,progress=1][,noreply=1] 200 | 403
 //   GET  /v1/threads/<id>?session=              200 | 403
-//   GET  /v1/inbox?session=[&progress=1]                     200 | 403
+//   GET  /v1/inbox?session=[&progress=1][&noreply=1]         200 | 403
 //   GET  /v1/replies?session=&threads=a,b&timeout=<s>   200; no reply: X-Mail: none
-//   GET  /v1/wait?session=&pane=%N[&progress=1]              200 wake text | 204 idle
+//   GET  /v1/wait?session=&pane=%N[&progress=1][&noreply=1]  200 wake text | 204 idle
+//   GET  /v1/waiting?session=&pane=%N           200 the hook's line | 204 nothing to tell
 //   POST /v1/ack                session,m       200 ok | 404
 //   POST /v1/files              body = raw bytes         200 <file id> | 400 | 403 | 413 | 503
 //        Content-Type: application/octet-stream, Content-Length (required, digits only),
@@ -62,6 +63,11 @@ import { AGENT_EFFORTS, AGENT_MODELS, PROJECT_NAME_RE } from './agentWorkerRules
 // byte was handed over logs nothing. A file that vanished between the grant and the
 // open is the `file-removed` refusal; one that fails after the headers went out ends the
 // connection, so the client sees a short body.
+//
+// /v1/waiting is what a pane in the middle of a turn asks through its PostToolUse hook
+// (agentMailHub.js, "Mail is waiting"): not held, answered at once. Its 200 is not prose for an
+// agent to read as it stands but the exact line that hook prints for Claude Code, one JSON object
+// in printable ASCII (`waitingHookOutput`), so the box-side script copies bytes and builds nothing.
 //
 // Held requests (/v1/wait, /v1/replies) get an AbortSignal that is aborted when the client's
 // connection closes before the response was written, and only then. close() aborts every held
@@ -127,6 +133,7 @@ function route(method, pathname) {
     'GET /v1/inbox': 'inbox',
     'GET /v1/replies': 'replies',
     'GET /v1/wait': 'wait',
+    'GET /v1/waiting': 'waiting',
     'POST /v1/ack': 'ack',
     'POST /v1/files': 'upload',
   };
@@ -234,6 +241,9 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
   // `progress=1`: on a reply, that it is a progress reply; on a wait or an inbox, that the asker's `tmx`
   // knows `reply --progress`, so its agent may be told to use it. An older one sends nothing.
   const knowsProgress = (params) => oneOf(params, 'progress', ['1']) !== undefined;
+  // `noreply=1`, the same two ways: on a reply, that its sender expects no reply to it; on a wait or an
+  // inbox, that the asker's `tmx` knows `reply --no-reply`. Which side may say the first is the hub's rule.
+  const knowsNoReply = (params) => oneOf(params, 'noreply', ['1']) !== undefined;
   function sessionOf(params) {
     const s = one(params, 'session');
     if (typeof s !== 'string' || !SESSION_NAME_RE.test(s)) throw new BadRequest('session is not a valid tmux session name');
@@ -450,8 +460,9 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
       case 'reply': {
         const me = caller();
         const progress = knowsProgress(params);
+        const noReply = knowsNoReply(params);
         const files = fileIdsOf(params);
-        return text(await hub.reply(me, id, one(params, 'body') ?? '', { files, progress }));
+        return text(await hub.reply(me, id, one(params, 'body') ?? '', { files, progress, noReply }));
       }
       case 'download': {
         const me = caller();
@@ -459,7 +470,7 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
         return out.ok ? download(req, res, id, out) : text(out);
       }
       case 'read': return text(await hub.read(caller(), id));
-      case 'inbox': return text(await hub.inbox(caller(), { delegates: knowsProgress(params) }));
+      case 'inbox': return text(await hub.inbox(caller(), { delegates: knowsProgress(params), knowsNoReply: knowsNoReply(params) }));
       case 'ack': {
         const me = caller();
         const m = one(params, 'm');
@@ -470,12 +481,19 @@ export function createAgentMailListener({ hub, boxId, socketPath, maxOpen = 64, 
         const me = caller();
         const pane = one(params, 'pane');
         if (typeof pane !== 'string' || !PANE_RE.test(pane)) throw new BadRequest('pane is not a tmux pane id');
-        const delegates = knowsProgress(params);
+        const knows = { delegates: knowsProgress(params), knowsNoReply: knowsNoReply(params) };
         return holdFor(res, async (signal) => {
-          const out = await hub.waitMail(me, pane, signal, { delegates });
+          const out = await hub.waitMail(me, pane, signal, knows);
           if (out.idle) answer(res, 204, '');
           else answer(res, 200, out.text);
         });
+      }
+      case 'waiting': {
+        const me = caller();
+        const pane = one(params, 'pane');
+        if (typeof pane !== 'string' || !PANE_RE.test(pane)) throw new BadRequest('pane is not a tmux pane id');
+        const out = await hub.waiting(me, pane);
+        return out.waiting ? answer(res, 200, waitingHookOutput(out.text)) : answer(res, 204, '');
       }
       case 'replies': {
         const me = caller();

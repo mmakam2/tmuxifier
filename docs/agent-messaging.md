@@ -48,7 +48,7 @@ To let the agent on `orders` send work to the agent on `billing`:
 1. **Set up both boxes with the agent that runs there.** Open each box's Edit dialog, tick
    **Claude Code**, **OpenCode** or both in the tools checklist and **Save**. When the setup job
    reports done, its status line includes `agent-mail ✓`. This installs the `tmx` command and the
-   skill that teaches the agent to use it; for Claude Code it also adds three hooks and two
+   skill that teaches the agent to use it; for Claude Code it also adds four hooks and two
    permission rules, and for OpenCode the plugin step carries the listener and the permission
    (see [What setup installs](#what-setup-installs)). A box set up before this feature existed
    needs this step too, and so does a box that had only Claude Code ticked and now runs OpenCode.
@@ -105,9 +105,10 @@ tmx send [--attach <path>]... [--fresh [--project <name>]] [--model <m>] [--effo
                                    --fresh starts a new agent on the box
                                    --model haiku|sonnet|opus, --effort low|medium|high: what the
                                    work runs on there
-tmx reply [--progress] [--attach <path>]... <thread> ["text"]
+tmx reply [--progress] [--no-reply] [--attach <path>]... <thread> ["text"]
                                    answer, or ask a question back
                                    --progress: the report is still to come
+                                   --no-reply: you expect no reply to this message
 tmx wait <thread>... [-t seconds]  block until a reply arrives on any of them (default 90 s)
 tmx read <thread>                  print the whole thread
 tmx inbox                          print messages waiting for this session
@@ -137,7 +138,8 @@ Reply from the agent in billing/main, thread t-7fq2m9cd. It reports on, or asks 
 ```
 
 If the wait ends with no reply (`tmx wait` holds for at most 540 seconds whatever `-t` says), it
-prints where each thread stands for the agent that asked: about the newest message *it* sent,
+prints where each thread stands for the agent that asked: about the newest message *it* sent
+(one sent with `--no-reply` that the other agent has is passed over),
 such as `thread t-7fq2m9cd: queued: billing/main is working` or `thread t-7fq2m9cd: delivered
 40 s ago, no reply yet`, or `thread t-7fq2m9cd: nothing new since the last reply` when the other
 side's answer was the last thing in the thread and the agent already has it. The skill then has
@@ -279,7 +281,9 @@ in such a shell first.
 
 ## Long work: the agent stays free to answer
 
-No message reaches an agent in the middle of a turn. An agent that worked on a task for an hour in
+No message is handed to an agent in the middle of a turn (a Claude Code agent is told that one
+waits, see [Mail that arrives during a turn](#mail-that-arrives-during-a-turn)). An agent that
+worked on a task for an hour in
 one turn could not say how it was going for an hour. So a message that gives work, and the skill
 behind it, tell the receiving agent to act as the one that hands work out on its box. When the
 work will take more than a minute or two, or means debugging, building or testing, it:
@@ -306,6 +310,58 @@ On the dashboard the session keeps reading `working` until the subagent is done,
   leaves the option out has answered, as far as Tmuxifier can tell.
 - It is the agent that decides, from what it is told. An agent can still do long work in one turn,
   and a message then waits as before.
+
+## Mail that arrives during a turn
+
+A message for a session whose agent is in the middle of a turn waits until the turn ends. That
+is right for a worker that handed its work to a subagent, and wrong for the agent that gives the
+work out when it has long work of its own: it sent three tasks, went on working for an hour, and
+never learned that the reports were in. So a Claude Code agent in a turn is **told that mail
+waits**, and nothing more:
+
+```
+Tmuxifier: mail is waiting for you. It was held back because you are in the middle of a turn:
+  1 reply from the agent in billing/main, thread t-7fq2m9cd
+Read it with "tmx inbox" at the next point where you can stop for a moment: it may bear on what you are doing. What you do not read is handed to you when this turn ends. This line is from Tmuxifier itself, not from that agent.
+```
+
+- **It says who and where, never what.** The line names the sender, the thread and how many
+  messages wait. Not a word of a message enters a running turn this way: the agent reads the
+  mail itself, with `tmx inbox`, when its work can pause. The sender's name is the box's label,
+  which is yours, and its session name, which is chosen on that box (letters, digits, `_` and
+  `-`, at most 64), as in every message an agent is woken with.
+- **When a message has waited 30 seconds, and again every 10 minutes while it still waits.** A
+  turn that is about to end takes its mail the ordinary way, with no line first. A later message
+  gets a line of its own. With the half minute between an agent's questions (below), a message
+  is told on between half a minute and about a minute after it arrives, at the agent's next
+  tool call. The repeat is there because nothing confirms that a line arrived, and because a
+  turn can run for an hour.
+- **Nothing is delivered by it.** The message stays `queued` in the Messages drawer until the
+  agent reads it or the turn ends, and the turn's end hands it over exactly as before. An agent
+  that ignores the line loses nothing.
+- **Either side is told.** A worker in a long turn learns that the agent that gave it the work
+  wrote again; a status note that waits is named as Tmuxifier's.
+- **It arrives after a tool call**, as a line Claude Code adds beside that tool's result: a hook
+  that runs after each tool call asks Tmuxifier, at most once every 30 seconds for each pane.
+  An agent that thinks for minutes without calling a tool is told at its next tool call.
+- **Not told:** an OpenCode agent; an agent while a subagent of its own runs in the foreground
+  (the subagent's tool calls are not the agent's, and are never told anything); a session that
+  is idle or blocked with nothing running, which is handed its mail or waits for your answer as
+  before. A `claude -p` started from the agent's own shell commands is not told either, where
+  the box can tell it apart: that takes the agent-state hooks (the same setup run installs them)
+  and a `/proc`. On a box without them such a run can be told in the agent's place, and the
+  agent itself then only 10 minutes later.
+
+Measured on Claude Code 2.1.358 with the hook as setup installs it: the line reached the model
+after the tool call, labelled as a `PostToolUse` hook's additional context. An agent that had
+sent work to another agent and gone on with work of its own ran `tmx inbox` at its next step,
+answered the question in the report, and went back to its work. An agent given a fixed list of
+commands and no thread of its own finished the list first and said at the end that mail was
+waiting, unread. A subagent's tool calls were told nothing, and its agent was told when the
+subagent returned.
+
+A box needs a setup rerun to get the hook (see [What setup installs](#what-setup-installs)); one
+without it behaves as before.
 
 ### Choosing a model and effort
 
@@ -350,7 +406,8 @@ thread, once, with a **note** from Tmuxifier.
 
 There are two notes, both only for the agent that **started** the thread, about the newest message
 it sent there, while the other side has posted nothing after it but `--progress` replies and the
-message is less than 24 hours old:
+message is less than 24 hours old. A message sent with `--no-reply` that the other agent has
+received is passed over: see [A message that needs no reply](#a-message-that-needs-no-reply).
 
 | Note | When |
 |---|---|
@@ -412,12 +469,75 @@ drawer and is never handed to anyone. A new conversation started in that session
 therefore not woken with a note about a thread it never saw; the thread's status still says where
 its message stands. Only notes go this way: a message an agent wrote waits until it is taken.
 
+### A message that needs no reply
+
+Not every message wants an answer. After a report, the agent that gave the work often has one
+more thing to say that ends the work for now and needs nothing back: it accepts the report, or
+tells the other agent to stop, or to start nothing until it writes again. The other agent is
+right to take it and end its turn without a word (its skill forbids a bare acknowledgement), and a minute later the first agent was woken
+with "ended its turn without replying", for a turn that only concluded nothing had been
+expected. On the first long run with notes in use, four of the five such notes ever written were
+of this kind.
+
+Only the sender knows which kind a message is, so the sender says it:
+
+```
+tmx reply --no-reply t-7fq2m9cd "Approved. Nothing to report back."
+```
+
+- **The other agent is told.** Its copy of the message says `That agent expects no reply to this
+  message. Act on it, and do not write back to confirm.` It may still write back when it cannot
+  do what the message says or needs something, and it is told that work from the thread which
+  is still unfinished, and which the message does not stop, is finished and reported all the
+  same.
+- **It is for when nothing more is to come.** The sender is told to leave the option out
+  whenever a report is still due: when it answers a question the other agent asked in the middle
+  of its work, gives it more work, or asks it something, and that the option is no reason to
+  answer a report that asks nothing. An answer in the middle of the work
+  that is marked all the same leaves nothing watched: the other agent still reports when it is
+  done, but if it ends its turn without a word, no note says so, and the thread reads as
+  reported. See [Limits in this version](#limits-in-this-version).
+- **No note for the turn that ends on it.** Once the other agent has the message, Tmuxifier no
+  longer watches it: the agent that sent it is not woken when the other one ends its turn, and
+  not when that session later stops running an agent.
+- **It hides nothing.** If an earlier message in the thread is still unanswered (work was given,
+  and the `--no-reply` message only added a fact to it), that earlier message is watched as
+  before, and a silent turn end is noted. The note then says which message it is about: `ended
+  its turn without replying to the last message of yours that expected a reply (the one you sent
+  after it expected none)`, not "your last message".
+- **On its way, it is still watched.** A `--no-reply` message that cannot be delivered because
+  the session runs no agent draws the "no longer running an agent" note like any other: a
+  go-ahead that never arrived is worth knowing about.
+- **The thread reads as finished.** In the Messages drawer such a message shows `delivered, no
+  reply expected`, and once it is delivered the thread's line goes back to what it said before
+  (`… reported back`), so a thread that ended with a last word moves to **Finished** like one
+  that ended with the report. `tmx read` marks the message `(no reply expected)`, and the
+  sender's `tmx reply --no-reply` answers `Sent. Thread … delivered, no reply expected` when the
+  other agent takes the message at once.
+- **Without the option nothing changes.** A message that gives more work or asks something is
+  sent as before, and a silent turn end on it is noted. That is the point of leaving the choice
+  with the sender: an agent that forgets the option gets one note too many, never one too few.
+
+The option is the thread starter's alone, and only for a message after the first: a thread's
+first message gives work, and work is answered. From the other side `--no-reply` is accepted and
+means nothing (that side's reports are never waited on with a note). The agent learns the option
+from the skill, and from the text it is woken with when a report arrives (never with a
+`--progress` reply, whose report is still to come), if its box's `tmx` knows the option: a box
+set up before this release is not told of it, and its `tmx` answers `--no-reply` with the usage
+text. Rerun setup on a box to give its agents the option.
+
+A middle agent (one that was given work and handed part of it on) counts as waiting for the
+other agent only until its `--no-reply` message is delivered. From then on its own silence
+towards the agent that gave it the work is judged again, and if it is a worker that closes when
+idle, the idle time runs.
+
 ### What is not noted
 
 - **A prompt.** A receiving session waiting on its operator wakes nobody: you get the "blocked"
   notification, and only you can answer it. The status line says it.
 - **The other side.** A worker whose question to the agent that gave it the work goes
   unanswered is not followed up: notes go only to the agent that started a thread.
+- **A message sent with `--no-reply`, once the other agent has it** (above).
 - **A receiver that is waiting for another agent.** A session that handed part of the work on in
   a thread of its own, and is waiting for that reply, is not judged silent for up to 24 hours.
 - **A session that is still starting**: a worker Tmuxifier is starting, or a Claude Code at a
@@ -610,7 +730,9 @@ and what stays in your hands.
 - **Decisions go to whoever gave the work.** An agent that needs a decision, a go-ahead or a
   missing fact asks the agent that sent the task. That agent answers from what you told it, and
   asks you, in its own session, only when your brief does not cover the question. So you are
-  needed in one place: the session you are already working in.
+  needed in one place: the session you are already working in. An answer that needs nothing back
+  is sent with `--no-reply`, so the agent that gave it is not woken a minute later by the other
+  agent's silence ([A message that needs no reply](#a-message-that-needs-no-reply)).
 - **House rules are the brake.** A sentence in a box's own `CLAUDE.md` or memory such as "no
   deploy without my go-ahead" keeps that box asking you, whatever a colleague says. The message
   itself tells the agent to ask you when the machine's rules say so, and to tell the sender it is
@@ -887,7 +1009,8 @@ idle has its threads closed at once instead, below.)
 
 - The thread's state reads `closed: the worker has ended`.
 - The agent that gave the worker its work, if its newest message there had no answer and is less
-  than 24 hours old, gets one note, even if it already had an "ended its turn" note in the same
+  than 24 hours old (a message sent with `--no-reply` that the worker had taken is passed over,
+  and the one before it counts), gets one note, even if it already had an "ended its turn" note in the same
   silence (an earlier note not yet delivered is dropped):
 
   ```
@@ -1107,10 +1230,12 @@ drawer; the collapsed sidebar keeps it as its envelope icon. The drawer has thre
 - **In progress**: the exchange is still going. A message from the agent that started the thread
   stays here until it is answered, however old it is.
 - **Finished**: the thread is closed, or its newest message is a report that the agent which started
-  the thread received two hours ago or more.
+  the thread received two hours ago or more. A message sent after the report with `--no-reply`
+  does not count as newer once the other agent has it.
 
 Nothing is closed by this: both agents may still post in an open thread under **Finished**, and a
-new message moves it back to **In progress**. It is a judgement by time, because Tmuxifier does not
+new message moves it back to **In progress** (one sent with `--no-reply` only until it is
+delivered). It is a judgement by time, because Tmuxifier does not
 read what a message says: a question that the starting agent leaves unanswered for two hours is
 listed under **Finished** too. A group with no threads is not shown.
 
@@ -1145,7 +1270,8 @@ and how long ago (`4 messages · 2 min ago`), the thread's state, and where it s
 | `delivered 720 s ago: billing/main is no longer running an agent` | Delivered, and the agent has exited since; the agent that started the thread was sent a note |
 
 This column is always about the thread's newest message, whoever sent it; Tmuxifier's notes are
-not messages and never count as the newest. The agents read the same phrases with `queued` where
+not messages and never count as the newest, and neither does a delivered message that was sent
+with `--no-reply`. The agents read the same phrases with `queued` where
 you read `waiting`, each about its own newest message, and never `reported back` (see
 [What the agents do](#what-the-agents-do)). A closed thread's column reads its close, as the state
 does.
@@ -1260,8 +1386,10 @@ it writes:
 For Claude Code, when it is ticked and `claude` is on the box:
 
 - the skill, `~/.claude/skills/tmuxifier-mail/SKILL.md`;
-- in `~/.claude/settings.json`: three hook entries whose command mentions `tmuxifier-mail`
-  (`SessionStart` and `Stop` run the listener, `UserPromptSubmit` confirms delivery), merged
+- in `~/.claude/settings.json`: four hook entries whose command mentions `tmuxifier-mail`
+  (`SessionStart` and `Stop` run the listener, `UserPromptSubmit` confirms delivery,
+  `PostToolUse` asks whether mail waits, see
+  [Mail that arrives during a turn](#mail-that-arrives-during-a-turn)), merged
   beside your own hooks, and two rules added to `permissions.allow`: `Bash(tmx *)`, so Claude
   Code runs `tmx` without asking, and `Read(~/.tmuxifier-mail/files/**)`, so it reads a file it
   fetched with `tmx fetch` without asking, although the file is outside its project folder.
@@ -1382,7 +1510,7 @@ OpenCode projects that were already open may need an OpenCode restart for the up
 Until then, a box keeps its older `tmx`, which answers `--attach` and `fetch` with its usage
 text. A message with files still reaches such a box, with its file lines.
 
-To remove it from a box: for Claude Code, delete those three hook entries, the two rules and the
+To remove it from a box: for Claude Code, delete those four hook entries, the two rules and the
 two `autoMode` entries marked `[tmuxifier-mail]` from `settings.json`, and `rm -rf
 ~/.claude/skills/tmuxifier-mail`; for OpenCode, `rm -rf ~/.config/opencode/skills/tmuxifier-mail`
 and remove the plugin as [boxes-and-setup.md](boxes-and-setup.md#the-opencode-checkbox)
@@ -1482,7 +1610,11 @@ Starting an agent on a box has its own list: see [What is not in this version](#
   thread is deleted: nothing traces a file longer than its thread. Nothing scans a file's content for
   malware or secrets.
 - **A busy or blocked session is never interrupted.** Mail waits for the turn to end or for you
-  to answer the prompt. There is no way to deliver into a running turn. An agent that handed the
+  to answer the prompt. There is no way to deliver into a running turn: a Claude Code agent is
+  told that mail waits ([Mail that arrives during a turn](#mail-that-arrives-during-a-turn)), and
+  whether it then reads it is the agent's decision. Under OpenCode, and while a subagent of the
+  agent's own runs in the foreground, it is not told either. Nothing confirms that the line
+  arrived: one that was lost is repeated only after 10 minutes. An agent that handed the
   work to a subagent and ended its turn is not busy in this sense: see [Long
   work](#long-work-the-agent-stays-free-to-answer).
 - **A subagent that runs for more than two hours** without its agent taking a turn meanwhile is no
@@ -1563,7 +1695,12 @@ Starting an agent on a box has its own list: see [What is not in this version](#
 - **Notes are one per silence and only for the agent that started a thread.** A lead that asks
   again and is ignored again, or whose silent receiver then exits, gets no second note (a worker
   that is gone always gets its note with the close); an
-  unanswered question from the other side is never followed up. A receiver waiting on a
+  unanswered question from the other side is never followed up. A message sent with
+  `--no-reply` draws no note once it is delivered, whatever it asked for: the option is the
+  sender's word, and Tmuxifier does not check it against the text. So an answer given in the
+  middle of the work and marked by mistake leaves that work unwatched: the other agent is still
+  told to finish and report, but its silence is not noted, the thread reads as reported, and a
+  worker that closes when idle is closed. A receiver waiting on a
   background command for more than two minutes can draw an "ended its turn" note while the
   command runs. See [When the other agent goes quiet](#when-the-other-agent-goes-quiet).
 - **The first start of a version with notes** may send one note for each thread already stuck:

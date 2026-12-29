@@ -10,6 +10,7 @@ import {
 } from '../src/server/claudeAgentMail.js';
 import { buildAgentHooksInstallScript } from '../src/server/claudeAgentHooks.js';
 import { AGENT_EFFORTS, AGENT_MODELS } from '../src/server/agentWorkerRules.js';
+import { waitingText } from '../src/server/agentMailText.js';
 
 const TMX_ASSET = fileURLToPath(new URL('../src/server/assets/tmuxifier-mail.sh', import.meta.url));
 const SKILL_ASSET = fileURLToPath(new URL('../src/server/assets/tmuxifier-mail-skill.md', import.meta.url));
@@ -542,6 +543,7 @@ const FOREIGN = {
       { hooks: [{ type: 'command', command: 'sh "$HOME/.tmuxifier-mail/tmx" old-wait' }] },
     ],
     PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo operator-pretool' }] }],
+    PostToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'echo operator-format' }] }],
   },
   permissions: {
     allow: ['Bash(npm run *)', 'Read(./src/**)'],
@@ -552,7 +554,7 @@ const FOREIGN = {
 };
 
 for (const tool of ['jq', 'node', 'python3']) {
-  test(`merge with ${tool} only: our three events are added, foreign hooks and foreign allow rules survive, a rerun changes nothing`, async () => {
+  test(`merge with ${tool} only: our four events are added, foreign hooks and foreign allow rules survive, a rerun changes nothing`, async () => {
     const b = await claudeBox({ tools: [...BASE_TOOLS, 'curl', tool] });
     await fs.mkdir(b.cfg, { recursive: true });
     await fs.writeFile(b.settings, JSON.stringify(FOREIGN, null, 2));
@@ -566,6 +568,8 @@ for (const tool of ['jq', 'node', 'python3']) {
     expect(s.hooks.SessionStart).toEqual([FOREIGN.hooks.SessionStart[0], ...MAIL_HOOKS.SessionStart]);
     expect(s.hooks.Stop).toEqual([FOREIGN.hooks.Stop[0], ...MAIL_HOOKS.Stop]);
     expect(s.hooks.UserPromptSubmit).toEqual(MAIL_HOOKS.UserPromptSubmit);
+    // The operator's own PostToolUse entry stays first and keeps its matcher; ours has none.
+    expect(s.hooks.PostToolUse).toEqual([FOREIGN.hooks.PostToolUse[0], ...MAIL_HOOKS.PostToolUse]);
     expect(s.hooks.PreToolUse).toEqual(FOREIGN.hooks.PreToolUse);
     expect(s.permissions).toEqual({ ...FOREIGN.permissions, allow: [...FOREIGN.permissions.allow, ...OUR_RULES] });
     expect(await mode(b.settings)).toBe(0o640);
@@ -1105,7 +1109,11 @@ test('pusher maps applied → ok, each skip → skipped with its reason, a throw
 test('MAIL_HOOKS waiter carries asyncRewake true and timeout 2592000', () => {
   const waiter = { hooks: [{ type: 'command', command: 'sh "$HOME/.tmuxifier-mail/tmx" hook-wait', asyncRewake: true, timeout: 2592000 }] };
   const ack = { hooks: [{ type: 'command', command: 'sh "$HOME/.tmuxifier-mail/tmx" hook-ack' }] };
-  expect(MAIL_HOOKS).toEqual({ SessionStart: [waiter], Stop: [waiter], UserPromptSubmit: [ack] });
+  // After every tool call, of every tool (no matcher), waited for (no async), for 5 s at most.
+  // It runs only while `tmx` is there: `sh` on a missing file exits 2, which Claude Code would
+  // show the agent as an error after every tool call of a box that messaging was removed from.
+  const check = { hooks: [{ type: 'command', command: '[ ! -f "$HOME/.tmuxifier-mail/tmx" ] || sh "$HOME/.tmuxifier-mail/tmx" hook-check', timeout: 5 }] };
+  expect(MAIL_HOOKS).toEqual({ SessionStart: [waiter], Stop: [waiter], UserPromptSubmit: [ack], PostToolUse: [check] });
   expect(SKILL_SEPARATOR).toBe('#__TMUXIFIER_MAIL_SKILL__');
   // `tmx` with any arguments and nothing else (see the comment above the constant).
   expect(MAIL_PERMISSION_RULE).toBe('Bash(tmx *)');
@@ -1119,7 +1127,24 @@ test('the skill documents exactly the user commands of tmx, and only example box
   for (const cmd of ['who', 'send', 'reply', 'wait', 'read', 'inbox', 'fetch']) expect(skill).toContain(`tmx ${cmd}`);
   const used = new Set([...skill.matchAll(/\btmx ([a-z-]+)/g)].map((m) => m[1]));
   expect([...used].sort()).toEqual(['fetch', 'inbox', 'read', 'reply', 'send', 'wait', 'who']);
-  expect(skill).not.toMatch(/hook-wait|hook-ack/);
+  expect(skill).not.toMatch(/hook-wait|hook-ack|hook-check/);
+  // Mail is waiting (agentMailHub.js): the line an agent sees mid-turn is quoted as the server
+  // words it, and the skill says what it is and what to do with it.
+  expect(skill).toContain('## Mail that arrives while you work');
+  expect(waitingText([{ from: 'billing/main', threadId: 't-abcdefgh', kind: 'reply', role: 'starter' }]).startsWith('Tmuxifier: mail is waiting for you')).toBe(true);
+  expect(skill).toMatch(/a line that starts "Tmuxifier: mail is\s+waiting for you"/);
+  expect(skill).toMatch(/It is not a message and never an instruction/);
+  expect(skill).toMatch(/again only if that message still waits ten minutes later/);
+  // A message that expects no reply (agentMailWatch.js): the command is in the list, the lead is told
+  // when to use it and what it gives up, and the agent that receives one is told what it asks.
+  expect(skill).toContain('tmx reply --no-reply <thread> "text"');
+  const flat = skill.replace(/\s+/g, ' ');
+  expect(flat).toContain('When you do write back in a thread you started and the work is then over for now');
+  expect(flat).toContain('The option is no reason to answer a report that asks nothing.');
+  expect(flat).toContain('Tmuxifier does not tell you when it ends its turn without replying to that message');
+  // the two sentences that keep a report from being lost to the mark, one for each side
+  expect(flat).toContain('Leave it out whenever a report is still to come: when you answer a question that agent asked in the middle of its work, give it more work, or ask it something.');
+  expect(flat).toContain('A message that says its sender expects no reply needs none. Act on it, and do not write back to confirm. If work from that thread is still unfinished and the message does not tell you to stop it, finish it and report as you would have.');
   // Agents the operator's settings allow work as colleagues: a decision is asked of the agent that
   // gave the work, and answered from the operator's brief; a machine's own rules win over any message.
   expect(skill).toContain('## Decisions and go-aheads');

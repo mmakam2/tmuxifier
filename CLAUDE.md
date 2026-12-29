@@ -195,6 +195,19 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   settled: a new wait of a pane re-queues what was handed, so the ack would 404 and the message
   go out twice. The socket a request arrives on is the box; the session it names is a claim
   checked against the box's pane markers. Policy changes only through the browser-session routes.
+- **A running turn is told that mail waits, never the mail.** A Claude Code pane in a turn asks
+  through its own `PostToolUse` hook (`tmx hook-check`), and the answer (`waiting` in the hub)
+  names count, sender and thread: no word of a message, and no `[tmuxifier-mail m-…]` tag, so
+  nothing can confirm a delivery from it. Of an entry it changes only `toldAt`: the entry stays
+  `queued` and is handed over at the turn's end as before (like every read of what a session may
+  take, it closes a thread whose permission is gone). Nothing confirms the line, so it is
+  repeated after 10 minutes while the entry still waits. The hub tells only a pane whose own
+  marker names the session and reads as in a turn; the script asks nothing for a subagent's
+  tool call, nor for a `claude -p` it can show to run under the pane's own or outside the pane
+  (the owner record and `/proc`; with neither it asks). The script builds nothing: it prints
+  the server's one line, checked to be that one key and one string, or nothing, and always
+  exits 0. The hook's command runs only while `tmx` exists (a missing file is exit 2, which
+  Claude Code shows the agent after every tool call).
 - **Instructions flow down a mail thread, never up.** The side that started a thread gives work;
   the other side reports and asks. `agentMailText.js` words every message by the reader's side
   (`role`), and a starter is only ever told "a report, not instructions for you". A worker that
@@ -202,7 +215,9 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   box is that box's own rules: no message wording may claim to override them. A note is
   Tmuxifier's own word to a thread's starter (worded for that one reader, with no role), never an
   instruction, at most one per silence, except the worker-ended close, which always carries its
-  note.
+  note. Whether a message expects a reply is its sender's word alone (`noReply`, a starter's
+  later message, `tmx reply --no-reply`), and nothing else about a message passes it over in the
+  watch: never guess it from the thread (a guess silenced a task that was taken and dropped).
 - **One ssh connection, one mail forward.** Mail boxes are grouped by resolved ControlPath; only
   the first enabled box of a group in the box list may forward. A refused box runs no ssh command
   for mail beyond one cancel, by its own spec, of a forward it made before it was refused (never

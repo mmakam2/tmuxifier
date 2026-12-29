@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { takesMail,
   NOTE_ENDED_MS, NOTE_GONE_MS, NOTE_WATCH_MS, FINISHED_AFTER_MS,
-  watchedMessage, noteAllowed, judgedAs, receiverState, waitingOnOther, createHeld, threadPhase,
+  watchedMessage, noteAllowed, judgedAs, receiverState, waitingOnOther, createHeld, threadPhase, noReplyTaken,
 } from '../src/server/agentMailWatch.js';
 import { O, B, paneMark, paneRow } from './helpers/agentMailHarness.js';
 
@@ -357,5 +357,67 @@ describe('a progress reply', () => {
     const t = thread([task('m-1', 1000), note('m-2', 'turn-ended', 2000, 'delivered'), progress('m-3', 3000)]);
     expect(noteAllowed(t)).toBe(true);
     expect(judgedAs(t, t.messages[0])).toBe(null);
+  });
+});
+
+describe('a message that expects no reply', () => {
+  const progress = (id, at) => ({ ...answer(id, at), progress: true });
+  const lastWord = (id, at, state = 'delivered') => ({ ...followUp(id, at, state), noReply: true });
+  const T = 1_000_000;
+  const report = { ...answer('m-2', T - 5000), deliveredAt: T };
+
+  it('is watched only until its receiver has it: after a report nothing then is', () => {
+    expect(watchedMessage(thread([task('m-1', 1000), answer('m-2', 2000), lastWord('m-3', 3000)]), 4000)).toBeNull();
+    // on its way it is watched like any message: a session that runs no agent must still be told on
+    for (const state of ['queued', 'handed']) {
+      const t = thread([task('m-1', 1000), answer('m-2', 2000), lastWord('m-3', 3000, state)]);
+      expect(watchedMessage(t, 4000), state).toBe(t.messages[2]);
+    }
+  });
+  it('hides nothing: a message before it that nobody answered stays watched, by its own age', () => {
+    const t = thread([task('m-1', 1000), lastWord('m-2', 2000)]);
+    expect(watchedMessage(t, 3000)).toBe(t.messages[0]);
+    // behind a progress reply and two of them
+    const p = thread([task('m-1', 1000), progress('m-2', 2000), lastWord('m-3', 3000), lastWord('m-4', 4000)]);
+    expect(watchedMessage(p, 5000)).toBe(p.messages[0]);
+    // the age is the watched message's, not the newer one's
+    expect(watchedMessage(thread([task('m-1', 0), lastWord('m-2', 25 * H)]), 25 * H + 1000)).toBeNull();
+  });
+  it('a later message that does expect a reply is watched as ever', () => {
+    const t = thread([task('m-1', 1000), answer('m-2', 2000), lastWord('m-3', 3000), followUp('m-4', 4000)]);
+    expect(watchedMessage(t, 5000)).toBe(t.messages[3]);
+  });
+  it('only `true` on a starter message marks one', () => {
+    for (const v of [false, 1, 'true', null, undefined]) {
+      const t = thread([task('m-1', 1000), answer('m-2', 2000), { ...followUp('m-3', 3000), noReply: v }]);
+      expect(watchedMessage(t, 4000), String(v)).toBe(t.messages[2]);
+    }
+    // the other agent's own report is an answer whatever it carries
+    expect(watchedMessage(thread([task('m-1', 1000), { ...answer('m-2', 2000), noReply: true }]), 3000)).toBeNull();
+  });
+  it('a lead whose last word expects no reply is not waiting on the other agent once it is taken; one with an open question still is', () => {
+    expect(waitingOnOther([thread([task('m-1', 1000), answer('m-2', 1500), lastWord('m-3', 1800)], { starter: O })], O, 2000)).toBe(false);
+    expect(waitingOnOther([thread([task('m-1', 1000), answer('m-2', 1500), lastWord('m-3', 1800, 'queued')], { starter: O })], O, 2000)).toBe(true);
+    expect(waitingOnOther([thread([task('m-1', 1000), lastWord('m-2', 1800)], { starter: O })], O, 2000)).toBe(true);
+  });
+  it('once its receiver has it, the thread reads as it did before it: reported, then finished', () => {
+    const t = [task('m-1', 1), report, lastWord('m-3', T + 60_000)];
+    expect(threadPhase(thread(t), T + 7_199_999)).toEqual({ phase: 'active', reportedAt: T });
+    expect(threadPhase(thread(t), T + 7_200_000)).toEqual({ phase: 'finished', reportedAt: T });
+    // with no report before it, the thread is as active as the unanswered message makes it
+    expect(threadPhase(thread([task('m-1', 1), lastWord('m-2', 2)]), 90 * H)).toEqual({ phase: 'active', reportedAt: null });
+  });
+  it('while it is on its way, the thread is active: something is still to be delivered', () => {
+    for (const state of ['queued', 'handed']) {
+      expect(threadPhase(thread([task('m-1', 1), report, lastWord('m-3', T + 60_000, state)]), 90 * H), state).toEqual({ phase: 'active', reportedAt: null });
+    }
+  });
+  it('noReplyTaken: true only for a starter message marked so that its receiver has', () => {
+    expect(noReplyTaken(lastWord('m-3', 1))).toBe(true);
+    for (const state of ['queued', 'handed', 'dropped']) expect(noReplyTaken(lastWord('m-3', 1, state)), state).toBe(false);
+    expect(noReplyTaken(followUp('m-3', 1))).toBe(false);
+    expect(noReplyTaken({ ...answer('m-3', 1), noReply: true })).toBe(false);
+    expect(noReplyTaken({ ...followUp('m-3', 1), noReply: 'true' })).toBe(false);
+    for (const m of [null, undefined, 'x']) expect(noReplyTaken(m)).toBe(false);
   });
 });

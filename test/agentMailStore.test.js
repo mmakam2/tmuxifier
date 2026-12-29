@@ -77,6 +77,21 @@ describe('agentMailStore', () => {
     expect(s2.refusals()).toEqual(s.refusals());
   });
 
+  test('toldAt is kept with a queued message across a reload and a hand-off; no other patch key is', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    const m = s.addMessage(t.id, { from: 'peer', body: 'a report' });
+    s.setMessageState(t.id, m.id, 'queued', { toldAt: 41, somethingElse: 1 });
+    expect(s.thread(t.id).messages[0]).toEqual({ ...m, toldAt: 41 });
+    s.setMessageState(t.id, m.id, 'handed', { handedAt: 50, handedPane: '%3' });
+    await s.whenIdle();
+    const s2 = make();
+    await s2.load();
+    // back to queued, the hand-off forgotten, the telling kept: it is told once
+    expect(s2.thread(t.id).messages[0]).toEqual({ ...m, toldAt: 41 });
+    await s2.whenIdle();
+  });
+
   test('load turns handed into queued and leaves delivered alone', async () => {
     const s = make();
     const t = s.createThread({ starter: A, peer: B });
@@ -1352,5 +1367,44 @@ describe('agentMailStore: a progress reply', () => {
     const s2 = make();
     await s2.load();
     expect(s2.thread(t.id).messages.map((m) => m.progress)).toEqual([undefined, true, undefined]);
+  });
+});
+
+describe('agentMailStore: a message that expects no reply', () => {
+  const A = { boxId: 'o', session: 'main' };
+  const B = { boxId: 'b', session: 'main' };
+  test('is kept on the message and across a restart, for a reply of the starter only; anything else on disk is dropped', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    // never a thread's first message: that one gives work, and work is answered
+    expect(() => s.addMessage(t.id, { from: 'starter', body: 'do it', noReply: true })).toThrow(/noReply/);
+    s.addMessage(t.id, { from: 'starter', body: 'do it' });
+    s.addMessage(t.id, { from: 'peer', body: 'done' });
+    expect(() => s.addMessage(t.id, { from: 'peer', body: 'x', noReply: true })).toThrow(/noReply/);
+    expect(() => s.addMessage(t.id, { from: 'starter', body: 'x', noReply: 'yes' })).toThrow(/noReply/);
+    expect(s.addMessage(t.id, { from: 'starter', body: 'approved, nothing to report', noReply: true }).noReply).toBe(true);
+    expect(Object.hasOwn(s.addMessage(t.id, { from: 'starter', body: 'and the taxes?' }), 'noReply')).toBe(false);
+    expect(s.thread(t.id).messages.map((m) => m.noReply)).toEqual([undefined, undefined, true, undefined]);
+    await s.whenIdle();
+    const file = thFile(t.id);
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(doc.messages[2].noReply).toBe(true);
+    doc.messages[0].noReply = true; // a first message
+    doc.messages[1].noReply = true; // the other agent's
+    doc.messages[3].noReply = 'maybe';
+    fs.writeFileSync(file, JSON.stringify(doc));
+    const s2 = make();
+    await s2.load();
+    expect(s2.thread(t.id).messages.map((m) => m.noReply)).toEqual([undefined, undefined, true, undefined]);
+    expect(s2.thread(t.id).messages.map((m) => m.body)).toEqual(['do it', 'done', 'approved, nothing to report', 'and the taxes?']);
+  });
+  test('the state changes of a hand-off and a delivery leave it in place', async () => {
+    const s = make();
+    const t = s.createThread({ starter: A, peer: B });
+    s.addMessage(t.id, { from: 'starter', body: 'do it' });
+    const m = s.addMessage(t.id, { from: 'starter', body: 'by the way', noReply: true });
+    s.setMessageState(t.id, m.id, 'handed', { handedAt: 5, handedPane: '%1' });
+    s.setMessageState(t.id, m.id, 'delivered', { deliveredAt: 6 });
+    expect(s.thread(t.id).messages[1]).toMatchObject({ state: 'delivered', noReply: true });
   });
 });

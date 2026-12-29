@@ -4,7 +4,7 @@ import {
   cleanBody, bodyProblem, wakeText, statusPhrase, agentStatusPhrase, refusalText,
   renderThread, renderWho, renderInbox, renderReply,
   askWords, DELEGATE, FILES_TASK, FILES_REPORT, fmtSize, fileLines, attachedLines,
-  WORKER_FRESH_ADVICE, WORKER_ENDED_ADVICE, WORKER_PEER_ADVICE, noteText, noteWake, noteLine,
+  WORKER_FRESH_ADVICE, WORKER_ENDED_ADVICE, WORKER_PEER_ADVICE, noteText, noteWake, noteLine, waitingText, waitingHookOutput,
 } from '../src/server/agentMailText.js';
 
 describe('wakeText', () => {
@@ -781,5 +781,205 @@ describe('a progress reply', () => {
     }, () => 'billing');
     expect(said(true)).toContain('billing/main said it had started, then ended its turn without a report');
     expect(said(false)).toContain('billing/main ended its turn without replying');
+  });
+});
+
+describe('a message that expects no reply', () => {
+  const M = 'm-k3v9x2ab';
+  const T = 't-7fq2m9cd';
+  const lines = (s) => s.split('\n');
+  const PLAIN_REPLY = `Run any commands you need first, as separate commands, then send the answer as plain text:  tmx reply ${T} "<your answer>"   (text only inside the quotes: no $( ), backticks or pipes)`;
+  const FOLLOWUP_ABOUT = "It is from the agent that gave you this thread's work: an answer to what you asked, or the next part of the task. Carry on under the same terms as the first message.";
+  const NO_REPLY = 'That agent expects no reply to this message. Act on it, and do not write back to confirm.';
+  const USE = `If you do answer and the work is then over for now (you answered what it asked, or told that agent to stop or to wait until you write again), send that answer with --no-reply:  tmx reply --no-reply ${T} "<your answer>". That agent is then told that no reply is expected, and Tmuxifier does not tell you when it ends its turn without replying to that message. Leave --no-reply out whenever a report is still to come: when you answer a question it asked in the middle of its work, give it more work, or ask it something. The option is no reason to answer a report that asks nothing.`;
+  const STILL_REPORT = 'If work from this thread is still unfinished and this message does not tell you to stop it, finish it and report as you would have. Otherwise reply only if you cannot do what it says, or need something from that agent.';
+  const got = { messageId: M, threadId: T, from: 'orders/main', body: 'approved', kind: 'reply', role: 'peer', noReply: true };
+  const report = { messageId: M, threadId: T, from: 'billing/main', body: 'done', kind: 'reply', role: 'starter' };
+
+  test('the agent that receives it is told so, in place of the usual reply line and of the long-work line', () => {
+    expect(lines(wakeText(got))).toEqual([
+      `[tmuxifier-mail ${M}] Follow-up from the agent in orders/main, thread ${T}.`,
+      FOLLOWUP_ABOUT,
+      `${NO_REPLY} ${STILL_REPORT} ${PLAIN_REPLY}`,
+      '',
+      'approved',
+    ]);
+    expect(lines(renderInbox([got]))).toEqual([
+      `follow-up ${M} from the agent in orders/main, thread ${T}`,
+      FOLLOWUP_ABOUT,
+      `${NO_REPLY} ${STILL_REPORT} ${PLAIN_REPLY}`,
+      '',
+      'approved',
+    ]);
+    // what its tmx knows changes nothing here
+    for (const f of [wakeText, (i) => renderInbox([i])]) {
+      expect(f({ ...got, delegates: false })).toBe(f(got));
+      expect(f({ ...got, knowsNoReply: true })).toBe(f(got));
+      expect(f(got)).not.toContain(DELEGATE);
+      expect(f(got)).not.toContain('Do not reply just to acknowledge');
+    }
+    expect(renderReply(got)).toBe(`Follow-up from the agent in orders/main, thread ${T}. ${FOLLOWUP_ABOUT} ${NO_REPLY}\n\napproved`);
+  });
+  test('without the mark a follow-up reads as it always did', () => {
+    for (const f of [wakeText, (i) => renderInbox([i]), renderReply]) {
+      for (const v of [undefined, false, 'true', 1]) expect(f({ ...got, noReply: v }), String(v)).not.toContain('expects no reply');
+    }
+    expect(wakeText({ ...got, noReply: undefined })).toContain(DELEGATE);
+  });
+  test('the mark words nothing on a first message or on a report', () => {
+    // the store keeps it only on a starter's later message; the wording does not depend on that
+    for (const over of [{ kind: 'task', role: 'peer' }, { kind: 'reply', role: 'starter' }, { kind: 'task', role: 'starter' }]) {
+      for (const f of [wakeText, (i) => renderInbox([i])]) {
+        expect(f({ ...got, ...over })).toBe(f({ ...got, ...over, noReply: undefined }));
+      }
+    }
+    // tmx wait prints only later messages, so it has no first message to word
+    expect(renderReply({ ...got, role: 'starter' })).toBe(renderReply({ ...got, role: 'starter', noReply: undefined }));
+  });
+  test('a lead whose tmx knows --no-reply is told of it where it is told how to answer a report; an older one is not', () => {
+    for (const f of [wakeText, (i) => renderInbox([i])]) {
+      const plain = lines(f(report));
+      expect(plain.join('\n')).not.toContain('--no-reply');
+      const told = lines(f({ ...report, knowsNoReply: true }));
+      expect(told.filter((l) => l !== USE)).toEqual(plain);
+      expect(told[told.indexOf(USE) - 1]).toMatch(/^Answer only if it asks you something or you still need something from that agent\. /);
+      expect(told[told.indexOf(USE) + 1]).toBe('');
+      expect(f({ ...report, knowsNoReply: false })).toBe(f(report));
+    }
+  });
+  // A progress reply says the report is still to come: the option is for when nothing more is.
+  test('a progress reply never carries the hint: its report is still to come', () => {
+    for (const f of [wakeText, (i) => renderInbox([i])]) {
+      expect(f({ ...report, progress: true, knowsNoReply: true })).toBe(f({ ...report, progress: true }));
+      expect(f({ ...report, progress: true, knowsNoReply: true })).not.toContain('--no-reply');
+    }
+  });
+  // What each side is told must not cost a report: a lead that marks an answer given in the middle
+  // of the work is told not to, and the agent that gets one anyway still finishes and reports.
+  test('neither side is told anything that drops a report still owed', () => {
+    expect(USE).toContain('Leave --no-reply out whenever a report is still to come');
+    expect(USE).toContain('without replying to that message');
+    // and the option must not draw an acknowledgement that the line before it forbids
+    expect(USE.startsWith('If you do answer and the work is then over for now')).toBe(true);
+    expect(USE.endsWith('The option is no reason to answer a report that asks nothing.')).toBe(true);
+    expect(wakeText(got)).toContain('finish it and report as you would have');
+    expect(wakeText(got)).not.toMatch(/Reply only if/);
+  });
+  test('a message just sent with the mark and already taken reads as delivered, with nothing awaited', () => {
+    expect(statusPhrase('delivered-no-reply-expected', { who: 'billing/main', seconds: 0 })).toBe('delivered, no reply expected');
+    expect(STATUS_KINDS).toContain('delivered-no-reply-expected');
+  });
+  // The watch falls back to an older message that still has no answer; the note about it cannot
+  // call it "your last message", which is the one that expected nothing.
+  test('a note about a message older than one that expected no reply names it as that', () => {
+    const WHO = 'billing/main';
+    const EARLIER = 'the last message of yours that expected a reply (the one you sent after it expected none)';
+    const ended = noteText({ note: 'turn-ended', who: WHO, threadId: T, delivered: true, worker: false, earlier: true });
+    expect(lines(ended)[0]).toBe(`Note from Tmuxifier, thread ${T}: the agent in ${WHO} ended its turn without replying to ${EARLIER}.`);
+    expect(ended).not.toContain('your last message');
+    expect(lines(ended).slice(1)).toEqual(lines(noteText({ note: 'turn-ended', who: WHO, threadId: T, delivered: true, worker: false })).slice(1));
+    // "said it had started" names no message, so it reads the same
+    expect(noteText({ note: 'turn-ended', who: WHO, threadId: T, started: true, earlier: true })).toBe(noteText({ note: 'turn-ended', who: WHO, threadId: T, started: true }));
+    for (const worker of [false, true]) {
+      for (const delivered of [false, true]) {
+        const plain = noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered, worker });
+        const gone = noteText({ note: 'agent-gone', who: WHO, threadId: T, delivered, worker, earlier: true });
+        expect(plain).toContain('Your last message ');
+        expect(gone).toBe(plain.replace('Your last message ', 'The last message of yours that expected a reply '));
+      }
+    }
+    for (const v of [undefined, false, 'true', 1]) {
+      expect(noteText({ note: 'turn-ended', who: WHO, threadId: T, earlier: v }), String(v)).toContain('without replying to your last message.');
+    }
+  });
+  test('the note an agent is woken with says what the printed one says: the start it was told of, and which message', () => {
+    for (const note of ['turn-ended', 'agent-gone']) {
+      for (const over of [{ started: true }, { earlier: true }, { started: true, earlier: true }, { worker: true, earlier: true }]) {
+        const args = { note, who: 'billing/main', threadId: T, delivered: true, worker: false, ...over };
+        expect(noteWake({ messageId: M, ...args }), JSON.stringify(args)).toBe(`[tmuxifier-mail ${M}] ${noteText(args)}`);
+      }
+    }
+    expect(noteWake({ messageId: M, note: 'turn-ended', who: 'billing/main', threadId: T, delivered: true, started: true })).toContain('said it had started, then ended its turn without a report');
+  });
+  test('the side that is given work is never told to use it, and tmx wait prints no reply command at all', () => {
+    for (const kind of ['task', 'reply']) {
+      for (const f of [wakeText, (i) => renderInbox([i])]) {
+        expect(f({ ...report, kind, role: 'peer', knowsNoReply: true })).toBe(f({ ...report, kind, role: 'peer' }));
+      }
+    }
+    expect(renderReply({ ...report, knowsNoReply: true })).toBe(renderReply(report));
+  });
+  test('a thread view reads a note about the task across it, once its receiver has it', () => {
+    const view = (state, noReply) => renderThread({
+      id: T, state: 'open', dropped: 0, starter: { boxId: 'o', session: 'main' }, peer: { boxId: 'b', session: 'main' },
+      messages: [
+        { id: 'm-1', kind: 'task', from: 'starter', body: 'x', at: 0, state: 'delivered' },
+        { id: 'm-2', kind: 'reply', from: 'peer', body: 'started', at: 1, state: 'delivered', progress: true },
+        { id: 'm-3', kind: 'reply', from: 'starter', body: 'the branch is release-4', at: 2, state, ...(noReply ? { noReply } : {}) },
+        { id: 'm-4', kind: 'note', note: 'turn-ended', from: 'peer', body: '', at: 3, state: 'delivered' },
+      ],
+    }, () => 'billing');
+    expect(view('delivered', true)).toContain('billing/main said it had started, then ended its turn without a report');
+    // a message that expects a reply, or one still on its way, is what the note is about
+    expect(view('delivered', false)).toContain('billing/main ended its turn without replying');
+    expect(view('queued', true)).toContain('billing/main ended its turn without replying');
+  });
+  test('a thread view marks it', () => {
+    const thread = (m) => renderThread({ id: T, state: 'open', dropped: 0, starter: { boxId: 'o', session: 'main' }, peer: { boxId: 'b', session: 'main' }, messages: [m] }, (id) => ({ o: 'orders', b: 'billing' })[id]);
+    const m = { id: M, kind: 'reply', from: 'starter', body: 'approved', at: 0, state: 'delivered' };
+    expect(thread({ ...m, noReply: true })).toContain(`--- ${M} from orders/main, 1970-01-01T00:00:00Z, delivered (no reply expected)\napproved`);
+    expect(thread(m)).toContain(`--- ${M} from orders/main, 1970-01-01T00:00:00Z, delivered\napproved`);
+  });
+});
+
+describe('mail is waiting', () => {
+  const T = 't-7fq2m9cd';
+  const U = 't-k3v9x2ab';
+  const FIRST = 'Tmuxifier: mail is waiting for you. It was held back because you are in the middle of a turn:';
+  const LAST = 'Read it with "tmx inbox" at the next point where you can stop for a moment: it may bear on what you are doing. What you do not read is handed to you when this turn ends. This line is from Tmuxifier itself, not from that agent.';
+
+  test('a lead is told who answered and in which thread, and nothing of what was said', () => {
+    expect(waitingText([{ from: 'billing/main', threadId: T, kind: 'reply', role: 'starter' }])).toBe([
+      FIRST,
+      `  1 reply from the agent in billing/main, thread ${T}`,
+      LAST,
+    ].join('\n'));
+  });
+  test('entries are counted per thread and wording, in the order given', () => {
+    expect(waitingText([
+      { from: 'billing/main', threadId: T, kind: 'reply', role: 'starter' },
+      { from: 'orders/main', threadId: U, kind: 'reply', role: 'peer' },
+      { from: 'billing/main', threadId: T, kind: 'reply', role: 'starter' },
+      { from: 'orders/main', threadId: U, kind: 'reply', role: 'peer' },
+      { from: 'billing/main', threadId: T, kind: 'note', role: 'starter' },
+    ]).split('\n').slice(1, -1)).toEqual([
+      `  2 replies from the agent in billing/main, thread ${T}`,
+      `  2 follow-ups from the agent in orders/main, thread ${U}`,
+      `  1 status note from Tmuxifier, thread ${T}`,
+    ]);
+  });
+  test('a first message is a message, a later one for the side that was given work a follow-up', () => {
+    expect(waitingText([{ from: 'orders/main', threadId: T, kind: 'task', role: 'peer' }]).split('\n')[1])
+      .toBe(`  1 message from the agent in orders/main, thread ${T}`);
+    expect(waitingText([{ from: 'orders/main', threadId: T, kind: 'task', role: 'peer' }, { from: 'orders/main', threadId: T, kind: 'reply', role: 'peer' }]).split('\n').slice(1, -1))
+      .toEqual([`  1 message from the agent in orders/main, thread ${T}`, `  1 follow-up from the agent in orders/main, thread ${T}`]);
+  });
+  test('it never carries the tag a wake leads with, so no prompt hook can confirm a delivery from it', () => {
+    const text = waitingText([{ from: 'billing/main', threadId: T, kind: 'reply', role: 'starter' }, { from: 'billing/main', threadId: T, kind: 'note', role: 'starter' }]);
+    expect([...text.matchAll(MAIL_TAG_RE)]).toEqual([]);
+    expect(text).not.toContain('[tmuxifier-mail');
+  });
+  test('an entry with no reader\'s side, or no entries at all, throws', () => {
+    expect(() => waitingText([{ from: 'billing/main', threadId: T, kind: 'reply' }])).toThrow(/role/);
+    expect(() => waitingText([])).toThrow(/nothing/);
+  });
+  test('waitingHookOutput is the one JSON line Claude Code reads from a PostToolUse hook', () => {
+    const text = 'Tmuxifier: "quoted" \\ back\nsecond line \u2028 é';
+    const out = waitingHookOutput(text);
+    expect(out).not.toContain('\n');
+    expect(JSON.parse(out)).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } });
+    // pure ASCII on the wire: the box-side script copies bytes, and a shell's locale never matters
+    // eslint-disable-next-line no-control-regex
+    expect(/^[\x20-\x7e]+$/.test(out)).toBe(true);
   });
 });
