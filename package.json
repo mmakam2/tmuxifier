@@ -30,7 +30,7 @@
     "@fastify/websocket": "^11.2.0",
     "fastify": "^5.9.0",
     "node-pty": "^1.0.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.3",
