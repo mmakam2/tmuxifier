@@ -113,6 +113,11 @@ export function createSetupManager({
   // `opencode` tool selection; the box decides via its own command -v check.
   pushOpencodePlugin = null,
   pushOscReporter = null,
+  // Repo-scoped GitHub access (githubKeeper.js): the tokens and their two scripts, for a box that
+  // has repos of a connected account (`wantsGithubAccess(boxId)`). Both default null: an unwired
+  // manager skips the step.
+  wantsGithubAccess = null,
+  pushGithubAccess = null,
   // Post-setup saved Fleet Command script (fleetScriptsStore.getScript). Default
   // null: an unwired manager skips the phase entirely, which is what every
   // existing test constructs — same pattern as seed/pushStatusline/pushAgentHooks.
@@ -163,7 +168,7 @@ export function createSetupManager({
   }
   function persist() { prune(); save(ordered()); }
   function summary(j) {
-    return { id: j.id, boxId: j.boxId, boxLabel: j.boxLabel, status: j.status, phase: j.phase, options: j.options, error: j.error, needs: j.needs ?? null, seed: j.seed ?? null, statusline: j.statusline ?? null, agentHooks: j.agentHooks ?? null, agentMail: j.agentMail ?? null, voiceLink: j.voiceLink ?? null, opencodePlugin: j.opencodePlugin ?? null, oscReporter: j.oscReporter ?? null, postScript: j.postScript ?? null, createdAt: j.createdAt, finishedAt: j.finishedAt };
+    return { id: j.id, boxId: j.boxId, boxLabel: j.boxLabel, status: j.status, phase: j.phase, options: j.options, error: j.error, needs: j.needs ?? null, seed: j.seed ?? null, statusline: j.statusline ?? null, agentHooks: j.agentHooks ?? null, agentMail: j.agentMail ?? null, voiceLink: j.voiceLink ?? null, opencodePlugin: j.opencodePlugin ?? null, oscReporter: j.oscReporter ?? null, githubAccess: j.githubAccess ?? null, postScript: j.postScript ?? null, createdAt: j.createdAt, finishedAt: j.finishedAt };
   }
   function appendLog(j, text) { if (text) j.log = (j.log + text).slice(-maxLogBytes); }
   function normalizeOptions(o = {}) {
@@ -305,6 +310,19 @@ export function createSetupManager({
       persist();
       try { j.oscReporter = await pushOscReporter(box); }
       catch { j.oscReporter = { target: 'osc-reporter', ok: false, error: 'osc reporter push failed' }; }
+    }
+    // Repo-scoped GitHub access: the box's list of repos is its knob, not a tool selection, and
+    // whether it has one is the keeper's to say. An answer that fails skips the phase. The saved
+    // script after it can already clone. Recorded, never promoted.
+    if (wantsGithubAccess && pushGithubAccess && box && !j.cancelled) {
+      let wanted = false;
+      try { wanted = await wantsGithubAccess(box.id); } catch { /* skipped */ }
+      if (wanted && !j.cancelled) { // asking may take a while
+        j.phase = 'github-access';
+        persist();
+        try { j.githubAccess = await pushGithubAccess(box); }
+        catch { j.githubAccess = { target: 'github-access', ok: false, error: 'github access push failed' }; }
+      }
     }
     // The operator's own bootstrap: last of the installs, and strictly BEFORE
     // ensureSession. A shell reads its rc files once at startup, so a script

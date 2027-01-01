@@ -5,10 +5,11 @@ import { TOOL_IDS } from '../src/server/boxActions.js';
 
 const NONE = { ohMyTmux: false, ohMyZsh: false, ohMyBash: false, tools: [], seedAiAuth: false, scriptId: null, scriptName: null };
 
-// Agent messaging and workers belong to a box that exists (their routes take a
-// box id), so Add Box never offers the tab rather than showing it empty.
-test('Edit Box has three tabs, Add Box has no Agents tab', () => {
-  expect(boxModalTabs(true)).toEqual(['box', 'setup', 'agents']);
+// Agent messaging, workers and GitHub repos belong to a box that exists (their
+// routes take a box id), so Add Box never offers the tabs rather than showing
+// them empty.
+test('Edit Box has four tabs, Add Box has neither Agents nor Repos', () => {
+  expect(boxModalTabs(true)).toEqual(['box', 'setup', 'agents', 'repos']);
   expect(boxModalTabs(false)).toEqual(['box', 'setup']);
   for (const t of boxModalTabs(true)) expect(BOX_MODAL_TAB_LABELS[t].trim().length).toBeGreaterThan(0);
 });
@@ -28,12 +29,24 @@ test('setupSelectionCount counts every thing a setup run was asked to install', 
 });
 
 test('a tab is marked only when it holds something Save will act on, and the mark is in its accessible name', () => {
-  expect(tabMark('box', { setupCount: 3, agentsEdited: true })).toBeNull();
-  expect(tabMark('setup', { setupCount: 0, agentsEdited: true })).toBeNull();
-  expect(tabMark('setup', { setupCount: 1, agentsEdited: false })).toEqual({ text: '1', label: 'Setup, 1 selected' });
-  expect(tabMark('setup', { setupCount: 4, agentsEdited: false })).toEqual({ text: '4', label: 'Setup, 4 selected' });
-  expect(tabMark('agents', { setupCount: 4, agentsEdited: false })).toBeNull();
-  expect(tabMark('agents', { setupCount: 0, agentsEdited: true })).toEqual({ text: 'edited', label: 'Agents, unsaved changes' });
+  const s = (setupCount, agentsEdited, reposEdited) => ({ setupCount, agentsEdited, reposEdited });
+  expect(tabMark('box', s(3, true, true))).toBeNull();
+  expect(tabMark('setup', s(0, true, true))).toBeNull();
+  expect(tabMark('setup', s(1, false, false))).toEqual({ text: '1', label: 'Setup, 1 selected' });
+  expect(tabMark('setup', s(4, false, false))).toEqual({ text: '4', label: 'Setup, 4 selected' });
+  expect(tabMark('agents', s(4, false, false))).toBeNull();
+  expect(tabMark('repos', s(4, false, false))).toBeNull();
+});
+
+// Each of the two sections that save through their own route marks its own tab
+// and no other: repo access belongs to the box, not to its agents.
+test('agent edits mark only Agents, repo edits mark only Repos', () => {
+  const agents = { setupCount: 0, agentsEdited: true, reposEdited: false };
+  expect(tabMark('agents', agents)).toEqual({ text: 'edited', label: 'Agents, unsaved changes' });
+  expect(tabMark('repos', agents)).toBeNull();
+  const repos = { setupCount: 0, agentsEdited: false, reposEdited: true };
+  expect(tabMark('repos', repos)).toEqual({ text: 'edited', label: 'Repos, unsaved changes' });
+  expect(tabMark('agents', repos)).toBeNull();
 });
 
 // The checklist is shown in two labelled groups. Each group must be one

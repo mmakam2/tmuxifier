@@ -28,7 +28,7 @@ the unit, start, and the check that the fleet key does not open this host).
 | `.env` | no (gitignored) | All `TMUXIFIER_*` config, incl. password hash + cookie secret (mode `0600`) |
 | `config.json` | no (gitignored) | Optional camelCase alternative to `.env`. The server never writes it |
 | `tls/` | no (gitignored) | `cert.pem` / `key.pem` for HTTPS (private key stays out of git) |
-| `data/` | no (gitignored) | `boxes.json`, `known_hosts` (under the sandboxed unit, the server's own SSH known hosts, with ssh-keygen's backup `known_hosts.old`), `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (container and VM power, deprovision and re-address job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `sessions.json` (browser sessions, as SHA-256 digests; delete it and restart to sign every browser out), `auth-state.json` (the logout record of earlier releases; no longer used, left for a rollback), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`). These are the files an operator is most likely to meet; every file the server keeps there (devices, agent messaging, workers, UI settings and the rest) has a row in [docs/architecture/data-files.md](architecture/data-files.md) |
+| `data/` | no (gitignored) | `boxes.json`, `known_hosts` (under the sandboxed unit, the server's own SSH known hosts, with ssh-keygen's backup `known_hosts.old`), `fleet-jobs.json` (Fleet Command history), `proxmox.json` (encrypted Proxmox host/key/preset profiles), `netbox.json` (NetBox settings with an encrypted API token), **`services.json`** (standby-dashboard service tiles; a credentialed tile's secret, i.e. a Pi-hole app password or a TrueNAS/UniFi/Immich API key, is encrypted), **`github-accounts.json`** (connected GitHub accounts, each app's private key encrypted), `github-box-repos.json` (which GitHub repos each box may reach; names, no secret), `provision-jobs.json` (provision history), `setup-jobs.json` (server-side box setup job history), `proxmox-lifecycle-jobs.json` (container and VM power, deprovision and re-address job history), `voice.json` (voice enable flag + selected model), `voice-jobs.json` (whisper install job history), `local-shell.json` (the Host Shell's shell framework choice: none, Oh My Zsh or Oh My Bash), `health-events.json` (in-app health event log), `sessions.json` (browser sessions, as SHA-256 digests; delete it and restart to sign every browser out), `auth-state.json` (the logout record of earlier releases; no longer used, left for a rollback), `passkeys.json` (enrolled WebAuthn credentials and the passkey-only flag; public keys only, so unlike the encrypted files above nothing in it is sealed, though it's still `0600`), scraped service favicons (`data/icons/`), and SSH ControlMaster sockets (`data/cm/`). These are the files an operator is most likely to meet; every file the server keeps there (devices, agent messaging, workers, UI settings and the rest) has a row in [docs/architecture/data-files.md](architecture/data-files.md) |
 | `deploy/tmuxifier.service` | yes | Sample systemd unit: a non-root, sandboxed service (no secrets) |
 | `deploy/tmuxifier.tmpfiles.conf` | yes | Companion to the unit: creates the Host Shell's tmux socket directory |
 | `.env.example` | yes | Template for `.env` |
@@ -50,11 +50,13 @@ The [MCP server](mcp.md), when you enroll it, keeps its device token in the home
 runs it, under `~/.config/tmuxifier/`. The server never reads it, so the unit does not bind it in,
 and a backup of the repo folder does not hold it: after a restore on another host, enroll again.
 
-**Secrets at rest live in `.env` (password hash, cookie secret, Claude OAuth token) and in three
-`data/` files sealed with AES-256-GCM: `proxmox.json`, `netbox.json`, and `services.json`.** All
-three derive their key from `TMUXIFIER_COOKIE_SECRET`, so rotating that secret makes every one of
-them undecryptable — you must re-enter the Proxmox token/keys/root password, the NetBox token, and
-each credentialed service tile's key afterward. Back up `.env` alongside `data/`, or the backup
+**Secrets at rest live in `.env` (password hash, cookie secret, Claude OAuth token) and in four
+`data/` files sealed with AES-256-GCM: `proxmox.json`, `netbox.json`, `services.json` and
+`github-accounts.json`.** All four derive their key from `TMUXIFIER_COOKIE_SECRET`, so rotating that
+secret makes every one of them undecryptable — you must re-enter the Proxmox token/keys/root
+password, the NetBox token, and each credentialed service tile's key afterward, and connect each
+GitHub account again ([what that takes](github-access.md#limits)). Back up `.env` alongside
+`data/`, or the backup
 cannot be read.
 
 ## First-time setup
@@ -726,7 +728,8 @@ Nor is a read of the repo folder stopped, so it is worth knowing what one gives:
   cookie but cannot make one the server knows. The password hash is another matter: it can be
   attacked offline, and in password mode without "Require a passkey" a guessed password is a
   sign-in.
-- **`data/`:** the sealed secrets that key opens, and the Firebase service account when push is
+- **`data/`:** the sealed secrets that key opens (the private keys of your GitHub apps among them,
+  when accounts are [connected](github-access.md#limits)), and the Firebase service account when push is
   set up.
 
 The MCP server's device token is not among them. It is in the service user's home, under

@@ -20,6 +20,8 @@ import { parseEndpoint, assertProxmoxLinkInput } from './proxmoxValidate.js';
 import { parseNet0, describeNet0, describeQemuNet, QEMU_NO_CLOUDINIT, cleanGuestName, qemuBootDisk, qemuHasCloudInit, qemuCpuType, qemuAgentEnabled } from './proxmoxParams.js';
 import { assertSettingsInput as assertNetboxSettings } from './netboxValidate.js';
 import { testNetbox, createNetboxClient, netboxSummary } from './netboxApi.js';
+import { GithubError } from './githubApi.js';
+import { MAX_ACCOUNTS as MAX_GITHUB_ACCOUNTS, normalizeBoxRepos } from './githubRules.js';
 import { createPiholeClient } from './piholeApi.js';
 import { createTruenasClient } from './truenasApi.js';
 import { createUnifiClient } from './unifiApi.js';
@@ -56,7 +58,9 @@ const SECURITY_HEADERS = {
     "connect-src 'self' ws: wss:",
     "base-uri 'none'",
     "frame-ancestors 'none'",
-    "form-action 'self'",
+    // github.com: Settings -> GitHub posts the App manifest there as a form (the browser
+    // makes the App; the server only exchanges the code that comes back).
+    "form-action 'self' https://github.com",
   ].join('; '),
   'cross-origin-opener-policy': 'same-origin',
   'referrer-policy': 'no-referrer',
@@ -211,7 +215,7 @@ function holdEarlyFrames(socket) {
   };
 }
 
-export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, layoutStore = null, layoutActions = null, setupPowerCheckMs = 5000, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
+export function buildServer({ config, store, sessions, statusChecker, statusPoller, history, servicesStore = null, serviceChecker = null, iconStore = NO_ICONS, boxActions, localShellActions, fleetManager, fleetScriptsStore = NO_FLEET_SCRIPTS, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, netboxTest = testNetbox, makeNetboxClient = createNetboxClient, netboxSummaryFn = netboxSummary, makePiholeClient = createPiholeClient, makeTruenasClient = createTruenasClient, makeUnifiClient = createUnifiClient, makeImmichClient = createImmichClient, defaultPublicKey = () => null, oidcClients = null, localSession = 'local', localTmuxScope = null, killLocalSession = killTmuxSession, removeBox = null, proxmoxInventory, lifecycleManager, saveUploadLocally = saveLocalUpload, injectLocalUpload = injectLocalUploadPath, injectLocalText = injectLocalTextDefault, paneKindLocal = paneKindLocalDefault, knownHosts, setupManager, aiAuthSeeder, passkeyStore = null, passkeyChallenges = null, voiceEngine = null, voiceStore = null, voiceInstallManager = null, resolveVoice = null, getVoiceEngine = null, modelInstalled = null, uiSettingsStore = null, localShellStore = null, deviceStore = null, deviceHostGuard = createDeviceHostGuard(), pairingCodes = null, apkBuildManager = null, voiceLinks = null, liveHub = null, agentMail = null, agentWorkers = null, hostSudo = null, githubAccess = null, layoutStore = null, layoutActions = null, setupPowerCheckMs = 5000, log = (msg) => console.error(msg), sessionStore = createSessionStore({ dataDir: config.dataDir, log }), sessionSockets = createSessionSockets({ alive: (digest) => sessionStore.alive(digest) }) }) {
   const httpsOpts =
     config.tlsCert && config.tlsKey
       ? { https: { key: fs.readFileSync(config.tlsKey), cert: fs.readFileSync(config.tlsCert) } }
@@ -2358,6 +2362,161 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     netboxSummaryCache = { at: Date.now(), value };
     return value;
   });
+
+  // --- Repo-scoped GitHub access: the connected accounts, and what each box may reach ---
+  // Browser session only, all of them (absent from DEVICE_ALLOWED_ROUTES and the MCP server's
+  // ROUTES, and a device id is refused here too): they decide which GitHub repos a box can be
+  // given. A private key comes in on two of them and no answer or log line carries one.
+  // `githubAccess` is null when the feature is not wired; then every route answers 503. `parts`
+  // names what of it a route needs.
+  const githubRefused = (req, reply, parts = ['accounts']) => {
+    if (req.deviceId) { reply.code(403).send({ error: 'browser session required' }); return true; }
+    if (!parts.every((part) => githubAccess?.[part])) { reply.code(503).send({ error: 'GitHub access is unavailable' }); return true; }
+    return false;
+  };
+  const githubBody = (req) => (req.body !== null && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
+  // The accounts service's refusals and the box routes' own, by their exact message.
+  const GITHUB_REFUSALS = new Map([
+    ['not a private key', 400], ['invalid appId', 400], ['invalid organization name', 400], ['bad state', 400],
+    ['account not connected', 400], ['app not installed', 400], ['repo not granted to the app', 400],
+    ['already connected', 409], ['account limit', 409],
+  ]);
+  // `connecting`: the route stores what GitHub answered, so the store's `invalid <field>`
+  // means that answer was unusable.
+  function githubFailure(reply, e, { connecting = false } = {}) {
+    if (e instanceof GithubError) return reply.code(502).send({ error: e.message });
+    const status = e?.refusal ?? GITHUB_REFUSALS.get(e?.message);
+    if (status) return reply.code(status).send({ error: e.message });
+    if (connecting && /^invalid [A-Za-z]+$/.test(e?.message)) return reply.code(502).send({ error: 'unexpected answer from GitHub' });
+    log(`[tmuxifier] github access: ${String(e?.message || e).replace(/\s+/g, ' ')}`);
+    return reply.code(500).send({ error: 'GitHub access failed' });
+  }
+
+  app.get('/api/github/accounts', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply)) return reply;
+    try {
+      // The Settings tab's Refresh: the operator has just changed something in GitHub.
+      if (req.query?.refresh === '1') githubAccess.accounts.invalidate();
+      return { accounts: await githubAccess.accounts.list(), max: MAX_GITHUB_ACCOUNTS };
+    }
+    catch (e) { return githubFailure(reply, e); }
+  });
+
+  // The App's manifest names this Tmuxifier as the place GitHub sends the browser back to, so
+  // it is the origin the browser says it is on, held to the allowed list; never the config or
+  // the Host header alone.
+  app.post('/api/github/accounts/manifest', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply)) return reply;
+    const { org } = githubBody(req);
+    if (org !== undefined && org !== null && typeof org !== 'string') return reply.code(400).send({ error: 'invalid organization name' });
+    const origin = originOf(firstHeaderValue(req.headers?.origin));
+    if (!origin || !allowedOrigins(req).has(origin)) return reply.code(400).send({ error: 'origin required' });
+    const session = sessionOf(req);
+    if (!session) return reply.code(401).send({ error: 'unauthorized' });
+    try { return await githubAccess.accounts.beginManifest({ org: org ?? undefined, origin, session }); }
+    catch (e) { return githubFailure(reply, e); }
+  });
+
+  app.post('/api/github/accounts/convert', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply)) return reply;
+    const { code, state } = githubBody(req);
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(code)) return reply.code(400).send({ error: 'invalid code' });
+    if (typeof state !== 'string' || !state || state.length > 100) return reply.code(400).send({ error: 'bad state' });
+    const session = sessionOf(req);
+    if (!session) return reply.code(401).send({ error: 'unauthorized' });
+    try { return reply.code(201).send({ account: await githubAccess.accounts.finishManifest({ code, state, session }) }); }
+    catch (e) { return githubFailure(reply, e, { connecting: true }); }
+  });
+
+  app.post('/api/github/accounts', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply)) return reply;
+    const { appId, privateKey } = githubBody(req);
+    if (typeof appId !== 'string' || !/^[0-9]{1,20}$/.test(appId)) return reply.code(400).send({ error: 'invalid appId' });
+    if (typeof privateKey !== 'string' || privateKey.length > 16384) return reply.code(400).send({ error: 'not a private key' });
+    try { return reply.code(201).send({ account: await githubAccess.accounts.connectPasted({ appId, privateKey }) }); }
+    catch (e) { return githubFailure(reply, e, { connecting: true }); }
+  });
+
+  app.delete('/api/github/accounts/:id', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply)) return reply;
+    try {
+      if (!await githubAccess.accounts.disconnect(req.params.id)) return reply.code(404).send({ error: 'not found' });
+      return { ok: true };
+    } catch (e) { return githubFailure(reply, e); }
+  });
+
+  app.get('/api/github/repos', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply)) return reply;
+    try { return await githubAccess.accounts.repos(); }
+    catch (e) { return githubFailure(reply, e); }
+  });
+
+  const GITHUB_BOX_PARTS = ['accounts', 'repoStore', 'keeper'];
+  // What GitHub says each account of a list can see: account id -> { names } or { error }.
+  const githubVisible = async (repos) => new Map(await Promise.all([...new Set(repos.map((r) => r.accountId))]
+    .map(async (id) => [id, await githubAccess.accounts.visible(id).then((names) => ({ names }), (error) => ({ error }))])));
+  // The name an entry is stored under: GitHub's own. Throws the refusal when there is none. While
+  // GitHub gives no answer, or the account is disconnected or its App not installed (suspended, too),
+  // an entry the box already has (that repo of that account) keeps its stored name: its level can
+  // still be lowered, and one such account does not block the list's others. No access comes of
+  // it, for the keeper mints nothing for such an account.
+  function githubRepoName({ repoId, accountId }, { names, error }, stored) {
+    if (names?.has(repoId)) return names.get(repoId);
+    const kept = stored.find((r) => r.repoId === repoId && r.accountId === accountId);
+    // An entry the box already has is named, by its stored name, so the operator can remove it.
+    if (names && kept) throw Object.assign(new Error(`repo not granted to the app: ${kept.fullName}`), { refusal: 400 });
+    if (names) throw new Error('repo not granted to the app');
+    if (kept && (error instanceof GithubError || ['account not connected', 'app not installed'].includes(error.message))) return kept.fullName;
+    throw error;
+  }
+
+  // Never fails because GitHub does: a repo whose name it does not tell now shows the stored one.
+  app.get('/api/boxes/:id/repos', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply, GITHUB_BOX_PARTS)) return reply;
+    try {
+      const box = await store.getBox(req.params.id);
+      if (!box) return reply.code(404).send({ error: 'box not found' });
+      const { repos, sshRewrite } = await githubAccess.repoStore.get(box.id);
+      const visible = await githubVisible(repos);
+      return {
+        repos: repos.map((r) => ({ ...r, fullName: visible.get(r.accountId).names?.get(r.repoId) ?? r.fullName })),
+        sshRewrite,
+        status: githubAccess.keeper.status(box.id),
+      };
+    } catch (e) { return githubFailure(reply, e); }
+  });
+
+  // The whole list, `{ repos: [{ repoId, accountId, level }], sshRewrite }`; an empty one takes the
+  // access away. Every other field is ignored, a name above all.
+  app.put('/api/boxes/:id/repos', { preHandler: requireAuth }, async (req, reply) => {
+    if (githubRefused(req, reply, GITHUB_BOX_PARTS)) return reply;
+    const { repoStore, keeper } = githubAccess;
+    try {
+      const { id } = req.params;
+      if (!await store.getBox(id)) return reply.code(404).send({ error: 'box not found' });
+      const body = githubBody(req);
+      let wanted;
+      try {
+        // The rules ask for a name, which only GitHub can give and only for a list that passes
+        // them: `x/x` holds its place until then. `null` is no boolean, unlike a missing value.
+        const repos = Array.isArray(body.repos) ? body.repos.map((r) => ({ ...r, fullName: 'x/x' })) : body.repos;
+        wanted = normalizeBoxRepos({ repos, sshRewrite: body.sshRewrite ?? null });
+      } catch (e) { return reply.code(400).send({ error: e.message }); }
+      const { repos: stored } = await repoStore.get(id);
+      const visible = await githubVisible(wanted.repos);
+      const named = wanted.repos.map((r) => ({ ...r, fullName: githubRepoName(r, visible.get(r.accountId), stored) }));
+      const { repos, sshRewrite } = await repoStore.set(id, { repos: named, sshRewrite: wanted.sshRewrite });
+      // Read again: GitHub took its time. A box removed meanwhile keeps no list and gets no token.
+      const box = await store.getBox(id);
+      if (!box) {
+        await repoStore.removeBox(id);
+        return reply.code(404).send({ error: 'box not found' });
+      }
+      void keeper.kick(box).catch(() => {}); // it renews on its own time, and logs its own failures
+      return { repos, sshRewrite, status: keeper.status(id) };
+    } catch (e) { return githubFailure(reply, e); }
+  });
+
   app.get('/api/status', { preHandler: requireAuth }, async (req, reply) => {
     // Serve the shared, server-side poll snapshot: every open tab reads the
     // same cache instead of driving its own SSH probe cycle, so connection

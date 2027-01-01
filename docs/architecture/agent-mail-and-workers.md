@@ -401,7 +401,8 @@ listener.
   after each sweep (and a `kick` after a policy save). The ensure is mkdir + `rm` + print `$HOME`,
   then **`-O cancel`**, then forward, then a nonce `curl` through the box socket: a forward counts
   as up only when this listener saw the nonce, because re-issuing a forward a master already holds
-  exits 0 and does nothing. Same pid on `-O check` = nothing to do, except a nonce recheck every
+  exits 0 and does nothing. Its private `controlPathOf` has a deliberate copy in `sshControlPath.js`
+  (`github-access.md`): change the two together. Same pid on `-O check` = nothing to do, except a nonce recheck every
   10 min of silence; failures back off 30 s doubling to 30 min. The shared-connection and
   re-address rules are in Load-bearing rules. A box turned off or removed has its listener closed
   first; one gone from the list gets the local `-O cancel` only, never a remote command. The

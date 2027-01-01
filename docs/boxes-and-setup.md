@@ -10,7 +10,8 @@ The Add box and Edit box dialogs are laid out as tabs under one **Save** (or **A
   tmux session.
 - **Setup**: what the setup job installs: the terminal options, the tools checklist, AI CLI auth
   seeding and the post-setup script, all described below.
-- **Agents** (Edit only): [agent messaging](agent-messaging.md) and [agent workers](#agent-workers).
+- **Agents** (Edit only): [agent messaging](agent-messaging.md), [agent workers](#agent-workers) and
+  the box's [GitHub repos](#github-repos).
 
 Save applies every tab at once, whichever one is open. A tab that is not open shows a mark while
 it holds something Save will act on: **Setup** shows how many things are ticked (a new box starts
@@ -376,12 +377,13 @@ on the box once everything else is installed. The order is deliberate:
 
 ```
 tools & shell framework → AI-auth seeding → Claude statusline → agent hooks
-  → agent messaging → voice link → OpenCode plugin → OSC reporter → your saved script
-  → tmux session created
+  → agent messaging → voice link → OpenCode plugin → OSC reporter → GitHub access
+  → your saved script → tmux session created
 ```
 
 Your script runs *before* the box's tmux session exists, so anything it writes to
 `.zshrc`, `.bashrc` or `.tmux.conf` is picked up by that session's first shell. It
+can already clone the box's [GitHub repos](#github-repos), and it
 runs non-interactively over the same SSH connection as the rest of setup, so it
 cannot answer a sudo password prompt — use a box that sudoes without one, or run
 the script from Fleet Command afterwards.
@@ -473,3 +475,19 @@ it is never closed for sitting idle. If Claude Code stops at a question, answer 
 session in the picker (see [Killing a session or window](terminal.md)). When a worker ends, by
 the **×** or by its Claude Code exiting, a pane that was showing it goes back to the box's own
 session; nothing creates the worker's session again.
+
+## GitHub repos
+
+The Edit dialog's **Repos** tab lists the GitHub repos the box may reach, each at **Read** or
+**Write**. Tmuxifier keeps short-lived tokens for exactly those
+repos on the box, and plain `git` and `gh` there use them. It needs a GitHub account connected in
+**Settings → GitHub**, and it works whether or not agent messaging is on.
+
+The list is saved with the dialog's one Save. For a box with a list, setup has a `github-access` step
+that sends the tokens and puts the scoped `gh` on `PATH`; it never fails the setup job, and the setup
+panel shows how it went (`github-access ✓`, or `failed` and the reason). Removing a box revokes its
+tokens and drops its list. The box export never includes the list.
+
+Connecting an account, what each status line means, how to remove the logins a box had before, and
+the limits (a Write token can push to the default branch) are in
+[GitHub access for boxes](github-access.md).

@@ -1009,6 +1009,28 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .settings-modal .pve-tabs { flex-wrap: wrap; }
 .settings-modal .settings-section { display: flex; flex-direction: column; gap: 10px; }
 .modal.settings-modal h3 { margin: 4px 0 0; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim); }
+/* Settings -> GitHub: one row per connected account, on the .pve- rows. */
+.gh-notice { margin: 0; }
+.gh-account .gh-id { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.gh-account button { flex: 0 0 auto; }
+.pve-row.gh-account button:disabled, .gh-head button:disabled, .gh-paste button:disabled { opacity: 0.45; cursor: default; color: var(--dim); }
+.gh-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.modal.settings-modal .gh-head h3 { margin: 0; }
+.gh-account a, .gh-account .gh-line { font-size: 11px; }
+.gh-account a { color: var(--muted); align-self: flex-start; }
+.gh-account a:hover { color: var(--text); }
+.gh-line.ok { color: var(--dim); }
+.gh-line.warn { color: var(--warn); }
+.gh-line.bad { color: var(--crit); }
+.gh-full { margin: 0; }
+.gh-connect .pve-err:empty { display: none; }
+.gh-connect p, .gh-details p, .gh-steps { margin: 0; }
+.gh-details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+.gh-details summary:hover { color: var(--text); }
+.gh-paste { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.gh-key { font-family: var(--face-code); font-size: 11px; }
+.gh-steps { padding-left: 20px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.gh-steps code { font-family: var(--face-code); color: var(--text); }
 /* Settings -> Devices: one row per enrolled Android device. */
 /* Standalone Devices-tab actions (Pair / Build): the same key recipe as
    .modal-actions button, sized to content rather than stretched. */
@@ -1023,9 +1045,9 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .device-row button { flex: 0 0 auto; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--key-border); border-bottom-color: var(--key-foot); background: var(--key-face); color: var(--muted); cursor: pointer; font-family: var(--face); font-size: 11px; }
 .device-row button:hover { color: var(--text); }
 .device-row button.danger, .sign-out-all button.danger { color: var(--crit); }
-.device-row button.danger.armed, .sign-out-all button.danger.armed { color: var(--crit-ink); font-weight: 700; border-color: color-mix(in srgb, var(--lamp-crit) 55%, transparent); background: color-mix(in srgb, var(--lamp-crit) 12%, transparent); }
+.device-row button.danger.armed, .sign-out-all button.danger.armed, .gh-account button.danger.armed { color: var(--crit-ink); font-weight: 700; border-color: color-mix(in srgb, var(--lamp-crit) 55%, transparent); background: color-mix(in srgb, var(--lamp-crit) 12%, transparent); }
 .modal.box-modal { width: 560px; max-height: 90vh; align-self: flex-start; margin-top: 5vh; }
-/* Add/Edit Box is three tabs under one Save (boxModalView.ts). The panel is
+/* Add/Edit Box is tabs under one Save (boxModalView.ts). The panel is
    hung from its top edge rather than centred: the tabs differ in height, and a
    centred panel would move the tab strip out from under the pointer on every
    switch. The tab strip carries the seam under the title, so the title drops
@@ -1033,6 +1055,12 @@ button.pkbtn:disabled { opacity: .5; cursor: default; }
 .modal.box-modal h2 { margin: 0; padding-bottom: 0; border-bottom: 0; }
 /* The mark on a tab that holds something Save will act on: a lit mode chip. */
 .box-tab-mark { margin-left: 6px; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent-ink); letter-spacing: 0.08em; font-variant-numeric: tabular-nums; text-shadow: none; }
+/* On a narrow panel the keys close up so four marked tabs keep one row; narrower
+   still, a second row, never clipped tabs (as in the Settings strip). */
+@media (max-width: 620px) {
+  .box-tabs { flex-wrap: wrap; }
+  .box-tabs .pve-tab { padding-inline: 6px; }
+}
 /* Scrollable tab area with pinned title/tabs/err/actions. It is as tall as the
    open tab, down to a floor that keeps the shortest one from looking collapsed
    and up to what the viewport leaves. The padding/margin pair clears an
@@ -1066,7 +1094,7 @@ fieldset.setup-section + .setup-options { margin-top: 12px; }
 /* Hints and status lines sit one step under the controls they explain. */
 .modal .seed-status, .modal .setup-hint { margin: 0; font-size: 11px; color: var(--dim); line-height: 1.5; }
 .modal .seed-status:empty { display: none; }
-.box-modal .setup-options select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); color: var(--text); font-family: var(--face); }
+.box-modal .gh-repos select, .box-modal .setup-options select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); color: var(--text); font-family: var(--face); }
 /* Unscoped so the dot colours in the Proxmox hub's Provision tab too; the
    higher specificity still beats the muted row colour above. */
 .seed-status .seed-dot.ok { color: var(--ok); }
@@ -2737,20 +2765,38 @@ button.session-picker-star:hover, button.session-picker-star:focus-visible { col
 .wk-section .wk-row { display: grid; grid-template-columns: 9em minmax(0, 1fr) auto; grid-template-areas: 'name dir remove' 'trust trust trust' 'note note note'; gap: 6px; align-items: center; }
 .wk-section .wk-name { grid-area: name; min-width: 0; }
 .wk-section .wk-dir { grid-area: dir; min-width: 0; font-family: var(--face-code); }
-.wk-section .wk-remove { grid-area: remove; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--dim); cursor: pointer; font-family: var(--face); font-size: 14px; line-height: 1; }
-.wk-section .wk-remove:hover { color: var(--crit); background: rgba(var(--wash), 0.035); }
+.wk-section .wk-remove { grid-area: remove; }
+.wk-section .wk-remove, .gh-repos .gh-remove { padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--dim); cursor: pointer; font-family: var(--face); font-size: 14px; line-height: 1; }
+.wk-section .wk-remove:hover, .gh-repos .gh-remove:hover { color: var(--crit); background: rgba(var(--wash), 0.035); }
 .wk-section .wk-trust { grid-area: trust; }
 .wk-section .wk-row > .wk-note { grid-area: note; }
 .wk-section .wk-note { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
 .wk-section .wk-note:empty { display: none; }
 .wk-section .wk-note.bad { color: var(--crit); }
-.wk-section .wk-add:disabled { opacity: 0.45; cursor: default; transform: none; }
+.wk-section .wk-add:disabled, .gh-repos .gh-add:disabled { opacity: 0.45; cursor: default; transform: none; }
 .wk-section .wk-max-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); }
 .wk-section .wk-max { width: 4.5em; font-variant-numeric: tabular-nums; }
 /* The idle close: tick and sentence, then the minutes field (up to four digits),
    which is unpainted (dim legend) while the tick is clear. */
 .wk-section .wk-idle { flex: none; width: 5.5em; font-variant-numeric: tabular-nums; }
 .wk-section .wk-input:disabled { color: var(--dim); cursor: default; }
+/* Edit Box → Repos (githubReposSection.ts): the workers section's dialect; the status
+   line takes the .gh-line tones of Settings → GitHub. */
+.gh-repos { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.gh-repo-list, .gh-picker, .gh-group { display: flex; flex-direction: column; gap: 6px; }
+.gh-repo { display: grid; grid-template-columns: minmax(0, 1fr) 7em auto; gap: 2px 6px; align-items: center; font-size: 12.5px; }
+.gh-repo-name { overflow-wrap: anywhere; color: var(--text); }
+.gh-row-note, .gh-repo-note { font-size: 11px; color: var(--warn); overflow-wrap: anywhere; }
+.gh-row-note { grid-column: 1 / -1; }
+.gh-add-row { display: flex; align-items: center; gap: 8px; }
+.gh-options { display: flex; flex-direction: column; gap: 10px; max-height: 220px; overflow-y: auto; }
+.gh-group { gap: 2px; }
+.gh-pick { flex: 0 0 auto; padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font-family: var(--face); font-size: 12.5px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.gh-pick:hover { background: var(--panel-2); }
+/* The scrolling list clips a ring drawn outside a full-width row. */
+.gh-pick:focus-visible { outline-offset: -2px; }
+.gh-repos .gh-line { font-size: 11px; overflow-wrap: anywhere; }
+.gh-line.off { color: var(--dim); }
 @media (max-width: 720px) {
   .modal.pve-hub { width: 92vw; }
   .modal.settings-modal { width: 92vw; }

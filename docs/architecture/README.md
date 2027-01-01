@@ -14,6 +14,7 @@ header comment.
 | [setup-and-agent-stacks.md](setup-and-agent-stacks.md) | setup jobs, AI-auth seeding, the Claude hook, voice link, the OpenCode plugin, the OSC 7501 reporter |
 | [status-and-health.md](status-and-health.md) | probes and parsers, the poller, the watch stream, `/live`, health history and events |
 | [agent-mail-and-workers.md](agent-mail-and-workers.md) | agent messaging (policy, store, files, hub, listener, forward, `tmx`) and agent workers |
+| [github-access.md](github-access.md) | repo-scoped GitHub access: the connected accounts, a box's repo list, the push and its two box-side scripts, the token keeper |
 | [fleet-services-voice.md](fleet-services-voice.md) | Fleet Command, dashboard service tiles and integrations, icons, voice dictation, UI settings |
 | [proxmox-netbox.md](proxmox-netbox.md) | Proxmox validation, store, API, provisioning, inventory, lifecycle; NetBox |
 | [web-client.md](web-client.md) | every `src/web/` module, by feature |

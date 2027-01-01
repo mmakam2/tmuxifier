@@ -138,7 +138,7 @@ export function renderBoxesSection(content: HTMLElement): void {
     el('div', { class: 'pve-inline' }, [exportBtn, importBtn]),
     el('p', { class: 'pve-sub' }, ['Import re-mints each id and skips duplicates (same host or label). Proxmox links are not restored — re-link from the box\'s Edit dialog afterwards.']),
     el('div', { class: 'boxes-legend' }, ['Not in this backup']),
-    el('p', { class: 'pve-sub' }, ['Proxmox host profiles & presets, service tiles, fleet scripts & job history, NetBox settings, passkeys, and voice configuration live only in the data/ directory on the Tmuxifier host.']),
+    el('p', { class: 'pve-sub' }, ['Proxmox host profiles & presets, service tiles, fleet scripts & job history, NetBox settings, connected GitHub accounts & the boxes\' repo lists, passkeys, and voice configuration live only in the data/ directory on the Tmuxifier host.']),
     status,
     file,
   );

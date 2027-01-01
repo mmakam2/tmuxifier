@@ -178,8 +178,8 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   notification once made `worker-<project>-<n>` a box's default, and the pane's Reconnect then
   led there. Agent messaging and the worker starter never write it either.
 - **Never auto-promote best-effort phases.** Setup's seed, statusline, hooks, agent-mail,
-  voice-link, opencode-plugin, osc-reporter and script phases record their result and never fail
-  the job; a failed setup never removes the box.
+  voice-link, opencode-plugin, osc-reporter, github-access and script phases record their result and
+  never fail the job; a failed setup never removes the box.
 - **Every web fetch goes through `http.ts`** (the 401 → login seam); `test/webHttp.test.js`
   forbids hand-rolled `res.ok` checks elsewhere.
 - **Agent mail is never typed into a terminal.** Mail is addressed to a session and reaches it only
@@ -298,6 +298,19 @@ Cross-cutting invariants that tests alone have repeatedly failed to protect:
   the first release the one entry follows the file). A test pins the file to the entry of its
   `HELPER_VERSION`, and the release notes carry that sha256 (Shipping). The limits are stated in
   `docs/DEPLOY.md` and are not to be rounded up.
+- **A box gets GitHub tokens only for its own list, and only from Tmuxifier's push.** Tokens are
+  minted per account for the repo ids of the box's list at the list's level, the names written to the
+  box are the mint answer's, and they travel on ssh stdin into `~/.tmuxifier-auth/github/`. A narrowed
+  list, a removed box, a disconnected account and a re-addressed box revoke first. The app key never
+  leaves the sealed store; no token is persisted, logged or sent to a browser. Tmuxifier's git include
+  is the last entry of `~/.gitconfig` and the operator's own entries are never edited. A plain renewal
+  revokes nothing: a long clone may still be using the token it replaces. `~/.gitconfig` is replaced
+  only as git does it (its own `.lock`, then a rename), never written in place. A lock is removed only
+  when our record (`gitconfig-lock`) names it. The one exception to "never somebody else's": a push
+  killed between the record and the lock, or between the rename and the record's removal, leaves a
+  record by which a lock somebody else holds at the next push is removed as ours. Of the boxes on one
+  ssh connection only the first in the box list with repos is served, and no two pushes to one
+  connection overlap.
 
 ## Architecture map
 
@@ -405,6 +418,21 @@ and starter are built either way.
 - Workers: `agentWorkerRules.js` (pure), `agentWorkerStore.js`, `agentWorkers.js` (the one
   start script and the starter).
 
+### GitHub repo access — `github-access.md`
+
+Operator guide: `docs/github-access.md`. Always built; no account connected means off.
+
+- `githubRules.js` — pure: levels, limits, the permission tables, which token covers which repo.
+- `githubApi.js` — GitHub's REST API as an app; the one place that talks to GitHub.
+- `githubAccountStore.js` / `githubAccounts.js` — the connected accounts, one private app each, its
+  key sealed; the manifest flow and the 60 s read of GitHub.
+- `githubBoxRepoStore.js` — each box's repo list.
+- `githubBoxPush.js` + `assets/tmuxifier-git-credential.sh` + `assets/tmuxifier-gh-wrapper.sh` — the
+  push script, its stdin and its report; the git helper and the `gh` wrapper it installs.
+- `sshControlPath.js` — which ssh connection a box is; a deliberate copy of `agentMailForward.js`'s
+  `controlPathOf`: change the two together.
+- `githubKeeper.js` — mints, pushes, renews and revokes; run by the sweep, a saved list and setup.
+
 ### Fleet, dashboard services, voice, UI settings — `fleet-services-voice.md`
 
 - `fleet.js` / `fleetStore.js` / `fleetScriptsStore.js` — Fleet Command jobs (run under the
@@ -462,13 +490,16 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Agent messaging and workers** — `agentMail.ts`, `agentMailView.ts`, `agentMailSection.ts`;
   `agentWorkers.ts`, `agentWorkersView.ts`, `agentWorkersSection.ts`. Message bodies and file
   names come from agents on other machines: `textContent` only.
+- **GitHub access** — `github.ts`, `githubView.ts` (pure: every word the operator reads),
+  `settingsGithub.ts` (the Settings tab), `githubReposSection.ts` (Edit Box's Repos). Names from
+  GitHub and from boxes: `textContent` only.
 - **Dashboard** — `dashboard.ts`, `truenasCard.ts`, `unifiCard.ts`, `immichCard.ts`,
   `serviceIcon.ts`, `sparkline.ts`, `sidebarSpark.ts`, `healthEvents.ts`, `notifyPrefs.ts`.
 - **Themes** — `themes.ts`, `theme.ts`, `public/theme-boot.js`, `clawd.ts`. Adding a theme =
   `themes/<id>.css` (a dark and a light token block) + a `themes.ts` entry + its import in `theme.ts`.
 - **Fleet** — `fleetSelection.ts`, `fleetHistory.ts`, `fleetEditor.ts`, `fleetPoll.ts`,
   `fleetJobs.ts`, `fleetScripts.ts`, `fleetScriptRail.ts`.
-- **Box modal** — three tabs under one Save in `main.ts`, over the pure `boxModalView.ts`.
+- **Box modal** — tabs under one Save in `main.ts` (Edit Box: Box, Setup, Agents, Repos; Add Box: Box, Setup), over the pure `boxModalView.ts`.
 - **Setup & Proxmox** — `setupOptions.ts`, `provisionTools.ts`, `presetSummary.ts`,
   `setupStatus.ts`, `setupPoller.ts`, `interactiveLauncher.ts`, `proxmox.ts`, `proxmoxUi.ts`,
   `proxmoxPresets.ts`, `proxmoxPresetView.ts`, `proxmoxGuests.ts`, `proxmoxReaddress.ts`,
@@ -601,8 +632,9 @@ What must hold:
   any OIDC client secret (`TMUXIFIER_FCM_CREDENTIALS` is only a path: the key is in the file it
   names); `upsertEnvFile` writes it `0o600` — keep that.
 - Stored credentials (the Proxmox API token, SSH management keys and root password, the NetBox
-  token, service-tile credentials) are AES-256-GCM sealed at rest, files `0o600`, never returned
-  to the browser (`hasToken`/`hasPassword` only).
+  token, service-tile credentials, the GitHub apps' private keys) are AES-256-GCM sealed at rest,
+  files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only; a connected GitHub
+  account shows no trace of its key).
 - Box host/user/port/proxyJump are allowlist-validated before reaching `ssh`; `startupCommand`
   is single-quoted. Keep new ssh-facing fields on that path.
 - A changed host key is a possible MITM: `known_hosts` entries are never cleared because a
@@ -629,8 +661,8 @@ What must hold:
   a security property updates its entry there in the same commit, and this file only when a
   module is added, moved or removed or a load-bearing rule changes.
 - `docs/configuration.md`, `authentication.md`, `boxes-and-setup.md`, `terminal.md`,
-  `dashboard.md`, `fleet-and-health.md`, `agent-messaging.md`, `proxmox.md`, `android-app.md`,
-  `mcp.md`, `privacy.md` —
+  `dashboard.md`, `fleet-and-health.md`, `agent-messaging.md`, `github-access.md`, `proxmox.md`,
+  `android-app.md`, `mcp.md`, `privacy.md` —
   living user-facing guides; a feature change updates the matching guide.
 - `docs/DEPLOY.md` + `deploy/tmuxifier.service` + `deploy/tmuxifier.tmpfiles.conf` — systemd
   deployment. A non-root sandboxed unit (no secrets in it; `HOME` set so ssh children find

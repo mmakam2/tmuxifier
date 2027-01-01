@@ -219,6 +219,39 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   each `{ error, code }`; a success awaits a best-effort `probeOne`, then `refreshAgents`). Browser session only, as
   the mail routes; they work with messaging off, 503 only when the worker store or starter
   could not be built. Test: `test/agentWorkerRoutes.test.js`.
+- **GitHub access** (`github-access.md`). Eight routes, all browser session only: absent from
+  `DEVICE_ALLOWED_ROUTES` and the MCP `ROUTES`, and a device id is refused 403 `browser session
+  required` inside each too. 503 `GitHub access is unavailable` when a part the route needs is not
+  wired. No answer or log line carries a key or a token. What GitHub refuses is 502 with its own
+  message (or `could not reach GitHub`, `unexpected answer from GitHub`), anything unforeseen 500
+  `GitHub access failed` and one log line.
+  `GET /api/github/accounts` → `{ accounts, max }`, each `{ id, ownerLogin, ownerType, appName, appSlug,
+  installed, repoCount, ignoredInstallations, error }`: an account GitHub refuses, or whose read fails
+  in any other way, is a row with its `error`, not a 502. `?refresh=1` drops the 60 s read first.
+  `POST /api/github/accounts/manifest` `{ org? }` → `{ action, manifest, state }`; the redirect address
+  is the request's own `Origin`, held to the allowed list (400 `origin required`); 400 `invalid
+  organization name`, 409 `account limit`.
+  `POST /api/github/accounts/convert` `{ code, state }` → 201 `{ account }`; 400 `invalid code`, 400
+  `bad state` (unknown, used, over an hour old, or another session's), 400 `not a private key` (the one
+  GitHub sent cannot sign), 409 `already connected` or `account limit`.
+  `POST /api/github/accounts` `{ appId, privateKey }` (the paste) → 201 `{ account }`; 400 `invalid
+  appId` or `not a private key` (over 16384 characters included), 409 as above.
+  `DELETE /api/github/accounts/:id` → `{ ok: true }`, 404 `not found`; it answers once the account's
+  tokens were asked to be revoked, which can wait for a push that is running to a box with repos or
+  tokens of that account.
+  `GET /api/github/repos` → `{ accounts: [{ accountId, ownerLogin, error, truncated, repos: [{ repoId,
+  fullName, private }] }] }`, for the picker.
+  `GET /api/boxes/:id/repos` → `{ repos, sshRewrite, status }` (`keeper.status`), 404 `box not found`;
+  it never fails because GitHub does: a name GitHub does not give now is the stored one.
+  `PUT /api/boxes/:id/repos` `{ repos: [{ repoId, accountId, level }], sshRewrite }` replaces the list
+  and answers the same shape without waiting for the push. A name in the body is ignored: GitHub's is
+  stored. 400 with the rule's words for a bad list (`at most 50 repos per box`, `repo listed twice`,
+  `level must be read or write`, `sshRewrite must be true or false`, which a missing one is too, …), 400
+  `account not connected`, `app not installed` or `repo not granted to the app` (with `: <stored name>`
+  for an entry the box already had). An entry the box already has of an account that is disconnected,
+  whose app is not installed, or whose read fails is kept under its stored name, its
+  level free to change; a new one is refused (502 with the read's error when it failed).
+  Tests: `test/githubRoutes.test.js`.
 - **Host sudo approval.** `GET /api/host-sudo` answers `{ pending: null | { id, challenge, rpId,
   credentialIds, command, tty, expiresInMs } }` (`hostSudo.pending()`, fresh each call).
   `POST /api/host-sudo/claim` `{ id }` is `{ ok: true }`, 409 `{ error: 'gone' }` when `id` is not
@@ -247,4 +280,5 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   as a `/live` nudge for the Host Shell's box id (`__local__`); the tab then reads
   `GET /api/host-sudo`. Test: `test/hostSudoRoutes.test.js`.
 - **Responses.** `/api/` sets `Cache-Control: no-store` unless a route already set its own (the
-  icon routes do). Permissions-policy `microphone` is always `self`.
+  icon routes do). The CSP's `form-action` is `'self' https://github.com`: Settings → GitHub posts the
+  app manifest there as a form. Permissions-policy `microphone` is always `self`.

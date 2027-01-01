@@ -199,3 +199,8 @@ test('the Setup tab says before Save whether setup will run', () => {
   expect(setupLeadText({ isEdit: true, stopped: true })).toBe('This box is stopped, so Save will not run setup and nothing ticked here is installed. Start it first.');
   expect(setupLeadText({ isEdit: false, stopped: true })).toBe('This guest is stopped, so setup will not run once the box is added and nothing ticked here is installed. Start it first.');
 });
+
+test('phase github-access reads "Setting up GitHub access…"', () => {
+  expect(setupStatusText({ status: 'running', phase: 'github-access', error: null, needs: null }))
+    .toBe('Setting up GitHub access…');
+});

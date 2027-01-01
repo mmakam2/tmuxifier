@@ -146,8 +146,9 @@ command, or a custom port/user). Import adds boxes from the file, re-minting eac
 any whose host/label already exists (so re-importing is safe); **Proxmox links are not restored** —
 re-link from the box's Edit dialog afterwards. The tab also lists what the backup does *not*
 cover: Proxmox host profiles & presets, service tiles, fleet scripts & job history, NetBox
-settings, passkeys, and voice configuration all live only in `data/` on the Tmuxifier host.
-It carries no SSH secrets; boxes still rely on your keys/agent/`~/.ssh/config` at connect time.
+settings, connected GitHub accounts & the boxes' repo lists, passkeys, and voice configuration all
+live only in `data/` on the Tmuxifier host. The export carries no SSH secrets; boxes still rely on
+your keys/agent/`~/.ssh/config` at connect time.
 The top of the sidebar is the nameplate row (the home key, the light/dark key, then collapse,
 Settings and Log out) and under it a list, one row per destination: **Fleet Command**, **Fleet
 Jobs** (with the number of running jobs), **Events** (with the unseen count), **Messages** (when
@@ -161,17 +162,18 @@ counts on their icons; search, the **+** key and the boxes are in the open sideb
 Fleet Command while the sidebar is collapsed opens it, because what Fleet Command turns on (the
 command bar and the checkboxes) is in the open sidebar.
 
-A **settings** modal (the gear key at the top of the sidebar) has ten tabs: **Boxes** (box-list export/import,
+A **settings** modal (the gear key at the top of the sidebar) has eleven tabs: **Boxes** (box-list export/import,
 above), **Services** (the standby dashboard's service tiles — name, URL, icon, group, and the
 liveness check, including the credentialed Pi-hole/TrueNAS/UniFi/Immich kinds), **NetBox** (an http/https selector +
 host and token — the TLS options, including fingerprint pinning for self-signed certs, appear
 only for https — plus a connection test; also powers `auto-static` IP allocation during
-provisioning), **Proxmox** (host profiles and the keys and password new guests get), **Passkeys** (enroll, remove, and the
+provisioning), **GitHub** (the GitHub accounts whose repos boxes can be given), **Proxmox** (host profiles and the keys and password new guests get), **Passkeys** (enroll, remove, and the
 optional "require a passkey" sign-in policy), **Devices** (pair, list and revoke the Android app and the MCP server; get or build the app), **Voice** (whisper.cpp install, model choice, and a
 mic test), **Notifications** (browser
 notification permission and per-event-kind toggles), **Appearance** (the theme, the
 working-agent animation and the sidebar usage graph, all saved on the Tmuxifier host so every browser follows) and **Hotkeys** (the agent switcher and voice shortcuts); see
 [Proxmox](proxmox.md) for NetBox and Proxmox details,
+[GitHub access](github-access.md) for the GitHub tab,
 [Authentication](authentication.md#passkeys) for the sign-in policy,
 [Terminal features](terminal.md#voice-dictation) for the voice install flow, and
 [Fleet & health](fleet-and-health.md#appearance) for themes and the animation picker.

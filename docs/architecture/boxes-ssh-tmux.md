@@ -158,6 +158,7 @@ a change to a module updates its entry here in the same commit.
   `ssh-keygen` are in `test/knownHostsFile.integration.test.js`.
 - `boxRemoval.js` — shared cleanup for removal and verified deprovision. `onRemoved(box)` (best-effort,
   awaited) drops every device's view of the box, the box's worker settings (messaging on or off), its
+  GitHub repo list and tokens (the revokes are not waited for: `github-access.md`), its
   agent-mail policy, and closes its threads.
 
 ### Layouts

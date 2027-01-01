@@ -156,7 +156,8 @@ lifecycle jobs restricted to non-destructive power actions). Neither `src/mcp/ap
 the server, with the token `mcp-enroll` got, offers a route for deprovisioning or
 readdressing guests, the Host Shell, deleting boxes, devices, passkeys or scripts, forgetting SSH
 host keys, AI-auth seeding, or any settings or credential administration (Proxmox hosts and keys,
-NetBox, services, voice, appearance, export/import, the Android APK). Widening that surface is a
+NetBox, services, GitHub accounts and the repos a box may reach, voice, appearance, export/import,
+the Android APK). Widening that surface is a
 deliberate, reviewed edit to both `src/mcp/apiClient.js` and `src/server/server.js`.
 
 ### What a stolen token can still do

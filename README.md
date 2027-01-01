@@ -47,6 +47,8 @@ the same state.
   tmux session, with uploads, clipboard and local voice dictation.
 - **Server-side setup jobs** that install tmux, shell frameworks, Node and the agent CLIs, seed
   your Claude/Codex credentials if you choose, and wire up agent state and messaging.
+- **GitHub access per box** — list the repos a box works on, and it holds short-lived tokens for
+  those repos only, instead of your whole GitHub login.
 - **Fleet Command** — one command or saved script across any selection of boxes, as a persisted
   job with per-box results.
 - **Health monitoring** — reachability, CPU/memory/disk, sparklines and events, probed over one
@@ -66,6 +68,7 @@ the same state.
 - [Documentation](#documentation)
 - [Agent supervision](#agent-supervision)
 - [Agent messaging](#agent-messaging)
+- [GitHub access](#github-access)
 - [MCP server](#mcp-server)
 - [Android app (agent console)](#android-app-agent-console)
 - [How persistence works](#how-persistence-works)
@@ -218,6 +221,7 @@ in [docs/architecture/](docs/architecture/README.md).
 | [Authentication](docs/authentication.md) | password & OIDC modes, passkeys, require-a-passkey |
 | [Boxes & setup jobs](docs/boxes-and-setup.md) | setup jobs, tools checklist, the Claude Code and OpenCode checkboxes, AI CLI auth seeding, post-setup script |
 | [Agent messaging](docs/agent-messaging.md) | turning it on for two boxes, what agents type, sending files, the Messages drawer, stopping a thread, limits |
+| [GitHub access for boxes](docs/github-access.md) | connecting an account, a box's repos, `git` and `gh` on the box, removing old logins, limits |
 | [MCP server](docs/mcp.md) | enrolling, registering with Claude Code, the tool reference, what it cannot do |
 | [Android app](docs/android-app.md) | getting the app, pairing, push notifications |
 | [Privacy policy](docs/privacy.md) | what the Android app stores and sends |
@@ -263,6 +267,16 @@ skill, plus Claude Code's hooks or the OpenCode plugin. A box you allow can also
 its own when a message arrives and none is running, or when you pick **Start Claude** in a pane's
 session picker. Turning it on, what the agents do, and the limits of this first version are in
 [the agent messaging guide](docs/agent-messaging.md).
+
+## GitHub access
+Instead of a `gh auth login` on every box, connect your GitHub account once in **Settings →
+GitHub** (through a private GitHub App that belongs to you) and list each box's repos in its Edit
+dialog, at **Read** or **Write**. Tmuxifier puts tokens for exactly those repos on the box, renews
+them while it reaches the box, and revokes them when you shorten the list; one lasts an hour at most. Plain
+`git` and `gh` use them with no login. Up to five accounts, organizations you own included. It helps
+only once the box's own logins are gone, and a Write token can push to the default branch unless you
+protect it on GitHub: both, and the other limits, are in
+[the GitHub access guide](docs/github-access.md).
 
 ## MCP server
 `src/mcp/index.js` is a dependency-free stdio [MCP](https://modelcontextprotocol.io) server
@@ -388,10 +402,10 @@ per-provider exact-email allowlist; the session cookie is signed, httpOnly, Same
 
 Tmuxifier stores no SSH secrets — your keys and agent stay in the OS. The credentials it does
 persist — the Proxmox API token, any added SSH management keys, the optional Proxmox root
-password, the NetBox API token, and each credentialed service tile's secret (a Pi-hole app
-password or a TrueNAS/UniFi/Immich API key) — are all AES-256-GCM encrypted at rest
-(`data/proxmox.json`, `data/netbox.json`, `data/services.json`, all `0600`) and never sent to
-the browser.
+password, the NetBox API token, each credentialed service tile's secret (a Pi-hole app
+password or a TrueNAS/UniFi/Immich API key), and the private key of each connected GitHub app — are
+all AES-256-GCM encrypted at rest (`data/proxmox.json`, `data/netbox.json`, `data/services.json`,
+`data/github-accounts.json`, all `0600`) and never sent to the browser.
 
 A passkey (see [authentication](docs/authentication.md)) is phishing-resistant — it only works
 on the exact hostname it was enrolled against — and its sign-in path shares the same per-IP rate

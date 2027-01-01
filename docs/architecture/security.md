@@ -83,8 +83,9 @@ the moment of the close the server drops what the socket sends, and it cuts the 
   ends it, and arming passkey-only does not revoke it.
 
 **Stored credentials.** The Proxmox API token, SSH management keys and root password, the NetBox
-token, and service-tile credentials are AES-256-GCM sealed at rest (key from `cookieSecret`),
-files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
+token, service-tile credentials and the private keys of the connected GitHub apps are AES-256-GCM
+sealed at rest (key from `cookieSecret`), files `0o600`, never returned to the browser
+(`hasToken`/`hasPassword` only; a GitHub account's answer has no field for its key).
 
 - PVE and NetBox TLS: CA-verified or TOFU fingerprint pinning; per-host `insecure` is off by
   default. All provision input is validated before reaching the API.
@@ -101,6 +102,50 @@ files `0o600`, never returned to the browser (`hasToken`/`hasPassword` only).
 - Service icons come only from `vendor/icons/` (pinned list) and `data/icons/` (scraped from the
   operator's own services); slugs are validated and paths confined; always rendered via `<img>`,
   which makes SVG inert.
+
+**Repo-scoped GitHub access** (`github-access.md`; the operator's guide states the same limits).
+
+- **What is stored.** One app private key per connected account, sealed in
+  `data/github-accounts.json`. A changed cookie secret makes the keys unreadable, and the accounts are
+  lost at the next write; the apps still exist on GitHub. Tokens are in the server's memory and on the
+  box they are for, never in a file of the server's, a log, an argv or an answer to the browser.
+  `data/github-box-repos.json` holds repo names in plaintext.
+- **What a compromised server gains.** The apps' keys. A key mints tokens for every repo its app is
+  installed on, listed on a box or not, at any permission the app has: with the seven, reading and
+  pushing code and merging pull requests. It works from anywhere, and until it is deleted **on
+  GitHub**: a Disconnect removes only Tmuxifier's copy. A read of the repo folder (`.env` and `data/`)
+  gives the same. The sandbox does not change that. What the keys do not give is the operator's whole
+  account, which a `gh auth login` on a box does.
+- **What the box holds.** Token files readable by anything that runs as the box's user, for up to an
+  hour. They are scoped to the box's repos, not to a process, an agent, a branch or a path. A Write
+  token pushes to the default branch and merges its own pull request unless GitHub's branch protection
+  stops it. The `gh` wrapper and the credential helper choose a token; they are not a boundary.
+- **What a revoke covers.** The tokens this process made and remembers. One from before a restart can
+  live out its hour, and so can one whose revoke GitHub does not confirm, although it is asked for
+  again until the token ends, for a removed box and a disconnected account too. A copy that a git
+  credential helper of the box's own kept (one configured after ours) is not cleaned up.
+- **What is trusted.** GitHub over TLS verified by Node, at a fixed host, with no pin and no
+  `insecure`. Repo names from GitHub pass `isRepoFullName` before they reach a box. Of what a box
+  prints, only `parsePushReport`'s fixed words and a closed list of four refusals are used.
+- **The box's own logins.** Git is kept from them only while our include and table are on the box. A
+  list none of whose repos has access, when no account failed either (account disconnected, cookie
+  secret changed, repos withdrawn), empties both, and the box's own login answers again: a disconnect
+  does not cut such a box off.
+- **A disconnect is not the end of a list.** An account's id is its owner's id on GitHub, so an owner
+  who is connected again, with any app, serves every box that still lists its repos, at the stored
+  levels and within what the new app is granted. What cuts a box off is an empty list, and no login of
+  the box's own.
+- **Who may change it.** A browser session only; device tokens and the MCP server have no route to the
+  accounts or to a box's list. A device token can still run commands on a box (`POST /api/fleet/jobs`),
+  and so read the GitHub tokens that box holds.
+- **`form-action 'self' https://github.com`.** The Content-Security-Policy lets a form of the page post
+  to GitHub, because the app manifest flow takes nothing but a form the browser itself posts. It was
+  `'self'` alone before. So markup injected into the page could post a form to `github.com`, and to no
+  other foreign host. The redirect address in the manifest is the request's `Origin`, held to the
+  allowed list, and Tmuxifier takes the returned code only with a single-use state of the same browser
+  session. GitHub asks for no such state: until the code is used, and for an hour at most, whoever saw
+  the return address can exchange it for the app's key. So an app whose return was refused is deleted,
+  not kept.
 
 **SSH and boxes.**
 

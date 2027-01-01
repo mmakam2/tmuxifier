@@ -154,6 +154,16 @@ test('CSP script-src stays self-only, with no blob: widening', async () => {
   expect(csp).not.toContain('blob:');
 });
 
+// The GitHub App manifest is a form posted from the browser to github.com (Settings ->
+// GitHub). That is the one place the CSP names another origin.
+test('CSP lets forms post to self and github.com, and names github.com nowhere else', async () => {
+  const res = await app.inject({ method: 'GET', url: '/api/auth/info' });
+  const csp = res.headers['content-security-policy'];
+  const formAction = csp.split(';').find((d) => d.trim().startsWith('form-action'));
+  expect(formAction.trim()).toBe("form-action 'self' https://github.com");
+  expect(csp.split('github.com')).toHaveLength(2);
+});
+
 // permissions-policy's microphone token no longer tracks config.voiceEnabled
 // (spec 2026-09-04): the mic feeds both whisper dictation and the Claude Code
 // voice link, and the latter needs nothing installed on this host, so it is

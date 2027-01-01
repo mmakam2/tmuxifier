@@ -10,6 +10,7 @@ export function setupStatusText(job: Pick<SetupJob, 'status' | 'phase' | 'error'
         : job.phase === 'agent-mail' ? 'Installing agent messaging…'
         : job.phase === 'voice-link' ? 'Preparing the voice link…'
         : job.phase === 'opencode-plugin' ? 'Installing OpenCode plugin…'
+        : job.phase === 'github-access' ? 'Setting up GitHub access…'
         : job.phase === 'script' ? 'Running saved script…'
         : 'Running setup…';
     case 'done': return 'Setup complete ✓';

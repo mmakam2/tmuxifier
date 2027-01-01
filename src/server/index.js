@@ -47,6 +47,12 @@ import { buildServer } from './server.js';
 import { createSecretBox } from './secretBox.js';
 import { createProxmoxStore } from './proxmoxStore.js';
 import { createNetboxStore } from './netboxStore.js';
+import { createGithubAccountStore } from './githubAccountStore.js';
+import { createGithubApi } from './githubApi.js';
+import { createGithubAccounts } from './githubAccounts.js';
+import { createGithubBoxRepoStore } from './githubBoxRepoStore.js';
+import { createControlPathResolver } from './sshControlPath.js';
+import { createGithubKeeper } from './githubKeeper.js';
 import { createPasskeyStore } from './passkeyStore.js';
 import { createDeviceStore } from './deviceStore.js';
 import { createSessionStore } from './sessionStore.js';
@@ -260,6 +266,9 @@ const setupManager = createSetupManager({
   pushVoiceLink: (box) => voiceLinkPusher.push(box),
   pushOpencodePlugin: (box) => opencodePluginPusher.push(box),
   pushOscReporter: (box) => oscReporterPusher.push(box),
+  // Late-bound like getScript below: the keeper is constructed further down this file.
+  wantsGithubAccess: (boxId) => githubKeeper.wants(boxId),
+  pushGithubAccess: (box) => githubKeeper.pushForSetup(box),
   // Late-bound on purpose: fleetScriptsStore is constructed further down this
   // file, so this cannot be a direct reference. The arrow body only runs when a
   // job reaches the script phase, long after both exist — the same trick the
@@ -459,6 +468,11 @@ const removeBox = createBoxRemoval({
     if (agentWorkers) {
       try { await agentWorkers.store.removeBox(box.id); } catch (err) { console.error(`[tmuxifier] agent workers: dropping a removed box's settings failed: ${err?.message || err}`); }
     }
+    // Its GitHub repos, then its tokens (both built further down, too). The keeper forgets the box
+    // at once; the revokes that follow are GitHub's to answer, and the removal does not wait for it.
+    try { await githubRepoStore.removeBox(box.id); } catch (err) { console.error(`[tmuxifier] github access: dropping a removed box's repos failed: ${err?.message || err}`); }
+    const tokensLeft = (err) => console.error(`[tmuxifier] github access: revoking a removed box's tokens failed: ${err?.message || err}`);
+    try { void githubKeeper.boxRemoved(box.id).catch(tokensLeft); } catch (err) { tokensLeft(err); }
     if (agentMail) {
       try { await agentMail.policyStore.removeBox(box.id); } catch (err) { console.error(`[tmuxifier] agent mail: dropping a removed box's policy failed: ${err?.message || err}`); }
       try { await agentMail.hub.boxRemoved(box.id); } catch (err) { console.error(`[tmuxifier] agent mail: closing a removed box's threads failed: ${err?.message || err}`); }
@@ -490,6 +504,46 @@ const fleetScriptsStore = createFleetScriptsStore({ dataDir: config.dataDir });
 const secretBox = createSecretBox(config.cookieSecret);
 const proxmoxStore = createProxmoxStore({ dataDir: config.dataDir, secretBox });
 const netboxStore = createNetboxStore({ dataDir: config.dataDir, secretBox });
+// Repo-scoped GitHub access: the connected accounts, each App's key sealed in
+// data/github-accounts.json; which repos each box may reach, in data/github-box-repos.json; and
+// the keeper of the boxes' tokens, which has no timer: it runs from the sweep (onCycle below), the
+// routes and setup. The API client keeps its own base URL: none is read from config.
+const githubApi = createGithubApi();
+const githubAccounts = createGithubAccounts({
+  store: createGithubAccountStore({ dataDir: config.dataDir, secretBox }),
+  api: githubApi,
+  // Late-bound: the keeper needs the accounts, so it is built after them. It revokes what it made
+  // for an account while the account's key is still there.
+  onDisconnected: (id) => githubKeeper.accountRemoved(id),
+});
+const githubRepoStore = createGithubBoxRepoStore({ dataDir: config.dataDir });
+let githubAssets = null; // read once
+const githubKeeper = createGithubKeeper({
+  repoStore: githubRepoStore,
+  accounts: githubAccounts,
+  api: githubApi,
+  listBoxes: () => store.listBoxes(),
+  runStdin: (box, script, input, opts) => boxActions.execScriptStdin(box, script, input, opts),
+  controlPathOf: createControlPathResolver({
+    run: (argv, opts) => sshRun(argv, opts),
+    sshOpts: {
+      hostKeyPolicy: config.hostKeyPolicy,
+      sshConfigFile: config.sshConfigFile,
+      knownHostsFile: config.knownHostsFile,
+      controlDir: config.controlDir,
+      controlPersist: config.controlPersist,
+    },
+  }),
+  setupRunning: (boxId) => setupManager.currentForBox(boxId)?.status === 'running',
+  readAssets: async () => {
+    githubAssets ??= {
+      helper: await fs.promises.readFile(new URL('./assets/tmuxifier-git-credential.sh', import.meta.url), 'utf8'),
+      wrapper: await fs.promises.readFile(new URL('./assets/tmuxifier-gh-wrapper.sh', import.meta.url), 'utf8'),
+    };
+    return githubAssets;
+  },
+});
+const githubAccess = { accounts: githubAccounts, repoStore: githubRepoStore, keeper: githubKeeper };
 const passkeyStore = createPasskeyStore({ dataDir: config.dataDir });
 const deviceStore = createDeviceStore({ dataDir: config.dataDir });
 const sessionStore = createSessionStore({ dataDir: config.dataDir });
@@ -679,6 +733,9 @@ const statusPoller = createStatusPoller({
         try { agentMail.hub.boxChanged(b.id); } catch { /* never breaks the sweep */ }
       }
     }
+    // GitHub tokens: whichever box is due gets new ones. The boxes as they are now, not `boxes`,
+    // which the sweep read at its start: one removed or re-addressed since would be served as it was.
+    try { void store.listBoxes().then((now) => githubKeeper.sync(now, snapshot)).catch(() => {}); } catch { /* never breaks the sweep */ }
   },
   // A real-time refresh re-read one box's markers: the same delivery check as after a sweep.
   onAgents: agentMail ? (id) => agentMail.hub.boxChanged(id) : null,
@@ -720,7 +777,7 @@ const iconStore = createIconStore({
 const layoutStore = createLayoutStore({ dataDir: config.dataDir });
 const layoutActions = createLayoutActions({ boxStore: store, layoutStore, boxActions, localShellActions, setupManager, statusPoller, localBoxId: LOCAL_BOX_ID, localSession: 'local' });
 
-const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers, layoutStore, layoutActions, sessionStore, hostSudo });
+const app = buildServer({ config, store, sessions, localTmuxScope, statusChecker, statusPoller, history, servicesStore, serviceChecker, iconStore, boxActions, localShellActions, fleetManager, fleetScriptsStore, proxmoxStore, provisionManager, makeProxmoxClient, inspectEndpoint, netboxStore, defaultPublicKey, removeBox, proxmoxInventory, lifecycleManager, knownHosts, setupManager, aiAuthSeeder, passkeyStore, voiceStore, voiceInstallManager, resolveVoice, getVoiceEngine, uiSettingsStore, localShellStore, deviceStore, apkBuildManager, voiceLinks, liveHub, agentMail, agentWorkers, layoutStore, layoutActions, sessionStore, githubAccess, hostSudo });
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../dist');
 app.register(fastifyStatic, { root: dist, wildcard: false });

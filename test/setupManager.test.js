@@ -1032,6 +1032,78 @@ test('a throwing osc-reporter push is recorded, never promoted to a job failure'
   expect(job.oscReporter).toEqual({ target: 'osc-reporter', ok: false, error: 'osc reporter push failed' });
 });
 
+// --- github-access phase -----------------------------------------------------
+
+test('github-access runs between osc-reporter and the saved script, for a box that wants it, and lands on the job', async () => {
+  const order = [];
+  let phaseSeen = null;
+  const m = make({
+    pushOscReporter: async () => { order.push('osc-reporter'); return { target: 'osc-reporter', ok: true }; },
+    wantsGithubAccess: async (boxId) => { order.push(`wants:${boxId}`); return true; },
+    pushGithubAccess: async (box) => {
+      phaseSeen = m.listJobs()[0].phase;
+      order.push(`github-access:${box.id}`);
+      return { target: 'github-access', ok: true };
+    },
+    getScript: async (id) => { order.push(`script:${id}`); return SCRIPT_REC; },
+    ensureSession: async () => { order.push('session'); },
+  });
+  const s = m.start(BOX, { tools: [], scriptId: 'fs-1' });
+  await m._settled(s.id);
+  expect(m.getJob(s.id).status).toBe('done');
+  expect(order).toEqual(['osc-reporter', `wants:${BOX.id}`, `github-access:${BOX.id}`, 'script:fs-1', 'session']);
+  expect(phaseSeen).toBe('github-access');
+  expect(m.getJob(s.id).githubAccess).toEqual({ target: 'github-access', ok: true });
+  expect(m.listJobs()[0].githubAccess).toEqual({ target: 'github-access', ok: true });
+});
+
+test('github-access is skipped when the box does not want it, when that cannot be told, and when half wired', async () => {
+  let calls = 0;
+  const pushGithubAccess = async () => { calls += 1; return { target: 'github-access', ok: true }; };
+  for (const parts of [
+    {},
+    { pushGithubAccess },
+    { wantsGithubAccess: async () => true },
+    { pushGithubAccess, wantsGithubAccess: async () => false },
+    { pushGithubAccess, wantsGithubAccess: async () => { throw new Error('boom'); } },
+    { pushGithubAccess, wantsGithubAccess: () => { throw new Error('boom'); } },
+  ]) {
+    let sessions = 0;
+    const m = make({ ...parts, ensureSession: async () => { sessions += 1; } });
+    const s = m.start(BOX, { tools: [] });
+    await m._settled(s.id);
+    expect(m.getJob(s.id)).toMatchObject({ status: 'done', error: null });
+    expect(m.getJob(s.id).githubAccess).toBeUndefined();
+    expect(m.listJobs()[0].githubAccess).toBe(null);
+    expect(sessions).toBe(1);
+  }
+  expect(calls).toBe(0);
+});
+
+test('a failing github-access push is recorded, never promoted to a job failure', async () => {
+  const failed = { target: 'github-access', ok: false, error: 'could not reach GitHub' };
+  for (const [pushGithubAccess, result] of [
+    [async () => failed, failed],
+    [async () => { throw new Error('ghs_secret'); }, { target: 'github-access', ok: false, error: 'github access push failed' }],
+  ]) {
+    const m = make({ wantsGithubAccess: async () => true, pushGithubAccess });
+    const s = m.start(BOX, { tools: [] });
+    await m._settled(s.id);
+    expect(m.getJob(s.id)).toMatchObject({ status: 'done', error: null });
+    expect(m.getJob(s.id).githubAccess).toEqual(result);
+  }
+});
+
+test('a job cancelled while github-access is asked about pushes nothing', async () => {
+  let calls = 0;
+  const m = make({
+    wantsGithubAccess: async () => { m.cancelForBox(BOX.id); return true; },
+    pushGithubAccess: async () => { calls += 1; return { target: 'github-access', ok: true }; },
+  });
+  await m._settled(m.start(BOX, { tools: [] }).id);
+  expect(calls).toBe(0);
+});
+
 // --- agent-mail phase --------------------------------------------------------
 
 test('agent-mail runs after agent-hooks and before voice-link, only with the claude selection', async () => {

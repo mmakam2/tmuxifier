@@ -11,11 +11,16 @@ a change to a module updates its entry here in the same commit.
   `superseded`; `running` reconciles to `interrupted` on restart. `needs-interactive` records
   `job.needs`: `'sudo'` (password prompt) or `'ssh'` (`Permission denied (publickey,password)` —
   a key-only denial stays `error`). Phase order after the install script: `seeding` → `statusline`
-  → `agent-hooks` → `agent-mail` → `voice-link` → `opencode-plugin` → `osc-reporter` → `script` → `ensureSession` (last). The
+  → `agent-hooks` → `agent-mail` → `voice-link` → `opencode-plugin` → `osc-reporter` → `github-access` →
+  `script` → `ensureSession` (last). The
   Claude phases are all gated by the one `claude` tools selection (a stale bundle's
   `claudeStatusline` flag still counts); `agent-mail` (job field `agentMail`) runs for the
   `claude` **or** the `opencode` selection and is left unwired when messaging is off;
-  `opencode-plugin` is gated by the `opencode` one (job field `opencodePlugin`). `streamRemote` is
+  `opencode-plugin` is gated by the `opencode` one (job field `opencodePlugin`); `github-access`
+  (job field `githubAccess`, `{ target, ok, error? }`) goes by no option: `wantsGithubAccess(boxId)`
+  asks the keeper whether the box lists a repo of a connected account, and a question that fails or a
+  job cancelled meanwhile skips it. It is the one push that writes `~/.local/bin` on `PATH` for the
+  scoped `gh`, and it runs before the saved script, which can then clone (`github-access.md`). `streamRemote` is
   shared by the install run and the script phase; only the install run sniffs stderr for prompts.
   Password-only boxes work only while a ControlMaster is alive. `start(box, options, { waitForSsh,
   readyTimeoutMs })`: `waiting-ssh` probes an authenticated ssh `true` 10 times 3 s apart, or, with

@@ -646,6 +646,24 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   The stay is this browser's: a viewer elsewhere with no pick of its own follows the new
   default. Tests: `test/duplicateSession.test.js`, `test/paneHeader.test.js`,
   `test/sessionPicker.test.js`, `test/e2e/paneSessionStar.spec.ts`.
+- **GitHub access** — the server half is `github-access.md`. `github.ts` is the fetch layer over
+  `http.ts` (`ghApi`; `accounts(true)` asks for `?refresh=1`; `saveBoxRepos` sends ids and levels,
+  never a name). `githubView.ts` is the pure half and has the words: `connectReturn` (only a
+  `?code&state` whose state begins `tmxgh-` is ours), `orgProblem`, `accountLine`, `statusLine` (`off`
+  with a saved list reads `Not renewed yet`), `statusNotes`, `rowNote`, the picker's groups (one whose
+  list the server cut at 1000 repos says so and always stays), filter and empty text, `reposChanged`.
+  `settingsGithub.ts` is the Settings tab: account rows with an
+  arm-then-fire Disconnect, the connect form, the paste form (the key leaves the textarea after every
+  attempt), Refresh; only the account list is redrawn, so arming never wipes what is typed. Connect
+  posts the manifest as a real form to `https://github.com`, which is why the CSP's `form-action` names
+  it. `main.ts`'s `returnFromGithub` takes the return at boot: the address is made bare before the code
+  is sent, and the tab opens with the outcome (`setGithubNotice`); a return that meets the login page is
+  dropped, because the state belongs to the session that began it. `githubReposSection.ts` is Edit Box's
+  Repos section, edit mode only, with the `element`/`changed()`/`commit(boxId)` contract of
+  `agentWorkersSection.ts`: nothing is sent until list and accounts have loaded, nor when nothing
+  changed, and a refusal reads `Box saved, but the repo settings were not: …`. Names from GitHub, its
+  error words and box names: `textContent` only. Tests: `test/githubView.test.js`,
+  `test/e2e/settingsGithub.spec.ts`, `test/e2e/boxRepos.spec.ts`.
 - **Dashboard** — `dashboard.ts` (standby dashboard when no pane is docked; polls only while
   mounted; AGENTS board `dash-board`, columns in precedence order, one card per agent pane named by
   its row name, a click jumps to that pane (`onOpenAgent`); fleet cards are a spec sheet with one
@@ -691,11 +709,13 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
 - **Fleet** — `fleetSelection.ts`, `fleetHistory.ts`, `fleetEditor.ts` (CodeMirror), `fleetPoll.ts`
   (generation-guarded), `fleetJobs.ts` (drawer view-model), `fleetScripts.ts`/`fleetScriptRail.ts`
   (a run carries `scriptName` only while the buffer equals the saved body).
-- **Box modal** — the Add/Edit Box modal in `main.ts` is three tabs under one Save, over the pure
-  `boxModalView.ts`: **Box** (connection fields, Proxmox association, and in Add only a plain session name field), **Setup**
-  (the shared setup form) and **Agents** (messaging + workers; Edit only). Panels are built once
+- **Box modal** — the Add/Edit Box modal in `main.ts` is tabs under one Save (four in Edit, two
+  in Add), over the pure `boxModalView.ts`: **Box** (connection fields, Proxmox association, and in
+  Add only a plain session name field), **Setup** (the shared setup form), **Agents** (messaging and
+  workers; Edit only) and **Repos** (GitHub repo access; Edit only). Panels are built once
   and hidden, never re-rendered, so every tab keeps its state. A tab is marked while it holds
-  something Save will act on (`setupSelectionCount`, the sections' `changed()`); a refusal brings
+  something Save will act on (`setupSelectionCount`, the sections' `changed()`, agents and repos
+  each on its own tab); a refusal brings
   its own tab back (`refuse` for the Box fields, `committing` for a section's commit). Edit-save
   always runs setup, which the Setup tab's first line says. The panel hangs from its top edge
   (`align-self: flex-start`) because the tabs differ in height. e2e: `test/e2e/boxModalTabs.spec.ts`;
@@ -746,7 +766,7 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   e2e: `test/e2e/proxmoxVmPreset.spec.ts` against `test/helpers/fakePve.js` (template VMs, clone,
   config, resize, agent, the token's privileges and HA resources).
 - **Settings** — `settingsUi.ts` (tab order = `SECTIONS` key order: Boxes, Services, NetBox,
-  Proxmox, Passkeys, Devices, Voice, Notifications, Appearance, Hotkeys), one `settings*.ts` per tab,
+  GitHub, Proxmox, Passkeys, Devices, Voice, Notifications, Appearance, Hotkeys), one `settings*.ts` per tab,
   `settingsForm.ts`, and fetch layers `netbox.ts`, `devices.ts`, `passkeys.ts` (also
   `evaluateOrigin`, shared by login and Settings). The Passkeys tab ends with a Sessions row,
   "Sign out everywhere" (`signOutEverywhere.ts` holds its words, `renderSignOutEverywhere` in
@@ -759,4 +779,5 @@ are split into a pure half (unit-tested) and a DOM half (Playwright).
   to one address); every host is tested when the tab opens and the failure is written in the row;
   Remove/Clear arm-then-fire; its modifier is `bad`, never `err` (a bare `.err` is the login line's
   centred rule). Styles are the `pvs-*` block, apart from the hub's `.pve-*`. e2e:
-  `test/e2e/settingsProxmox.spec.ts` against `test/helpers/fakePve.js`.
+  `test/e2e/settingsProxmox.spec.ts` against `test/helpers/fakePve.js`. The GitHub tab is under
+  GitHub access above.

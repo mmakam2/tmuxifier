@@ -284,7 +284,7 @@ const TOOLS = {
 // delete-then-append pattern as the default-shell line in .tmux.conf.local:
 // exactly one PATH line per rc file per tag, no matter how many times setup
 // re-runs. `dir` and `tag` are code constants, never user input.
-const binPathBlock = (dir, tag) => [
+export const binPathBlock = (dir, tag) => [
   'if [ ! -f "$HOME/.profile" ]; then touch "$HOME/.profile"; fi',
   'for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do',
   '  if [ -f "$rc" ]; then',

@@ -5,6 +5,7 @@ import { registerModal } from './modalRegistry';
 import { renderBoxesSection } from './settingsBoxes';
 import { renderServicesSection } from './settingsServices';
 import { renderNetboxSection } from './settingsNetbox';
+import { renderGithubSection, stopGithubWatch } from './settingsGithub';
 import { renderProxmoxSection, disposeProxmoxSection } from './settingsProxmox';
 import { renderPasskeysSection } from './settingsPasskeys';
 import { renderDevicesSection, stopDevicesWatch } from './settingsDevices';
@@ -13,7 +14,7 @@ import { renderNotificationsSection } from './settingsNotifications';
 import { renderAppearanceSection } from './settingsAppearance';
 import { renderHotkeysSection, stopHotkeyRecording } from './settingsHotkeys';
 
-export type SettingsTab = 'boxes' | 'services' | 'netbox' | 'proxmox' | 'passkeys' | 'devices' | 'voice' | 'notifications' | 'appearance' | 'hotkeys';
+export type SettingsTab = 'boxes' | 'services' | 'netbox' | 'github' | 'proxmox' | 'passkeys' | 'devices' | 'voice' | 'notifications' | 'appearance' | 'hotkeys';
 
 // `dispose` tears down anything a section leaves running after its content is
 // replaced. Sections are otherwise stateless: Voice owns a background job
@@ -31,6 +32,7 @@ const SECTIONS: Record<SettingsTab, Section> = {
   boxes: { label: 'Boxes', render: (content) => renderBoxesSection(content) },
   services: { label: 'Services', render: async (content) => { await renderServicesSection(content); } },
   netbox: { label: 'NetBox', render: renderNetboxSection },
+  github: { label: 'GitHub', render: (content) => renderGithubSection(content), dispose: stopGithubWatch },
   // Its render is async over four reads; dispose keeps a late one from painting over the next tab.
   proxmox: { label: 'Proxmox', render: (content) => renderProxmoxSection(content), dispose: disposeProxmoxSection },
   passkeys: { label: 'Passkeys', render: (content) => renderPasskeysSection(content) },

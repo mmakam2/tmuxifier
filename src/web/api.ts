@@ -237,7 +237,7 @@ export type SetupStatus = 'running' | 'done' | 'error' | 'needs-interactive' | '
 export interface SetupOptions { ohMyTmux: boolean; ohMyZsh: boolean; ohMyBash: boolean; tools: string[]; seedAiAuth?: boolean; claudeStatusline?: boolean; scriptId?: string | null; scriptName?: string | null }
 export interface SetupSummary {
   id: string; boxId: string; boxLabel: string; status: SetupStatus;
-  phase: 'waiting-ssh' | 'running' | 'seeding' | 'statusline' | 'agent-hooks' | 'agent-mail' | 'voice-link' | 'opencode-plugin' | 'script' | null; options: SetupOptions; error: string | null;
+  phase: 'waiting-ssh' | 'running' | 'seeding' | 'statusline' | 'agent-hooks' | 'agent-mail' | 'voice-link' | 'opencode-plugin' | 'github-access' | 'script' | null; options: SetupOptions; error: string | null;
   // Present once a job that asked for seeding has attempted it. Absent (or
   // null) on jobs that predate server-side seeding, and on jobs that never
   // asked for it.
@@ -259,6 +259,9 @@ export interface SetupSummary {
   // phase existed and on jobs that never selected opencode.
   opencodePlugin?: SeedResult | null;
   oscReporter?: SeedResult | null;
+  // Present once a job for a box with GitHub repos has attempted the push of their tokens. Absent
+  // (or null) on jobs persisted before the phase existed and for boxes without repos.
+  githubAccess?: PushResult | null;
   // Present once a job that selected a saved Fleet Command script has attempted
   // it. Absent (or null) on jobs that predate the phase or never selected one.
   postScript?: PushResult | null;

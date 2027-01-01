@@ -35,6 +35,10 @@ import { kindLabel } from './proxmoxGuests';
 import { nbx } from './netbox';
 import { createDashboard } from './dashboard';
 import { openSettingsModal } from './settingsUi';
+import { ghApi } from './github';
+import { connectReturn } from './githubView';
+import { createGithubReposSection } from './githubReposSection';
+import { setGithubNotice, type GithubNotice } from './settingsGithub';
 import { createProxmoxAssociationEditor } from './proxmoxAssociation';
 import { createAgentMailSection } from './agentMailSection';
 import { createAgentWorkersSection } from './agentWorkersSection';
@@ -828,7 +832,33 @@ const GOOGLE_MARK = `<svg class="google-mark" viewBox="0 0 18 18" aria-hidden="t
             <path fill="#ea4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58A8.65 8.65 0 0 0 9 0 9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/>
           </svg>`;
 
+// The browser is back from GitHub's app manifest page (Settings → GitHub). The code is single
+// use, so the address is made bare before anything is sent: a reload cannot send it again.
+async function returnFromGithub(openGithub: () => void) {
+  const back = connectReturn(location.search);
+  if (!back) return;
+  history.replaceState(null, '', location.pathname);
+  let notice: GithubNotice;
+  try {
+    const { account } = await ghApi.convert(back.code, back.state);
+    notice = { text: `Connected ${account.ownerLogin}.`, ok: true };
+  } catch (e) {
+    // A 401 has already put the login screen up; the next session is told nothing.
+    if (statusOf(e) === 401) return;
+    notice = { text: e instanceof Error ? e.message : 'could not connect the account', ok: false };
+  }
+  if (!app.querySelector('.layout')) return;
+  setGithubNotice(notice);
+  // Settings opened in the meantime is used (its tab click repaints), never covered by a second.
+  const tab = document.querySelector<HTMLButtonElement>('.settings-modal [data-tab="github"]');
+  if (tab) tab.click();
+  else openGithub();
+}
+
 async function renderLogin(reason: LoginReason = 'boot') {
+  // A return from GitHub that meets the login screen is dropped: the server ties its state to
+  // the session that asked for it, so no later login can use it.
+  if (connectReturn(location.search)) history.replaceState(null, '', location.pathname);
   let info: AuthInfo = { mode: 'password' };
   let passkey = { enrolled: 0, rpId: null as string | null, only: false };
   try {
@@ -2304,7 +2334,9 @@ async function renderDashboard() {
     repaintStage();
   });
   app.querySelector('#mode-toggle')!.addEventListener('click', toggleMode);
-  app.querySelector('#settings')!.addEventListener('click', () => { openSettingsModal('boxes', () => { void syncProxmoxButton(); }); });
+  const openSettings = (tab: 'boxes' | 'github') => openSettingsModal(tab, () => { void syncProxmoxButton(); });
+  app.querySelector('#settings')!.addEventListener('click', () => { openSettings('boxes'); });
+  void returnFromGithub(() => openSettings('github'));
   app.querySelector('#add')!.addEventListener('click', () => openBoxDialog());
   // The nameplate is the home key: back to the standby dashboard. Docked
   // terminals undock into parking — still connected, one click re-docks —
@@ -4184,10 +4216,12 @@ function openProvisionPanel(box: Box, options: SetupOptionsValues, { ask, hold }
         if (ocTxt) status.textContent = `${status.textContent} · ${ocTxt}`;
         const orTxt = formatStatuslineResult(job.oscReporter);
         if (orTxt) status.textContent = `${status.textContent} · ${orTxt}`;
+        const ghTxt = formatStatuslineResult(job.githubAccess);
+        if (ghTxt) status.textContent = `${status.textContent} · ${ghTxt}`;
         const psTxt = formatStatuslineResult(job.postScript);
         if (psTxt) status.textContent = `${status.textContent} · ${psTxt}`;
         // An outcome deserves longer on screen than a bare success.
-        autoCloseTimer = window.setTimeout(() => closeProvisionPanel(), (seedTxt || slTxt || ahTxt || amTxt || vlTxt || ocTxt || orTxt || psTxt) ? 5000 : 2000);
+        autoCloseTimer = window.setTimeout(() => closeProvisionPanel(), (seedTxt || slTxt || ahTxt || amTxt || vlTxt || ocTxt || orTxt || ghTxt || psTxt) ? 5000 : 2000);
         return null;
       }
       if (job.status === 'needs-interactive') return 2500;
@@ -4364,10 +4398,12 @@ function buildBoxDialog(box?: Box) {
   const mailSection = isEdit && agentMailEnabled ? createAgentMailSection(box!, allBoxes) : null;
   // Edit mode only, shown whether or not messaging is on (its own route).
   const workersSection = isEdit ? createAgentWorkersSection(box!) : null;
+  // Edit mode only: the box's GitHub repos (their own route).
+  const reposSection = isEdit ? createGithubReposSection(box!) : null;
 
-  // Three tabs, one Save (boxModalView.ts): the box's record, the setup run,
-  // and what its agents may do. On the Box tab the compact fields pair up
-  // (Host|Label, Tag|User, Port|ProxyJump) and Add's session name and the Proxmox
+  // Four tabs, one Save (boxModalView.ts): the box's record, the setup run,
+  // what its agents may do, and which GitHub repos it may reach. On the Box tab
+  // the compact fields pair up (Host|Label, Tag|User, Port|ProxyJump) and Add's session name and the Proxmox
   // section span full width. Title, tab strip, err and actions sit outside the
   // scroll region, so they stay put whichever tab is open.
   const fieldGrid = document.createElement('div');
@@ -4397,6 +4433,7 @@ function buildBoxDialog(box?: Box) {
     box: el('div', { class: 'box-tab-panel' }, [fieldGrid, tagDatalist, ...(sessionField ? [sessionField] : []), proxmoxAssociation.element]),
     setup: el('div', { class: 'box-tab-panel' }, [setupLead, setupForm.element]),
     agents: el('div', { class: 'box-tab-panel' }, [...(mailSection ? [mailSection.element] : []), ...(workersSection ? [workersSection.element] : [])]),
+    repos: el('div', { class: 'box-tab-panel' }, reposSection ? [reposSection.element] : []),
   };
   const tabKeys = boxModalTabs(isEdit);
   const tabStrip = el('div', { class: 'pve-tabs box-tabs' });
@@ -4408,11 +4445,12 @@ function buildBoxDialog(box?: Box) {
     modalBody.scrollTop = 0;
   }
   // A tab that is not on screen is marked while it holds something Save will
-  // act on: a setup selection, or agent settings that were edited.
+  // act on: a setup selection, or agent or repo settings that were edited.
   function paintTabMarks() {
     const state = {
       setupCount: setupSelectionCount(setupForm.values()),
       agentsEdited: !!(mailSection?.changed() || workersSection?.changed()),
+      reposEdited: !!reposSection?.changed(),
     };
     for (const k of tabKeys) {
       const btn = tabStrip.querySelector<HTMLElement>(`[data-tab="${k}"]`)!;
@@ -4493,6 +4531,8 @@ function buildBoxDialog(box?: Box) {
           committing = 'agents';
           await mailSection?.commit(box!.id);
           await workersSection?.commit(box!.id);
+          committing = 'repos';
+          await reposSection?.commit(box!.id);
         } catch (error) {
           await refresh();
           selectTab(committing);
