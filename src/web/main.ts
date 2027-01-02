@@ -860,7 +860,7 @@ async function renderLogin(reason: LoginReason = 'boot') {
   // the session that asked for it, so no later login can use it.
   if (connectReturn(location.search)) history.replaceState(null, '', location.pathname);
   let info: AuthInfo = { mode: 'password' };
-  let passkey = { enrolled: 0, rpId: null as string | null, only: false };
+  let passkey = { enrolled: false, rpId: null as string | null, only: false };
   try {
     info = await api.authInfo();
     if (info.passkey) passkey = info.passkey;
@@ -882,7 +882,7 @@ async function renderLogin(reason: LoginReason = 'boot') {
     rpId: passkey.rpId, storedRpId: null,
     hostname: location.hostname, protocol: location.protocol, hasWebAuthn: hasWebAuthn(),
   });
-  const canPasskey = passkey.enrolled > 0 && verdict.ok;
+  const canPasskey = passkey.enrolled && verdict.ok;
   const brand = `<div class="login-brand">
         <img class="login-logo" src="${themedLogo()}" alt="" />
         <h1>tmuxifier</h1>

@@ -22,6 +22,10 @@ Login rate limiting, REST under `/api/*`, the `/term`, `/voice-link` and `/live`
   `POST /api/devices/enroll` bypasses `requireAuth` — it authenticates with the password (403
   under armed passkey-only, 501 in OIDC mode) or a pairing code, over the login rate-limit bucket.
   `POST /api/devices/pair` is browser-session only (a device must not mint invites).
+  `GET /api/auth/info` bypasses `requireAuth` too: the login page draws from it, so it answers
+  with what that page uses and nothing besides. `mode`; `providers` (`id`, `label`, `legacy`,
+  `google`), empty while passkey-only is armed, when no provider can sign anyone in; and
+  `passkey`: `enrolled` (a boolean, never the count), `rpId` and `only`.
 - **Setup.** `POST /api/boxes/:id/setup`, `GET /api/setup[/:id]`, `GET /api/boxes/:id/setup`;
   `/term?mode=provision` is the interactive fallback for sudo/password boxes, reporting via
   `setupManager.markInteractiveResult`. The POST answers 409, and starts no job, when the box's

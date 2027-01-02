@@ -124,7 +124,7 @@ test('/api/auth/info reports password mode', async () => {
   const res = await app.inject({ method: 'GET', url: '/api/auth/info' });
   expect(res.statusCode).toBe(200);
   expect(res.json()).toMatchObject({ mode: 'password' });
-  expect(res.json().passkey).toEqual({ enrolled: 0, rpId: null, only: false });
+  expect(res.json().passkey).toEqual({ enrolled: false, rpId: null, only: false });
 });
 
 test('public responses include browser hardening headers', async () => {

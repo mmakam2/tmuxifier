@@ -211,9 +211,25 @@ async function armWithAssertion(h, auth, { signCount = 5 } = {}) {
 
 test('auth/info reports passkey state without authentication', async () => {
   expect((await app.inject({ method: 'GET', url: '/api/auth/info' })).json())
-    .toEqual({ mode: 'password', providers: [], passkey: { enrolled: 0, rpId: RP, only: false } });
+    .toEqual({ mode: 'password', providers: [], passkey: { enrolled: false, rpId: RP, only: false } });
   await enroll();
-  expect((await app.inject({ method: 'GET', url: '/api/auth/info' })).json().passkey.enrolled).toBe(1);
+  expect((await app.inject({ method: 'GET', url: '/api/auth/info' })).json().passkey.enrolled).toBe(true);
+});
+
+// The route is open to anyone who can reach the login page, and the page only
+// asks "is there a passkey to offer". How many there are is the operator's own
+// business (Settings → Passkeys, behind a session), so one passkey and three
+// must read the same from outside.
+test('auth/info says whether a passkey is enrolled, never how many', async () => {
+  const add = (id) => passkeyStore.add({ id, publicKey: 'x', alg: -7, signCount: 0, label: id, transports: [] }, { rpId: RP });
+  await add('cred-a');
+  const one = await app.inject({ method: 'GET', url: '/api/auth/info' });
+  await add('cred-b');
+  await add('cred-c');
+  expect(await passkeyStore.listRaw()).toHaveLength(3);
+  const three = await app.inject({ method: 'GET', url: '/api/auth/info' });
+  expect(three.json().passkey).toEqual({ enrolled: true, rpId: RP, only: false });
+  expect(three.body).toBe(one.body);
 });
 
 test('login/begin refuses before any passkey is enrolled', async () => {
@@ -613,7 +629,7 @@ test('auth/info still fails open when the passkey store cannot be read', async (
   app = await build({}, { passkeyStore: brokenStore });
   const res = await app.inject({ method: 'GET', url: '/api/auth/info' });
   expect(res.statusCode).toBe(200);
-  expect(res.json()).toEqual({ mode: 'password', providers: [], passkey: { enrolled: 0, rpId: RP, only: false } });
+  expect(res.json()).toEqual({ mode: 'password', providers: [], passkey: { enrolled: false, rpId: RP, only: false } });
 });
 
 // Finding 4: arming/disarming is the fleet's most consequential auth

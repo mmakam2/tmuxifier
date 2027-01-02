@@ -149,6 +149,32 @@ test('passkey-only armed blocks login and callback', async () => {
   expect(cb.headers.location).toBe('/?error=passkey-only');
 });
 
+// While passkey-only is armed both provider routes refuse, so the login page
+// draws no provider button. The open info route then names none either: a
+// stranger is not told which identity provider stands behind a door that is shut.
+test('auth info names no provider while passkey-only is armed', async () => {
+  const passkeyStore = createPasskeyStore({ dataDir: dir });
+  await passkeyStore.add({ id: 'cred', publicKey: 'AA', alg: -7, signCount: 0, label: 'k', transports: [] }, { rpId: 'tmux.example.com' });
+  const providers = [prov('corp-sso', stub.issuer, { label: 'Corp Login' }), prov('google', stub2.issuer, { label: 'Google', legacyGoogle: true })];
+  const pkConfig = { rpId: 'tmux.example.com', rpIdError: null, passkeyOnlyKillSwitch: false };
+  const app = await makeApp({ passkeyStore, providers, config: pkConfig });
+  const info = () => app.inject({ method: 'GET', url: '/api/auth/info' });
+
+  // A passkey that is merely enrolled hides nothing: the providers still sign people in.
+  expect((await info()).json().providers.map((p) => p.id)).toEqual(['corp-sso', 'google']);
+
+  await passkeyStore.setPasskeyOnly(true);
+  const armed = await info();
+  expect(armed.json()).toEqual({ mode: 'oidc', providers: [], passkey: { enrolled: true, rpId: 'tmux.example.com', only: true } });
+  for (const word of ['corp-sso', 'Corp Login', 'google', 'Google']) expect(armed.body).not.toContain(word);
+
+  // The break-glass switch puts the providers back in use, so they are named again.
+  const open = await makeApp({ passkeyStore, providers, config: { ...pkConfig, passkeyOnlyKillSwitch: true } });
+  const opened = (await open.inject({ method: 'GET', url: '/api/auth/info' })).json();
+  expect(opened.passkey.only).toBe(false);
+  expect(opened.providers.map((p) => p.id)).toEqual(['corp-sso', 'google']);
+});
+
 test('oidc mode has no password login route, with or without a hash or the passkey kill switch', async () => {
   const passwordHash = await hashPassword('pw');
   for (const config of [{}, { passwordHash }, { passwordHash, passkeyOnlyKillSwitch: true }]) {

@@ -295,7 +295,7 @@ import { jsonOf as j, textFetch } from './http';
 export type AuthInfo = {
   mode: 'password' | 'oidc';
   providers?: Array<{ id: string; label: string; legacy: boolean; google?: boolean }>;
-  passkey?: { enrolled: number; rpId: string | null; only: boolean };
+  passkey?: { enrolled: boolean; rpId: string | null; only: boolean };
 };
 export const api = {
   async me() { return (await fetch('/api/me')).ok; },

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { decideLogin } from '../src/web/loginRoute';
 
-const pk = { enrolled: 0, rpId: null, only: false };
+const pk = { enrolled: false, rpId: null, only: false };
 const ak = { id: 'authentik', label: 'authentik', legacy: false, google: false };
 const goog = { id: 'google', label: 'Google', legacy: true, google: true };
 const oidc = (o = {}) => ({ mode: 'oidc', providers: [ak], passkey: pk, ...o });
@@ -55,6 +55,22 @@ describe('decideLogin', () => {
     expect(d.kind).toBe('page');
     expect(d.providers).toEqual([]);
     expect(d.showPassword).toBe(false);
+  });
+  // The server names no provider while passkey-only is armed (server.js, GET
+  // /api/auth/info). That is only safe while the page decides the same thing
+  // without the list as it did with it, whatever brought the visitor here.
+  it('passkey only decides the same with no provider list as with one', () => {
+    const armed = { enrolled: true, rpId: 'tmux.example.com', only: true };
+    for (const reason of ['boot', 'expired', 'logout']) {
+      for (const signedOut of [false, true]) {
+        for (const search of ['', '?login', '?error=passkey-only']) {
+          const listed = decideLogin(oidc({ providers: [ak], passkey: armed }), search, signedOut, reason);
+          const bare = decideLogin(oidc({ providers: [], passkey: armed }), search, signedOut, reason);
+          expect(bare).toEqual(listed);
+          expect(bare).toMatchObject({ kind: 'page', providers: [], showPassword: false });
+        }
+      }
+    }
   });
   it('password mode', () => {
     const d = decideLogin({ mode: 'password', passkey: pk }, '', false);

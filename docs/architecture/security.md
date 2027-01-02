@@ -19,6 +19,13 @@ logout render the login page. Logout is local-only (it does not end the session 
 `localStorage` (cleared on any successful sign-in) so every tab shows the signed-out page.
 Passkeys mount in both modes.
 
+**What the login page is told.** Before anyone signs in, the page reads `GET /api/auth/info`, and
+so can anyone else who reaches it. It answers with what the page draws from and nothing besides:
+the auth mode; each provider's id and label, and none of them while "Require a passkey" is armed
+(no provider can sign anyone in then); whether a passkey is enrolled, never how many; the
+hostname passkeys are bound to; and whether a passkey is required. The passkey list and its
+count are behind a session (`GET /api/passkeys`).
+
 **Sessions.** Every sign-in, by any of the three paths, starts a session the server holds
 (`sessionStore.js`): a 32-byte random token in the browser's cookie, and its SHA-256 digest in
 memory and in `data/sessions.json`. A request is signed in only when its cookie's token is one

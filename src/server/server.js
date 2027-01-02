@@ -882,17 +882,24 @@ export function buildServer({ config, store, sessions, statusChecker, statusPoll
     // disk read + JSON parse instead of a hand-rolled second copy. A read
     // failure degrades to "no passkeys" rather than 500ing the login page.
     const pk = await passkeySnapshot();
+    const only = passkeyOnlyArmed(pk);
+    // Unauthenticated on purpose, so it answers with what the login screen
+    // draws from and nothing besides. Anyone who can load the page can read it.
     return {
       mode: config.authMode === 'oidc' ? 'oidc' : 'password',
-      // Display fields only: never the issuer or any secret.
-      providers: providers.map((p) => ({ id: p.id, label: p.label, legacy: !!p.legacyGoogle, google: String(p.issuer || '').replace(/\/+$/, '') === 'https://accounts.google.com' })),
-      // Unauthenticated on purpose: the login screen needs to know whether to
-      // draw the passkey button. It exposes only the hostname the client is
-      // already talking to, plus a count.
+      // Display fields only: never the issuer or any secret. And none at all
+      // while passkey-only is armed: both provider routes refuse then, the
+      // screen draws no provider button, and a stranger is not told which
+      // identity provider stands behind a door that is shut.
+      providers: only ? [] : providers.map((p) => ({ id: p.id, label: p.label, legacy: !!p.legacyGoogle, google: String(p.issuer || '').replace(/\/+$/, '') === 'https://accounts.google.com' })),
       passkey: {
-        enrolled: pk ? pk.credentials.length : 0,
+        // Whether to draw the passkey button: a yes or a no. The count is the
+        // operator's to see (GET /api/passkeys, behind a session).
+        enrolled: !!pk && pk.credentials.length > 0,
+        // The hostname passkeys are bound to, which the screen compares with
+        // the one it was opened at.
         rpId,
-        only: passkeyOnlyArmed(pk),
+        only,
       },
     };
   });
