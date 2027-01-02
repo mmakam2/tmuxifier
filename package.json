@@ -1,6 +1,6 @@
 {
   "name": "tmuxifier",
-  "version": "1.24.159",
+  "version": "1.24.160",
   "private": true,
   "type": "module",
   "engines": {
